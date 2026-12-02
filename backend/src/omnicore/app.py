@@ -2,8 +2,9 @@
 
 import asyncio
 import json
+import socket
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import anyio
 from fastapi import FastAPI, Request, WebSocket
@@ -18,7 +19,7 @@ from starlette.websockets import WebSocketDisconnect
 from omnicore import __version__
 from omnicore.adapters import AdapterRegistry
 from omnicore.agents.api import routes as agent_routes
-from omnicore.config import RuntimeConfig
+from omnicore.config import RuntimeConfig, is_loopback
 from omnicore.database import Database
 from omnicore.events import EventHub
 from omnicore.image.api import ImageService, image_routes, vram_routes
@@ -41,6 +42,33 @@ from omnicore.vram import VRAMOrchestrator
 from omnicore.web.routes import web_routes
 
 
+def _detect_lan_ipv4() -> str | None:
+    """Detect primary non-loopback LAN IPv4 without sending network traffic."""
+    with suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("192.0.2.1", 80))
+        ip = sock.getsockname()[0]
+        if ip and not is_loopback(ip):
+            return ip
+    return None
+
+
+def _startup_urls(config: RuntimeConfig) -> list[str]:
+    urls: list[str] = []
+    if config.host in {"0.0.0.0", "::"}:  # noqa: S104 — display formatting, not binding.
+        urls.append(f"http://127.0.0.1:{config.port}")
+        lan_ip = _detect_lan_ipv4()
+        if lan_ip:
+            urls.append(f"http://{lan_ip}:{config.port}")
+    else:
+        host = f"[{config.host}]" if ":" in config.host else config.host
+        urls.append(f"http://{host}:{config.port}")
+        if not is_loopback(config.host):
+            local = f"http://127.0.0.1:{config.port}"
+            if local not in urls:
+                urls.insert(0, local)
+    return urls
+
+
 def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     config = config or RuntimeConfig.from_env()
     db = Database(config.data_dir)
@@ -58,6 +86,11 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
         try:
             await run_in_threadpool(text.initialize)
             await run_in_threadpool(image.initialize)
+            urls = _startup_urls(config)
+            print("\n  OmniCore Web UI ready:", flush=True)
+            for url in urls:
+                print(f"    {url}", flush=True)
+            print("", flush=True)
             yield
         finally:
             await image.close()

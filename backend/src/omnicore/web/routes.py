@@ -17,6 +17,15 @@ _ALLOWED_ASSETS = {
 }
 
 
+_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#3b82f6"/>'
+    '<text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" '
+    'fill="#ffffff" font-family="system-ui,sans-serif" font-weight="700" font-size="26">OC</text>'
+    "</svg>"
+)
+
+
 def web_routes() -> APIRouter:
     router = APIRouter(include_in_schema=False)
 
@@ -26,6 +35,14 @@ def web_routes() -> APIRouter:
             WEB_DIR / "index.html",
             media_type="text/html; charset=utf-8",
             headers={"Cache-Control": "no-cache"},
+        )
+
+    @router.get("/favicon.ico")
+    def favicon():
+        return Response(
+            content=_FAVICON_SVG,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
         )
 
     @router.get("/ui/{asset_name}")

@@ -467,3 +467,178 @@ def test_image_generation_cuda_oom_maps_to_out_of_memory(tmp_path):
         assert final is not None
         assert final["state"] == "failed"
         assert final["error_code"] == "out_of_memory"
+
+
+def test_image_to_text_switch_inherits_desktop_model_roots_and_preserves_file_policy(
+    tmp_path, monkeypatch
+):
+    """Regression: headless launch after Image Generation must authorize desktop.json model_roots
+    while still rejecting unauthorized directories via FilePolicy."""
+    import struct
+
+    from omnicore.schemas import BackendInfo, Capability
+    from omnicore.text.types import TextChunk, TextError
+
+    def _synthetic_gguf() -> bytes:
+        def _s(v: str) -> bytes:
+            b = v.encode()
+            return struct.pack("<Q", len(b)) + b
+
+        data = b"GGUF" + struct.pack("<IQQ", 3, 1, 3)
+        for key, value in [
+            ("general.architecture", "llama"),
+            ("general.name", "External Test GGUF"),
+            ("general.license", "mit"),
+        ]:
+            data += _s(key) + struct.pack("<I", 8) + _s(value)
+        data += _s("test.weight") + struct.pack("<IQIQ", 1, 4, 0, 0)
+        data += b"\0" * (-len(data) % 32) + struct.pack("<ffff", 0, 0, 0, 0)
+        return data
+
+    xdg_data = tmp_path / "xdg_data"
+    xdg_config = tmp_path / "xdg_config"
+    external_dir = tmp_path / "external_models"
+    unauth_dir = tmp_path / "unauthorized_models"
+    symlink_dir = tmp_path / "symlink_models"
+    external_dir.mkdir()
+    unauth_dir.mkdir()
+    symlink_dir.symlink_to(unauth_dir, target_is_directory=True)
+
+    gguf_path = external_dir / "bielik-test.gguf"
+    gguf_path.write_bytes(_synthetic_gguf())
+    unauth_gguf = unauth_dir / "secret.gguf"
+    unauth_gguf.write_bytes(_synthetic_gguf())
+
+    desktop_cfg_dir = xdg_config / "omnicore"
+    desktop_cfg_dir.mkdir(parents=True)
+    (desktop_cfg_dir / "desktop.json").write_text(
+        json.dumps(
+            {
+                "model_roots": [
+                    str(external_dir),
+                    str(symlink_dir),  # symlink must be ignored
+                    "relative/bad/path",  # relative path must be ignored
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    sd_cli = _write_fake_sd_cli(tmp_path / "sd-cli", step_delay=0.01)
+    _make_fake_model(xdg_data / "omnicore" / "image_models", "sdxl-turbo.safetensors")
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
+    monkeypatch.delenv("OMNICORE_DATA_DIR", raising=False)
+    monkeypatch.delenv("OMNICORE_MODEL_ROOTS", raising=False)
+    monkeypatch.setenv("OMNICORE_OLLAMA_ENABLED", "0")
+    monkeypatch.setenv("OMNICORE_SD_CLI", str(sd_cli))
+    monkeypatch.setenv("OMNICORE_IMAGE_IDLE_UNLOAD_SECONDS", "60")
+
+    config = RuntimeConfig.from_env()
+    assert external_dir.absolute() in config.model_roots
+    assert symlink_dir.absolute() not in config.model_roots
+
+    app = create_app(config)
+
+    # Fake LlamaEngine verifying FilePolicy descriptor passed cleanly and streaming a reply
+    class FakeLlamaEngine:
+        id = "llama.cpp"
+        model = None
+        process = None
+        execution_device = "CUDA0"
+        offloaded_layers = 24
+        total_layers = 24
+        offload_mode = "auto"
+        offload_reason = "fits_in_vram"
+        fallback_reason = None
+
+        async def probe(self):
+            return BackendInfo(
+                id=self.id, version="test", available=True, capabilities=[Capability.TEXT]
+            )
+
+        async def load(self, path, parameters, file_descriptor=None):
+            assert file_descriptor is not None
+            self.model = str(path)
+
+        async def stream(self, model, messages, parameters):
+            yield TextChunk(
+                content="Cześć z lokalnego modelu!", finish_reason="stop", output_tokens=5
+            )
+
+        async def capabilities(self, model):
+            return ["text-generation"]
+
+        async def unload(self, model=None):
+            self.model = None
+
+        async def stop(self):
+            await self.unload()
+
+        async def resources(self):
+            from omnicore.schemas import ResourceUsage
+
+            return ResourceUsage()
+
+    fake_llama = FakeLlamaEngine()
+    app.state.text.llama = fake_llama
+    app.state.text.engines["llama.cpp"] = fake_llama
+
+    with TestClient(app, base_url="http://localhost") as client:
+        # FilePolicy must still reject unauthorized directories
+        try:
+            app.state.text.models.policy.validate(unauth_gguf, registered=True)
+            raise AssertionError("Expected unauthorized directory to be rejected")
+        except TextError as exc:
+            assert exc.code == "model_directory_unauthorized"
+            assert exc.status == 403
+
+        # Import authorized external GGUF
+        imp = client.post("/api/v1/text/models/import", json={"path": str(gguf_path)})
+        assert imp.status_code == 201
+        text_model_id = imp.json()["id"]
+
+        # Step 1: Run Image Generation first (image model becomes warm GPU owner)
+        img_model_id = client.get("/api/v1/images/models").json()[0]["id"]
+        img_job = client.post(
+            "/api/v1/images/generations",
+            json={"model_id": img_model_id, "prompt": "red fox", "steps": 2},
+        )
+        assert img_job.status_code == 202
+        img_job_id = img_job.json()["id"]
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            rec = client.get(f"/api/v1/images/generations/{img_job_id}").json()
+            if rec["state"] == "completed":
+                break
+            time.sleep(0.03)
+        assert rec["state"] == "completed"
+        assert client.get("/api/v1/vram/status").json()["owner"] == "image"
+
+        # Step 2: Switch directly from Image Generation back to Chat / Text Generation
+        conv_id = client.post(
+            "/api/v1/text/conversations", json={"title": "Test", "model_id": text_model_id}
+        ).json()["id"]
+        gen = client.post(
+            f"/api/v1/text/conversations/{conv_id}/generations",
+            json={"content": "Hej!", "request_key": "img-to-text-1", "model_id": text_model_id},
+        )
+        assert gen.status_code == 202
+        gen_id = gen.json()["id"]
+
+        deadline = time.monotonic() + 5.0
+        final_text = None
+        while time.monotonic() < deadline:
+            final_text = client.get(f"/api/v1/text/generations/{gen_id}").json()
+            if final_text["state"] in {"completed", "failed", "cancelled"}:
+                break
+            time.sleep(0.03)
+
+        assert final_text is not None
+        assert final_text["state"] == "completed", final_text
+        assert final_text["error_code"] is None
+        assert "Cześć" in final_text["content"]
+        assert app.state.image.engine.loaded_model is None
+

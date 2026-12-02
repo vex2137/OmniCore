@@ -16,10 +16,16 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert "text/html" in index.headers["content-type"]
     assert "/ui/styles.css" in index.text
     assert "/ui/app.js" in index.text
+    assert 'id="app-version" class="brand-version">v1.1.0<' in index.text
+    assert 'href="/favicon.ico"' in index.text
     assert 'id="view-images"' in index.text
     assert 'id="img-progress-bar"' in index.text
     assert 'id="lightbox"' in index.text
     assert 'class="mobile-bottom-nav mobile-only"' in index.text
+
+    favicon = client.get("/favicon.ico")
+    assert favicon.status_code == 200
+    assert "image/svg+xml" in favicon.headers["content-type"]
 
     css = client.get("/ui/styles.css")
     assert css.status_code == 200
@@ -49,6 +55,7 @@ def test_web_ui_shell_accessible_with_remote_token_while_api_remains_401(config)
         shell = client.get("/")
         assert shell.status_code == 200
         assert token not in shell.text
+        assert client.get("/favicon.ico").status_code == 200
         assert client.get("/ui/styles.css").status_code == 200
         assert client.get("/ui/app.js").status_code == 200
 
@@ -61,3 +68,12 @@ def test_web_ui_shell_accessible_with_remote_token_while_api_remains_401(config)
             "/openapi.json",
         ):
             assert client.get(path).status_code == 401
+
+
+def test_startup_prints_isolated_clickable_url(config, capsys):
+    local_cfg = replace(config, host="127.0.0.1", port=8765)
+    with TestClient(create_app(local_cfg), base_url="http://localhost"):
+        pass
+    out = capsys.readouterr().out
+    assert "http://127.0.0.1:8765" in out
+

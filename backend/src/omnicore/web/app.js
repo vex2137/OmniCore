@@ -109,7 +109,7 @@ function setView(viewName) {
     }
   }
   const titleKey = `nav.${viewName}`;
-  $("view-title").textContent = i18n.t(titleKey, viewName);
+  $("view-title").textContent = i18n.t(titleKey);
   closeDrawer();
 
   if (viewName === "images") refreshImagesView();
@@ -188,33 +188,36 @@ function renderVramPill(vram) {
   const badge = $("vram-switch-badge");
 
   let dotClass = "dot dot-idle";
-  let label = "GPU: Idle";
+  let label = i18n.t("vram.gpu_idle");
   let badgeClass = "badge badge-idle";
-  let badgeText = "GPU Idle";
+  let badgeText = i18n.t("vram.badge_idle");
 
   if (vram.state === "switching") {
     dotClass = "dot dot-switching";
-    label = `Switching → ${vram.switching_to || "GPU"}`;
+    label = i18n.t("vram.switching", { target: vram.switching_to || "GPU" });
     badgeClass = "badge badge-switching";
-    badgeText = `Switching (${vram.switching_from || ""} → ${vram.switching_to || ""})`;
+    badgeText = i18n.t("vram.badge_switching", {
+      from: vram.switching_from || "",
+      to: vram.switching_to || "",
+    });
   } else if (vram.state === "unloading") {
     dotClass = "dot dot-switching";
-    label = "Unloading VRAM…";
+    label = i18n.t("vram.unloading");
     badgeClass = "badge badge-switching";
-    badgeText = "Unloading VRAM…";
+    badgeText = i18n.t("vram.badge_unloading");
   } else if (vram.owner === "image") {
     dotClass = "dot dot-image";
-    label = vram.state === "active" ? "GPU: Image Active" : "GPU: Image Warm";
+    label = vram.state === "active" ? i18n.t("vram.gpu_image_active") : i18n.t("vram.gpu_image_warm");
     badgeClass = "badge badge-active";
     badgeText =
       vram.idle_unload_remaining_seconds != null
-        ? `Image Warm (${Math.ceil(vram.idle_unload_remaining_seconds)}s)`
-        : "Image Active";
+        ? i18n.t("vram.badge_image_warm", { sec: Math.ceil(vram.idle_unload_remaining_seconds) })
+        : i18n.t("vram.badge_image_active");
   } else if (vram.owner === "text") {
     dotClass = "dot dot-text";
-    label = "GPU: LLM Loaded";
+    label = i18n.t("vram.gpu_llm");
     badgeClass = "badge badge-idle";
-    badgeText = "LLM Loaded (auto-unloads for Image)";
+    badgeText = i18n.t("vram.badge_llm");
   }
 
   const primary = vram.nvidia_devices?.[0];
@@ -255,7 +258,7 @@ function renderConversationList() {
     (c) => !needle || (c.title || "Untitled").toLowerCase().includes(needle)
   );
   if (!filtered.length) {
-    list.append(el("div", { class: "muted-text", text: "No conversations yet." }));
+    list.append(el("div", { class: "muted-text", text: i18n.t("sidebar.no_conversations") }));
     return;
   }
   for (const conv of filtered) {
@@ -267,10 +270,10 @@ function renderConversationList() {
         onclick: () => selectConversation(conv.id),
       },
       [
-        el("span", { class: "conv-title", text: conv.title || "New Chat" }),
+        el("span", { class: "conv-title", text: conv.title || i18n.t("sidebar.new_chat") }),
         el("span", {
           class: "conv-meta",
-          text: conv.pinned ? "Pinned" : new Date(conv.updated_at || conv.created_at).toLocaleDateString(),
+          text: conv.pinned ? i18n.t("sidebar.pinned") : new Date(conv.updated_at || conv.created_at).toLocaleDateString(),
         }),
       ]
     );
@@ -284,7 +287,7 @@ function buildMessageElement(msg) {
 
   if (msg.role === "assistant") {
     const reasoningDetails = el("details", { class: "reasoning-block" }, [
-      el("summary", { text: "Reasoning" }),
+      el("summary", { text: i18n.t("chat.reasoning") }),
       el("div", { class: "reasoning-content", text: msg.reasoning_content || "" }),
     ]);
     reasoningDetails.hidden = !msg.reasoning_content;
@@ -362,8 +365,8 @@ async function selectConversation(convId) {
     if (!messages.length) {
       box.append(
         el("div", { class: "empty-state" }, [
-          el("h2", { text: conv?.title || "New Conversation" }),
-          el("p", { text: "Send a message below to start local inference." }),
+          el("h2", { text: conv?.title || i18n.t("sidebar.new_chat") }),
+          el("p", { text: i18n.t("chat.empty_conv_desc") }),
         ])
       );
     } else {
@@ -396,7 +399,7 @@ async function handleChatSubmit(e) {
 
   const modelId = $("chat-model-select").value;
   if (!modelId) {
-    toast("Select or import a local LLM model in Models first.", "error");
+    toast(i18n.t("chat.select_model_first"), "error");
     return;
   }
 
@@ -488,7 +491,11 @@ async function handleChatSubmit(e) {
 function renderImagePresets(presets = []) {
   const wrap = $("img-presets");
   wrap.textContent = "";
-  const tierLabels = { low: "Low VRAM", balanced: "Balanced", "8gb_max": "8 GB Max" };
+  const tierKeys = {
+    low: "images.tier_low",
+    balanced: "images.tier_balanced",
+    "8gb_max": "images.tier_8gb_max",
+  };
   for (const p of presets) {
     const btn = el(
       "button",
@@ -510,7 +517,7 @@ function renderImagePresets(presets = []) {
       },
       [
         el("span", { class: "preset-dims", text: `${p.width} × ${p.height}` }),
-        el("span", { class: "preset-tier", text: tierLabels[p.vram_tier] || p.vram_tier }),
+        el("span", { class: "preset-tier", text: i18n.t(tierKeys[p.vram_tier] || p.vram_tier) }),
       ]
     );
     if (p.width === Number($("img-width").value) && p.height === Number($("img-height").value)) {
@@ -529,18 +536,11 @@ function renderImageProgress(job) {
   const terminal = ["completed", "cancelled", "failed", "interrupted"].includes(job.state);
   card.hidden = false;
 
-  const stateNames = {
-    queued: "Queued…",
-    switching_vram: "Unloading LLM & freeing GPU VRAM…",
-    loading_model: "Loading diffusion model…",
-    running: "Generating image…",
-    decoding: "Decoding VAE…",
-    completed: "Completed",
-    cancelled: "Cancelled",
-    failed: `Failed (${job.error_code || "error"})`,
-    interrupted: "Interrupted",
-  };
-  $("img-progress-status").textContent = stateNames[job.state] || job.state;
+  const stateText =
+    job.state === "failed"
+      ? i18n.t("images.state_failed", { code: job.error_code || "error" })
+      : i18n.t(`images.state_${job.state}`);
+  $("img-progress-status").textContent = stateText;
   const pct = Math.max(0, Math.min(1, Number(job.progress || 0)));
   $("img-progress-bar").style.transform = `scaleX(${pct})`;
   $("img-progress-aria").setAttribute("aria-valuenow", String(Math.round(pct * 100)));
@@ -549,25 +549,30 @@ function renderImageProgress(job) {
   ).toFixed(1)}s`;
   $("img-progress-vram").textContent =
     job.peak_vram_bytes != null
-      ? `Peak VRAM: ${formatBytes(job.peak_vram_bytes)}`
+      ? i18n.t("images.vram_peak", { val: formatBytes(job.peak_vram_bytes) })
       : job.vram_freed_before_bytes != null
-        ? `VRAM freed before load: ${formatBytes(job.vram_freed_before_bytes)}`
-        : "VRAM: monitoring…";
+        ? i18n.t("images.vram_freed", { val: formatBytes(job.vram_freed_before_bytes) })
+        : i18n.t("images.vram_monitoring");
   $("btn-img-cancel").hidden = terminal;
   $("btn-img-generate").disabled = !terminal;
 
   if (terminal) {
     state.activeImageJobId = null;
     if (job.state === "completed") {
-      toast(`Image generated in ${Number(job.generation_seconds || job.elapsed_seconds).toFixed(1)}s`, "success");
+      toast(
+        i18n.t("images.completed_toast", {
+          sec: Number(job.generation_seconds || job.elapsed_seconds).toFixed(1),
+        }),
+        "success"
+      );
       setTimeout(() => {
         if (!state.activeImageJobId) card.hidden = true;
       }, 2400);
       loadGallery();
     } else if (job.state === "failed") {
-      toast(`Image generation failed: ${job.error_code || "unknown"}`, "error");
+      toast(i18n.t("images.state_failed", { code: job.error_code || "unknown" }), "error");
     } else if (job.state === "cancelled") {
-      toast("Image generation cancelled & resources freed");
+      toast(i18n.t("images.cancelled_toast"));
       card.hidden = true;
     }
     refreshVramStatus();
@@ -579,7 +584,7 @@ async function handleImageSubmit(e) {
   const modelId = $("img-model-select").value;
   const prompt = $("img-prompt").value.trim();
   if (!modelId) {
-    toast("No image model selected. Import a .safetensors or .gguf model first.", "error");
+    toast(i18n.t("images.select_model_error"), "error");
     return;
   }
   if (!prompt) return;
@@ -626,13 +631,18 @@ async function loadGallery() {
   try {
     const items = await api.listGallery(query);
     state.gallery = items;
-    $("gallery-count").textContent = `${items.length} generated image${items.length === 1 ? "" : "s"}`;
+    $("gallery-count").textContent =
+      items.length === 0
+        ? i18n.t("gallery.count_zero")
+        : items.length === 1
+          ? i18n.t("gallery.count_one")
+          : i18n.t("gallery.count_many", { count: items.length });
     const grid = $("gallery-grid");
     grid.textContent = "";
     if (!items.length) {
       grid.append(
         el("div", { class: "empty-state" }, [
-          el("p", { text: "No generated images match your search yet." }),
+          el("p", { text: query ? i18n.t("gallery.empty_search") : i18n.t("gallery.empty") }),
         ])
       );
       return;
@@ -687,16 +697,16 @@ async function openLightbox(item) {
   const specs = $("lightbox-specs");
   specs.textContent = "";
   const pairs = [
-    ["Model", item.model_name],
-    ["Resolution", `${item.width} × ${item.height}`],
-    ["Seed", String(item.seed)],
-    ["Steps / CFG", `${item.steps} / ${item.cfg_scale}`],
-    ["Sampler", item.sampler],
-    ["Device", item.device || "—"],
-    ["Gen Time", item.generation_seconds != null ? `${item.generation_seconds}s` : "—"],
-    ["Model Load", item.model_load_seconds != null ? `${item.model_load_seconds}s` : "—"],
-    ["Peak VRAM", formatBytes(item.peak_vram_bytes)],
-    ["File Size", formatBytes(item.file_size_bytes)],
+    [i18n.t("lightbox.model"), item.model_name],
+    [i18n.t("lightbox.resolution"), `${item.width} × ${item.height}`],
+    [i18n.t("lightbox.seed"), String(item.seed)],
+    [i18n.t("lightbox.steps_cfg"), `${item.steps} / ${item.cfg_scale}`],
+    [i18n.t("lightbox.sampler"), item.sampler],
+    [i18n.t("lightbox.device"), item.device || "—"],
+    [i18n.t("lightbox.gen_time"), item.generation_seconds != null ? `${item.generation_seconds}s` : "—"],
+    [i18n.t("lightbox.model_load"), item.model_load_seconds != null ? `${item.model_load_seconds}s` : "—"],
+    [i18n.t("lightbox.peak_vram"), formatBytes(item.peak_vram_bytes)],
+    [i18n.t("lightbox.file_size"), formatBytes(item.file_size_bytes)],
   ];
   for (const [k, v] of pairs) {
     specs.append(el("dt", { text: k }), el("dd", { text: v }));
@@ -717,9 +727,12 @@ async function refreshImagesView() {
 
     const sub = $("sd-engine-subtitle");
     if (engine.info.available) {
-      sub.textContent = `stable-diffusion.cpp (${engine.cuda_supported ? "CUDA Ready" : "CPU"}) · ${engine.info.version || "ready"}`;
+      sub.textContent = i18n.t("images.engine_ready", {
+        device: engine.cuda_supported ? "CUDA" : "CPU",
+        version: engine.info.version || "ready",
+      });
     } else {
-      sub.textContent = "stable-diffusion.cpp not detected — install sd-cli (CUDA) or set OMNICORE_SD_CLI.";
+      sub.textContent = i18n.t("images.engine_missing");
     }
 
     renderImagePresets(engine.presets);
@@ -736,7 +749,7 @@ async function refreshImagesView() {
     const prevModel = modelSel.value;
     modelSel.textContent = "";
     if (!models.length) {
-      modelSel.append(el("option", { value: "", text: "No image models found — scan or import in Models" }));
+      modelSel.append(el("option", { value: "", text: i18n.t("images.no_models") }));
     } else {
       for (const m of models) {
         modelSel.append(
@@ -762,7 +775,7 @@ function populateChatModelSelect() {
   const current = sel.value;
   sel.textContent = "";
   if (!state.textModels.length) {
-    sel.append(el("option", { value: "", text: "No LLM models registered" }));
+    sel.append(el("option", { value: "", text: i18n.t("chat.no_models") }));
     return;
   }
   for (const m of state.textModels) {
@@ -787,13 +800,13 @@ async function refreshModelsView() {
     const llmList = $("llm-models-list");
     llmList.textContent = "";
     if (!textModels.length) {
-      llmList.append(el("p", { class: "muted-text", text: "No GGUF or Ollama models registered yet." }));
+      llmList.append(el("p", { class: "muted-text", text: i18n.t("models.no_llm") }));
     } else {
       for (const m of textModels) {
         const modeSelect = el("select", { class: "select select-compact", "aria-label": "GPU offload mode" }, [
-          el("option", { value: "auto", text: "GPU Auto" }),
-          el("option", { value: "max", text: "GPU Max" }),
-          el("option", { value: "cpu", text: "CPU Only" }),
+          el("option", { value: "auto", text: i18n.t("models.gpu_auto") }),
+          el("option", { value: "max", text: i18n.t("models.gpu_max") }),
+          el("option", { value: "cpu", text: i18n.t("models.gpu_cpu") }),
         ]);
         modeSelect.value = m.parameters?.gpu_offload_mode || "auto";
         modeSelect.addEventListener("change", async () => {
@@ -803,19 +816,22 @@ async function refreshModelsView() {
               gpu_layers: modeSelect.value === "cpu" ? 0 : 99,
               device: modeSelect.value === "cpu" ? "cpu" : "auto",
             });
-            toast(`Updated GPU mode for ${m.name}`, "success");
+            toast(`${m.name}: ${modeSelect.value}`, "success");
           } catch (err) {
             toast(err.message, "error");
           }
         });
 
+        const statusSuffix = m.metadata?.file_status && m.metadata.file_status !== "available"
+          ? ` · ${m.metadata.file_status}`
+          : "";
         llmList.append(
           el("div", { class: "list-row" }, [
             el("div", { class: "list-row-main" }, [
               el("span", { class: "list-row-title", text: m.name }),
               el("span", {
                 class: "list-row-sub",
-                text: `${m.backend} · ${m.format} · ${formatBytes(m.size_bytes)} · ${m.compatibility}`,
+                text: `${m.backend} · ${m.format} · ${formatBytes(m.size_bytes)} · ${m.compatibility}${statusSuffix}`,
               }),
             ]),
             el("div", { class: "list-row-actions" }, [
@@ -823,7 +839,7 @@ async function refreshModelsView() {
               el("button", {
                 type: "button",
                 class: "btn btn-sm btn-primary",
-                text: "Load",
+                text: i18n.t("models.load"),
                 onclick: async () => {
                   try {
                     await api.loadTextModel(m.id, {
@@ -831,7 +847,7 @@ async function refreshModelsView() {
                       gpu_offload_mode: modeSelect.value,
                       gpu_layers: modeSelect.value === "cpu" ? 0 : 99,
                     });
-                    toast(`Loaded ${m.name}`, "success");
+                    toast(`${m.name}`, "success");
                     refreshVramStatus();
                   } catch (err) {
                     toast(err.message, "error");
@@ -841,11 +857,11 @@ async function refreshModelsView() {
               el("button", {
                 type: "button",
                 class: "btn btn-sm btn-ghost",
-                text: "Unload",
+                text: i18n.t("models.unload"),
                 onclick: async () => {
                   try {
                     await api.unloadTextModel(m.id);
-                    toast(`Unloaded ${m.name}`);
+                    toast(`${m.name}`);
                     refreshVramStatus();
                   } catch (err) {
                     toast(err.message, "error");
@@ -861,7 +877,7 @@ async function refreshModelsView() {
     const imgList = $("img-models-list");
     imgList.textContent = "";
     if (!imageModels.length) {
-      imgList.append(el("p", { class: "muted-text", text: "No local image models found yet." }));
+      imgList.append(el("p", { class: "muted-text", text: i18n.t("models.no_img") }));
     } else {
       for (const m of imageModels) {
         imgList.append(
@@ -877,11 +893,11 @@ async function refreshModelsView() {
               el("button", {
                 type: "button",
                 class: "btn btn-sm btn-ghost btn-danger-text",
-                text: "Remove",
+                text: i18n.t("models.remove"),
                 onclick: async () => {
                   try {
                     await api.deleteImageModel(m.id);
-                    toast(`Removed ${m.name}`);
+                    toast(`${m.name}`);
                     refreshModelsView();
                   } catch (err) {
                     toast(err.message, "error");
@@ -1090,24 +1106,24 @@ async function refreshHardwareView() {
     const primary = vram.nvidia_devices?.[0];
     const cards = [
       {
-        label: "GPU VRAM",
+        label: i18n.t("hardware.kpi_vram"),
         value: primary ? `${(primary.used_bytes / 1024 ** 3).toFixed(2)} GB` : "N/A",
-        sub: primary ? `of ${(primary.total_bytes / 1024 ** 3).toFixed(2)} GB · ${primary.name}` : "No CUDA GPU",
+        sub: primary ? `/ ${(primary.total_bytes / 1024 ** 3).toFixed(2)} GB · ${primary.name}` : "CUDA N/A",
       },
       {
-        label: "System RAM",
-        value: hw.ram_available_bytes ? `${(hw.ram_available_bytes / 1024 ** 3).toFixed(1)} GB free` : "—",
-        sub: hw.ram_total_bytes ? `Total ${(hw.ram_total_bytes / 1024 ** 3).toFixed(1)} GB · ${hw.cpu_count || "?"} CPUs` : hw.cpu_architecture,
+        label: i18n.t("hardware.kpi_ram"),
+        value: hw.ram_available_bytes ? `${(hw.ram_available_bytes / 1024 ** 3).toFixed(1)} GB` : "—",
+        sub: hw.ram_total_bytes ? `/ ${(hw.ram_total_bytes / 1024 ** 3).toFixed(1)} GB · ${hw.cpu_count || "?"} CPU` : hw.cpu_architecture,
       },
       {
-        label: "Disk Free",
+        label: i18n.t("hardware.kpi_disk"),
         value: formatBytes(hw.disk_free_bytes),
-        sub: "Data directory volume",
+        sub: "OmniCore",
       },
       {
-        label: "Image Telemetry",
-        value: imgStats?.average_generation_seconds != null ? `${imgStats.average_generation_seconds}s avg` : `${imgStats?.total_images || 0} imgs`,
-        sub: imgStats?.peak_vram_bytes ? `Peak ${formatBytes(imgStats.peak_vram_bytes)} · ${imgStats.completed_jobs} done` : `${imgStats?.total_images || 0} saved images`,
+        label: i18n.t("hardware.kpi_image"),
+        value: imgStats?.average_generation_seconds != null ? `${imgStats.average_generation_seconds}s` : String(imgStats?.total_images || 0),
+        sub: imgStats?.peak_vram_bytes ? `${i18n.t("lightbox.peak_vram")}: ${formatBytes(imgStats.peak_vram_bytes)}` : `${imgStats?.total_images || 0}`,
       },
     ];
     for (const c of cards) {
@@ -1174,7 +1190,12 @@ function connectRealtimeEvents() {
       const pill = $("ws-indicator");
       const text = $("ws-status-text");
       const dot = pill.querySelector(".dot");
-      text.textContent = status === "connected" ? "Live" : status === "connecting" ? "Connecting…" : "Offline";
+      text.textContent =
+        status === "connected"
+          ? i18n.t("ws.live")
+          : status === "connecting"
+            ? i18n.t("ws.connecting")
+            : i18n.t("ws.offline");
       dot.className = `dot ${status === "connected" ? "dot-image" : status === "connecting" ? "dot-switching" : "dot-error"}`;
     },
     onMessage(ev) {
@@ -1203,6 +1224,13 @@ async function applySettingsState(prefs) {
   } catch {
     i18n.apply(prefs.locale, {});
   }
+  $("view-title").textContent = i18n.t(`nav.${state.view}`);
+  if (state.vram) renderVramPill(state.vram);
+  renderConversationList();
+  populateChatModelSelect();
+  if (state.view === "images") refreshImagesView();
+  if (state.view === "models") refreshModelsView();
+  if (state.view === "hardware") refreshHardwareView();
 }
 
 /* ---------- Event Listeners & Boot ---------- */
@@ -1247,7 +1275,7 @@ function bindEvents() {
     if (state.activeTextJobId) {
       await api.cancelGeneration(state.activeTextJobId);
       if (state.activeTextStreamAbort) state.activeTextStreamAbort.abort();
-      toast("Generation cancelled");
+      toast(i18n.t("chat.cancelled"));
     }
   });
   $("btn-chat-export").addEventListener("click", async () => {
@@ -1270,7 +1298,7 @@ function bindEvents() {
       renderConversationList();
       if (state.activeConvId) selectConversation(state.activeConvId);
       else $("chat-messages").textContent = "";
-      toast("Conversation deleted");
+      toast(i18n.t("chat.deleted"));
     } catch (err) {
       toast(err.message, "error");
     }
@@ -1329,7 +1357,7 @@ function bindEvents() {
     $("img-seed").value = img.seed;
     $("img-sampler").value = img.sampler;
     closeLightbox();
-    toast("Parameters copied to Image Studio", "success");
+    toast(i18n.t("lightbox.reused_toast"), "success");
   });
   $("btn-lightbox-delete").addEventListener("click", async () => {
     if (!state.lightboxImage) return;
@@ -1337,7 +1365,7 @@ function bindEvents() {
       await api.deleteGalleryImage(state.lightboxImage.id);
       closeLightbox();
       loadGallery();
-      toast("Image deleted");
+      toast(i18n.t("lightbox.deleted_toast"));
     } catch (err) {
       toast(err.message, "error");
     }
@@ -1512,7 +1540,8 @@ async function boot() {
       api.listConversations(),
       api.vramStatus(),
     ]);
-    $("app-version").textContent = `v${health.version}`;
+    $("app-version").textContent = "v1.1.0";
+    $("app-version").title = `Backend API v${health.version}`;
     await applySettingsState(prefs);
     state.textModels = models;
     populateChatModelSelect();

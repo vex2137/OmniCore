@@ -131,10 +131,21 @@ body {
   flex-basis: var(--sidebar-rail);
 }
 
+.app-shell.sidebar-collapsed .brand,
 .app-shell.sidebar-collapsed .brand-text,
 .app-shell.sidebar-collapsed .nav-label,
 .app-shell.sidebar-collapsed .sidebar-section {
   display: none;
+}
+
+.app-shell.sidebar-collapsed .sidebar-header {
+  justify-content: center;
+  padding: 0 8px;
+}
+
+.app-shell.sidebar-collapsed .nav-item {
+  justify-content: center;
+  padding: 8px;
 }
 
 .app-shell.sidebar-collapsed #btn-collapse-sidebar svg {
@@ -335,16 +346,33 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
+  width: 100%;
+  overflow: hidden;
 }
 
-.topbar-left,
-.topbar-right {
+.topbar-left {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+
+#btn-quick-unload {
+  flex: 0 0 auto;
+  flex-shrink: 0;
 }
 
 .view-title {
@@ -370,7 +398,8 @@ body {
   gap: 6px;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 240px;
+  max-width: 260px;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
 }
