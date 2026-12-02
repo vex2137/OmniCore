@@ -31,8 +31,15 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert 'id="chat-instructions-drawer"' in index.text
     assert 'id="rt-kv-k"' in index.text
     assert 'id="rt-kv-v"' in index.text
+    assert 'id="rt-vram-estimate"' in index.text
+    assert 'id="rt-ctx-presets"' in index.text
+    assert 'id="rt-temp-presets"' in index.text
+    assert 'id="rt-max-tokens-auto"' in index.text
+    assert 'id="img-presets-label"' in index.text
     assert 'id="btn-browse-folder"' in index.text
     assert 'id="folder-picker-modal"' in index.text
+    assert "RTX 4060" not in index.text
+    assert "Maks. 8 GB" not in index.text
 
     index_html = client.get("/index.html")
     assert index_html.status_code == 200
@@ -57,6 +64,7 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert "backdrop-filter" not in css_without_comments
     assert "scrollbar-width" not in css_without_comments
     assert "scrollbar-color" not in css_without_comments
+    assert "repeat(4, minmax(0, 1fr))" in css_without_comments
     assert '<details id="img-advanced-details" class="accordion">' in index.text
 
     for asset in ("api.js", "i18n.js", "app.js"):
@@ -64,6 +72,8 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
         assert resp.status_code == 200
         assert "javascript" in resp.headers["content-type"]
         assert resp.headers["cache-control"] == "no-cache, must-revalidate"
+        assert "RTX 4060" not in resp.text
+        assert "Maks. 8 GB" not in resp.text
 
     # Unlisted Python files and traversal attempts must be rejected
     assert client.get("/ui/routes.py").status_code == 404

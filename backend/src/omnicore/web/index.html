@@ -152,57 +152,97 @@
                   <div id="drawer-model-list" class="drawer-model-list"></div>
                 </div>
                 <div class="drawer-col">
-                  <span class="section-kicker" data-i18n="chat.drawer_runtime_title">Runtime & KV Cache</span>
+                  <div class="field-row-between">
+                    <span class="section-kicker" data-i18n="chat.drawer_runtime_title">Runtime & KV Cache</span>
+                    <span id="rt-vram-estimate" class="badge vram-est-badge vram-est-ok" title="">~0.0 / 8.0 GB VRAM</span>
+                  </div>
                   <form id="chat-runtime-form" class="drawer-runtime-form">
-                    <div class="form-grid-2">
-                      <div class="field">
-                        <label for="rt-gpu-mode" data-i18n="chat.runtime_gpu_mode">Offload Mode</label>
-                        <select id="rt-gpu-mode" class="select input-sm">
+                    <!-- GPU Layers & Offload Mode -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-gpu-layers" class="runtime-label">
+                          <span data-i18n="chat.runtime_gpu_layers">GPU Layers</span>
+                          <span id="rt-gpu-layers-val" class="mono-pill">All (32)</span>
+                        </label>
+                        <select id="rt-gpu-mode" class="select select-compact input-xs" aria-label="Offload Mode">
                           <option value="auto" data-i18n="models.gpu_auto">GPU Auto</option>
                           <option value="max" data-i18n="models.gpu_max">GPU Max</option>
                           <option value="manual">Manual</option>
                           <option value="cpu" data-i18n="models.gpu_cpu">CPU Only</option>
                         </select>
                       </div>
-                      <div class="field">
-                        <label for="rt-gpu-layers"><span data-i18n="chat.runtime_gpu_layers">GPU Layers</span> (<span id="rt-gpu-layers-val">99</span>)</label>
-                        <input id="rt-gpu-layers" class="range" type="range" min="0" max="99" value="99" />
+                      <input id="rt-gpu-layers" class="range" type="range" min="0" max="64" step="1" value="64" />
+                    </div>
+
+                    <!-- Context Size (n_ctx) Slider + Quick Presets -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-ctx" class="runtime-label">
+                          <span data-i18n="chat.runtime_ctx">Context Length (n_ctx)</span>
+                        </label>
+                        <span id="rt-ctx-val" class="mono-pill">4096</span>
                       </div>
-                      <div class="field">
-                        <label for="rt-ctx" data-i18n="chat.runtime_ctx">Context Length (n_ctx)</label>
-                        <select id="rt-ctx" class="select input-sm">
-                          <option value="2048">2048</option>
-                          <option value="4096" selected>4096</option>
-                          <option value="8192">8192</option>
-                          <option value="16384">16384</option>
-                          <option value="32768">32768</option>
-                        </select>
+                      <input id="rt-ctx" class="range" type="range" min="2048" max="32768" step="512" value="4096" />
+                      <div class="runtime-presets" id="rt-ctx-presets">
+                        <button type="button" class="pill-preset" data-ctx-preset="2048">2048</button>
+                        <button type="button" class="pill-preset active" data-ctx-preset="4096">4096</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="8192">8192</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="16384">16384</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="32768">32768</button>
                       </div>
-                      <div class="field">
-                        <label for="rt-max-tokens" data-i18n="chat.runtime_max_tokens">Max Tokens</label>
-                        <input id="rt-max-tokens" class="input input-sm" type="number" min="64" max="8192" step="64" value="1024" />
-                      </div>
+                    </div>
+
+                    <!-- KV Cache K / V Quantization -->
+                    <div class="form-grid-2">
                       <div class="field">
                         <label for="rt-kv-k" data-i18n="chat.runtime_kv_k">KV Cache K</label>
                         <select id="rt-kv-k" class="select input-sm">
-                          <option value="f16">f16 (Default)</option>
-                          <option value="q8_0">q8_0 (Balanced)</option>
-                          <option value="q4_0">q4_0 (Low VRAM)</option>
+                          <option value="f16">f16</option>
+                          <option value="q8_0">q8_0</option>
+                          <option value="q4_0">q4_0</option>
                         </select>
                       </div>
                       <div class="field">
                         <label for="rt-kv-v" data-i18n="chat.runtime_kv_v">KV Cache V</label>
                         <select id="rt-kv-v" class="select input-sm">
-                          <option value="f16">f16 (Default)</option>
-                          <option value="q8_0">q8_0 (Balanced)</option>
-                          <option value="q4_0">q4_0 (Low VRAM)</option>
+                          <option value="f16">f16</option>
+                          <option value="q8_0">q8_0</option>
+                          <option value="q4_0">q4_0</option>
                         </select>
                       </div>
-                      <div class="field field-span-2">
-                        <label for="rt-temp"><span data-i18n="chat.runtime_temp">Temperature</span> (<span id="rt-temp-val">0.70</span>)</label>
-                        <input id="rt-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                    </div>
+
+                    <!-- Temperature Slider + Quick Presets -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-temp" class="runtime-label">
+                          <span data-i18n="chat.runtime_temp">Temperature</span>
+                        </label>
+                        <span id="rt-temp-val" class="mono-pill">0.70</span>
+                      </div>
+                      <input id="rt-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                      <div class="runtime-presets" id="rt-temp-presets">
+                        <button type="button" class="pill-preset" data-temp-preset="0.2">0.2 · <span data-i18n="chat.runtime_temp_precise">Precise</span></button>
+                        <button type="button" class="pill-preset active" data-temp-preset="0.7">0.7 · <span data-i18n="chat.runtime_temp_balanced">Balanced</span></button>
+                        <button type="button" class="pill-preset" data-temp-preset="1.1">1.1 · <span data-i18n="chat.runtime_temp_creative">Creative</span></button>
                       </div>
                     </div>
+
+                    <!-- Max Tokens Slider + Unlimited / Auto Toggle -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-max-tokens" class="runtime-label">
+                          <span data-i18n="chat.runtime_max_tokens">Max Tokens</span>
+                          <span id="rt-max-tokens-val" class="mono-pill">1024</span>
+                        </label>
+                        <label class="checkbox-label checkbox-compact">
+                          <input id="rt-max-tokens-auto" type="checkbox" />
+                          <span data-i18n="chat.runtime_max_auto">Unlimited / Auto</span>
+                        </label>
+                      </div>
+                      <input id="rt-max-tokens" class="range" type="range" min="128" max="8192" step="128" value="1024" />
+                    </div>
+
                     <button id="btn-runtime-apply" class="btn btn-sm btn-primary btn-block" type="submit" data-i18n="chat.runtime_apply">Apply & Reload Model</button>
                   </form>
                 </div>
@@ -291,10 +331,10 @@
                     <textarea id="img-negative" class="textarea textarea-negative" rows="1" data-i18n-placeholder="images.negative_placeholder" placeholder="blurry, low quality, deformed, watermark…"></textarea>
                   </div>
 
-                  <!-- Safe 8 GB VRAM Resolution Presets -->
+                  <!-- Hardware-Aware Resolution Presets (4x2 Symmetrical Grid) -->
                   <div class="field">
                     <div class="field-row-between">
-                      <label data-i18n="images.presets_label">Resolution Presets (RTX 4060 / 8 GB VRAM)</label>
+                      <label id="img-presets-label" data-i18n="images.presets_label">Resolution Presets</label>
                       <span id="img-res-readout" class="res-badge">Selected resolution: 512 × 512</span>
                     </div>
                     <div id="img-presets" class="preset-grid"></div>
@@ -342,7 +382,7 @@
                         </div>
                       </div>
                       <div class="toggle-row">
-                        <label class="checkbox-label"><input id="img-vae-tiling" type="checkbox" checked /> <span data-i18n="images.vae_tiling">VAE Tiling (8 GB safe)</span></label>
+                        <label class="checkbox-label"><input id="img-vae-tiling" type="checkbox" checked /> <span data-i18n="images.vae_tiling">VAE Tiling (low VRAM)</span></label>
                         <label class="checkbox-label"><input id="img-clip-cpu" type="checkbox" /> <span data-i18n="images.clip_cpu">CLIP on CPU</span></label>
                         <label class="checkbox-label"><input id="img-offload-cpu" type="checkbox" /> <span data-i18n="images.offload_cpu">Offload to CPU</span></label>
                       </div>
@@ -531,7 +571,7 @@
               <div class="card-header">
                 <div>
                   <h2 data-i18n="hardware.vram_title">VRAM Orchestrator (Exclusive GPU Mode)</h2>
-                  <p class="muted-text" data-i18n="hardware.vram_desc">Prevents LLM and Image engine CUDA OOM collisions on 8 GB VRAM GPUs.</p>
+                  <p class="muted-text" data-i18n="hardware.vram_desc">Prevents LLM and Image engine CUDA OOM collisions on discrete GPUs.</p>
                 </div>
                 <button id="btn-vram-unload-all" class="btn btn-sm btn-danger" type="button" data-i18n="hardware.unload_all">Unload All VRAM</button>
               </div>

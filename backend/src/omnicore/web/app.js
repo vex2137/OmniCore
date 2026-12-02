@@ -14,6 +14,7 @@ const i18n = new I18n();
 const LOCAL_PREFS_KEY = "omnicore.user_settings";
 const SHORTCUTS_KEY = "omnicore.shortcuts";
 const DISMISSED_DL_KEY = "omnicore.dismissed_downloads";
+const RUNTIME_STORAGE_KEY = "omnicore.model_runtime";
 
 const SYSTEM_PROMPT_PRESETS = {
   default: "",
@@ -105,6 +106,31 @@ function saveDismissedDownloads(set) {
   }
 }
 
+function loadRuntimeStore() {
+  try {
+    const raw = localStorage.getItem(RUNTIME_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === "object") {
+      return {
+        global: parsed.global && typeof parsed.global === "object" ? parsed.global : {},
+        models: parsed.models && typeof parsed.models === "object" ? parsed.models : {},
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { global: {}, models: {} };
+}
+
+function saveRuntimeForModel(modelId, runtime) {
+  const store = loadRuntimeStore();
+  store.global = { ...runtime };
+  if (modelId) {
+    store.models[modelId] = { ...runtime };
+  }
+  saveJsonStorage(RUNTIME_STORAGE_KEY, store);
+}
+
 const state = {
   view: "chat",
   preferences: { locale: "en-US", theme: "dark", mode: "simple" },
@@ -116,12 +142,13 @@ const state = {
   hfFilesCache: new Map(),
   chatRuntime: {
     gpu_offload_mode: "auto",
-    gpu_layers: 99,
+    gpu_layers: 32,
     context_size: 4096,
     cache_type_k: "f16",
     cache_type_v: "f16",
     temperature: 0.7,
     max_tokens: 1024,
+    max_tokens_auto: false,
   },
   chatSystemPromptOverride: null,
   folderPickerCurrent: "",
@@ -263,9 +290,83 @@ function parseQuantization(filename) {
   return match ? match[1].toUpperCase() : "GGUF";
 }
 
-function gpuTotalVramBytes() {
+function detectedGpuVramBytes() {
   const primary = state.vram?.nvidia_devices?.[0];
-  return primary?.total_bytes || 8 * 1024 ** 3;
+  if (primary?.total_bytes > 0) return Number(primary.total_bytes);
+  const diagGpu = state.diagnostics?.hardware?.gpus?.[0];
+  if (diagGpu?.vram_total_bytes > 0) return Number(diagGpu.vram_total_bytes);
+  if (diagGpu?.total_bytes > 0) return Number(diagGpu.total_bytes);
+  return 0;
+}
+
+function gpuTotalVramBytes() {
+  return detectedGpuVramBytes() || 8 * 1024 ** 3;
+}
+
+function getModelMaxLayers(model) {
+  const meta = model?.metadata || {};
+  const ggufMeta = meta.metadata || {};
+  for (const [k, v] of Object.entries(ggufMeta)) {
+    if ((k.endsWith(".block_count") || k.endsWith(".n_layer")) && Number(v) > 0) {
+      return Math.min(128, Math.max(1, Math.round(Number(v))));
+    }
+  }
+  if (Number(meta.block_count) > 0) return Math.min(128, Math.round(Number(meta.block_count)));
+  if (Number(meta.layer_count) > 0) return Math.min(128, Math.round(Number(meta.layer_count)));
+  const sizeGb = (Number(model?.size_bytes) || 0) / 1024 ** 3;
+  if (sizeGb <= 0.05) return 32;
+  if (sizeGb <= 2.2) return 28;
+  if (sizeGb <= 5.5) return 32;
+  if (sizeGb <= 10) return 40;
+  if (sizeGb <= 18) return 48;
+  return 64;
+}
+
+function estimateLlmVram(model, runtime) {
+  const maxLayers = getModelMaxLayers(model);
+  const offloadLayers =
+    runtime.gpu_offload_mode === "cpu"
+      ? 0
+      : Math.min(maxLayers, Math.max(0, Number(runtime.gpu_layers) || 0));
+  const quant = (model?.quantization || parseQuantization(model?.location || model?.name || "")).toUpperCase();
+  const sizeBytes = Number(model?.size_bytes) || 0;
+  // Quantization overhead factor + CUDA scratch compute buffer (~320 MB when any layer is on GPU)
+  const quantFactor = quant.startsWith("F16") || quant.startsWith("BF16") ? 1.03 : quant.startsWith("Q8") ? 1.04 : 1.06;
+  const weightsOnGpu =
+    offloadLayers === 0 ? 0 : sizeBytes * (offloadLayers / maxLayers) * quantFactor + 320 * 1024 * 1024;
+
+  const kvBytesPerElem = { f16: 2.0, q8_0: 1.0625, q4_0: 0.5625 };
+  const kBpe = kvBytesPerElem[runtime.cache_type_k] ?? 2.0;
+  const vBpe = kvBytesPerElem[runtime.cache_type_v] ?? 2.0;
+
+  // Read GQA KV dimension from GGUF metadata when available, otherwise infer cleanly from model scale
+  const ggufMeta = model?.metadata?.metadata || {};
+  let kvDim = 0;
+  let headCount = 0;
+  let headCountKv = 0;
+  let embLen = 0;
+  for (const [k, v] of Object.entries(ggufMeta)) {
+    if (k.endsWith(".attention.head_count")) headCount = Number(v) || 0;
+    else if (k.endsWith(".attention.head_count_kv")) headCountKv = Number(v) || 0;
+    else if (k.endsWith(".embedding_length")) embLen = Number(v) || 0;
+  }
+  if (headCount > 0 && embLen > 0) {
+    const headDim = embLen / headCount;
+    kvDim = (headCountKv || headCount) * headDim;
+  } else {
+    kvDim = maxLayers <= 28 ? 512 : maxLayers <= 36 ? 1024 : maxLayers <= 48 ? 1536 : 2048;
+  }
+
+  const nCtx = Math.max(512, Number(runtime.context_size) || 4096);
+  const kvCacheBytes = offloadLayers === 0 ? 0 : offloadLayers * kvDim * (kBpe + vBpe) * nCtx;
+  return {
+    totalEstBytes: weightsOnGpu + kvCacheBytes,
+    weightsOnGpu,
+    kvCacheBytes,
+    maxLayers,
+    offloadLayers,
+    sizeBytes,
+  };
 }
 
 function vramFitAssessment(sizeBytes) {
@@ -619,6 +720,11 @@ function renderVramPill(vram) {
   if (state.view === "hardware") {
     renderHardwareVramDetail();
   }
+  updateImagePresetsHeader();
+  if (state.view === "images" && state.imageEngine) {
+    renderImagePresets(state.imageEngine.presets);
+  }
+  updateRuntimeVramEstimate(false);
   const idleInfo = $("set-vram-idle-info");
   if (idleInfo && vram.idle_unload_seconds != null) {
     const mins = Math.round(vram.idle_unload_seconds / 60);
@@ -861,44 +967,137 @@ function updateModelPill() {
   metaEl.textContent = `${sizeGb}${kvTag}`;
 }
 
-function syncRuntimeControlsFromActive() {
-  const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
-  const activeModel = state.textModels.find((m) => m.id === $("chat-model-select").value);
-  const merged = {
-    ...state.chatRuntime,
-    ...(activeModel?.parameters || {}),
-    ...(activeConv?.parameters || {}),
-  };
-  const mode = merged.gpu_offload_mode || (merged.device === "cpu" ? "cpu" : "auto");
-  const layers = merged.gpu_layers ?? (mode === "cpu" ? 0 : 99);
-  const ctx = merged.context_size || 4096;
-  const kvK = merged.cache_type_k || "f16";
-  const kvV = merged.cache_type_v || "f16";
-  const temp = merged.temperature ?? state.localPrefs.llmTemp ?? 0.7;
-  const maxTok = merged.max_tokens ?? state.localPrefs.llmMaxTokens ?? 1024;
+function updateRuntimeVramEstimate(persist = true) {
+  const modelId = $("chat-model-select")?.value || "";
+  const activeModel = state.textModels.find((m) => m.id === modelId) || null;
+  const maxLayers = getModelMaxLayers(activeModel);
+  const layersSlider = $("rt-gpu-layers");
+  if (!layersSlider) return;
+
+  if (Number(layersSlider.max) !== maxLayers) {
+    layersSlider.max = String(maxLayers);
+  }
+  const mode = $("rt-gpu-mode").value || "auto";
+  const rawLayers = mode === "cpu" ? 0 : Math.min(maxLayers, Math.max(0, Number(layersSlider.value) || 0));
+  if (mode === "cpu" && Number(layersSlider.value) !== 0) {
+    layersSlider.value = "0";
+  }
+
+  const ctx = Math.max(2048, Math.min(32768, Number($("rt-ctx").value) || 4096));
+  const kvK = $("rt-kv-k").value || "f16";
+  const kvV = $("rt-kv-v").value || "f16";
+  const temp = Math.max(0, Math.min(2, Number($("rt-temp").value)));
+  const maxAuto = Boolean($("rt-max-tokens-auto")?.checked);
+  const maxTok = Math.max(128, Math.min(8192, Number($("rt-max-tokens").value) || 1024));
 
   state.chatRuntime = {
     gpu_offload_mode: mode,
-    gpu_layers: layers,
+    gpu_layers: rawLayers,
     context_size: ctx,
     cache_type_k: kvK,
     cache_type_v: kvV,
     temperature: temp,
     max_tokens: maxTok,
+    max_tokens_auto: maxAuto,
   };
 
+  // Update numeric badges & active preset pills
+  $("rt-gpu-layers-val").textContent =
+    rawLayers === 0
+      ? i18n.t("chat.runtime_gpu_cpu")
+      : rawLayers >= maxLayers
+        ? i18n.t("chat.runtime_gpu_all", { max: maxLayers })
+        : `${rawLayers} / ${maxLayers}`;
+
+  $("rt-ctx-val").textContent = String(ctx);
+  for (const btn of document.querySelectorAll("#rt-ctx-presets [data-ctx-preset]")) {
+    btn.classList.toggle("active", Number(btn.dataset.ctxPreset) === ctx);
+  }
+
+  $("rt-temp-val").textContent = temp.toFixed(2);
+  for (const btn of document.querySelectorAll("#rt-temp-presets [data-temp-preset]")) {
+    btn.classList.toggle("active", Math.abs(Number(btn.dataset.tempPreset) - temp) < 0.001);
+  }
+
+  $("rt-max-tokens").disabled = maxAuto;
+  $("rt-max-tokens-val").textContent = maxAuto ? i18n.t("chat.runtime_auto_badge") : String(maxTok);
+
+  // Live VRAM estimation badge
+  const badge = $("rt-vram-estimate");
+  if (badge) {
+    const est = estimateLlmVram(activeModel, state.chatRuntime);
+    const detectedVram = detectedGpuVramBytes();
+    badge.title = i18n.t("chat.runtime_vram_breakdown", {
+      weights: formatBytes(est.weightsOnGpu),
+      kv: formatBytes(est.kvCacheBytes),
+    });
+
+    if (mode === "cpu" || est.offloadLayers === 0) {
+      const ramGb = (est.sizeBytes / 1024 ** 3).toFixed(2);
+      badge.className = "badge vram-est-badge vram-est-ok";
+      badge.textContent = i18n.t("chat.runtime_vram_est_cpu", { est: ramGb });
+    } else if (detectedVram > 0) {
+      const estGb = (est.totalEstBytes / 1024 ** 3).toFixed(2);
+      const totGb = (detectedVram / 1024 ** 3).toFixed(1);
+      const ratio = est.totalEstBytes / detectedVram;
+      const baseText = i18n.t("chat.runtime_vram_est", { est: estGb, total: totGb });
+      if (ratio <= 0.92) {
+        badge.className = "badge vram-est-badge vram-est-ok";
+        badge.textContent = baseText;
+      } else if (ratio <= 1.05) {
+        badge.className = "badge vram-est-badge vram-est-warn";
+        badge.textContent = `${baseText} · ${i18n.t("chat.runtime_vram_tight")}`;
+      } else {
+        badge.className = "badge vram-est-badge vram-est-over";
+        badge.textContent = `${baseText} · ${i18n.t("chat.runtime_vram_spill")}`;
+      }
+    } else {
+      const estGb = (est.totalEstBytes / 1024 ** 3).toFixed(2);
+      badge.className = "badge vram-est-badge vram-est-warn";
+      badge.textContent = `~${estGb} GB VRAM`;
+    }
+  }
+
+  if (persist) {
+    saveRuntimeForModel(modelId, state.chatRuntime);
+  }
+  updateModelPill();
+}
+
+function syncRuntimeControlsFromActive() {
+  const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
+  const modelId = $("chat-model-select").value;
+  const activeModel = state.textModels.find((m) => m.id === modelId) || null;
+  const maxLayers = getModelMaxLayers(activeModel);
+  const savedStore = loadRuntimeStore();
+  const savedForModel = (modelId && savedStore.models[modelId]) || {};
+  const merged = {
+    ...state.chatRuntime,
+    ...(savedStore.global || {}),
+    ...(activeModel?.parameters || {}),
+    ...(activeConv?.parameters || {}),
+    ...savedForModel,
+  };
+  const mode = merged.gpu_offload_mode || (merged.device === "cpu" ? "cpu" : "auto");
+  const rawLayers = merged.gpu_layers ?? (mode === "cpu" ? 0 : maxLayers);
+  const layers = mode === "cpu" ? 0 : Math.min(maxLayers, Math.max(0, Number(rawLayers) || 0));
+  const ctx = Math.max(2048, Math.min(32768, Number(merged.context_size) || 4096));
+  const kvK = merged.cache_type_k || "f16";
+  const kvV = merged.cache_type_v || "f16";
+  const temp = merged.temperature ?? state.localPrefs.llmTemp ?? 0.7;
+  const maxAuto = Boolean(merged.max_tokens_auto);
+  const maxTok = Math.max(128, Math.min(8192, Number(merged.max_tokens ?? state.localPrefs.llmMaxTokens ?? 1024) || 1024));
+
   $("rt-gpu-mode").value = mode;
-  $("rt-gpu-layers").value = String(Math.min(99, Math.max(0, Number(layers) || 0)));
-  $("rt-gpu-layers-val").textContent = $("rt-gpu-layers").value;
-  $("rt-ctx").value = ["2048", "4096", "8192", "16384", "32768"].includes(String(ctx))
-    ? String(ctx)
-    : "4096";
+  $("rt-gpu-layers").max = String(maxLayers);
+  $("rt-gpu-layers").value = String(layers);
+  $("rt-ctx").value = String(ctx);
   $("rt-kv-k").value = kvK;
   $("rt-kv-v").value = kvV;
   $("rt-temp").value = String(temp);
-  $("rt-temp-val").textContent = Number(temp).toFixed(2);
   $("rt-max-tokens").value = String(maxTok);
-  updateModelPill();
+  $("rt-max-tokens-auto").checked = maxAuto;
+  updateRuntimeVramEstimate(false);
 }
 
 function renderDrawerModelList() {
@@ -1215,37 +1414,32 @@ async function handleChatSubmit(e) {
   try {
     const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
     const activeModel = state.textModels.find((m) => m.id === modelId);
+    const maxLayers = getModelMaxLayers(activeModel);
     const rt = state.chatRuntime;
     const effectiveSystemPrompt = getEffectiveSystemPrompt().trim();
-    const hasCustomParams =
-      rt.gpu_offload_mode !== "auto" ||
-      Number(rt.gpu_layers) !== 99 ||
-      Number(rt.context_size) !== 4096 ||
-      rt.cache_type_k !== "f16" ||
-      rt.cache_type_v !== "f16" ||
-      Number(rt.temperature) !== DEFAULT_LOCAL_PREFS.llmTemp ||
-      Number(rt.max_tokens) !== DEFAULT_LOCAL_PREFS.llmMaxTokens ||
-      Boolean(effectiveSystemPrompt);
+    const effectiveLayers =
+      rt.gpu_offload_mode === "cpu" ? 0 : Number(rt.gpu_layers) >= maxLayers ? 99 : Number(rt.gpu_layers);
+    const effectiveMaxTokens = rt.max_tokens_auto
+      ? Math.min(32768, Number(rt.context_size) || 4096)
+      : Number(rt.max_tokens) || 1024;
     const submitPayload = {
       content,
       model_id: modelId,
       request_key: makeRequestKey(),
-    };
-    if (hasCustomParams) {
-      submitPayload.parameters = {
+      parameters: {
         ...(activeModel?.parameters || {}),
         ...(activeConv?.parameters || {}),
         gpu_offload_mode: rt.gpu_offload_mode,
-        gpu_layers: Number(rt.gpu_layers),
+        gpu_layers: effectiveLayers,
         device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
         context_size: Number(rt.context_size) || 4096,
         cache_type_k: rt.cache_type_k || "f16",
         cache_type_v: rt.cache_type_v || "f16",
         temperature: Number(rt.temperature),
-        max_tokens: Number(rt.max_tokens),
+        max_tokens: effectiveMaxTokens,
         system_prompt: effectiveSystemPrompt,
-      };
-    }
+      },
+    };
     const job = await api.submitGeneration(state.activeConvId, submitPayload);
     state.activeTextJobId = job.id;
 
@@ -1296,15 +1490,76 @@ function updateResolutionReadout() {
   if (customBtn) customBtn.classList.toggle("active", !matched);
 }
 
+const FALLBACK_IMAGE_PRESETS = [
+  { id: "sd15_square", width: 512, height: 512, recommended_steps: 20, recommended_vae_tiling: false },
+  { id: "sd15_portrait", width: 512, height: 768, recommended_steps: 22, recommended_vae_tiling: false },
+  { id: "sd15_landscape", width: 768, height: 512, recommended_steps: 22, recommended_vae_tiling: false },
+  { id: "balanced_square", width: 768, height: 768, recommended_steps: 24, recommended_vae_tiling: true },
+  { id: "sdxl_square", width: 1024, height: 1024, recommended_steps: 25, recommended_vae_tiling: true },
+  { id: "sdxl_portrait", width: 832, height: 1216, recommended_steps: 25, recommended_vae_tiling: true },
+  { id: "sdxl_landscape", width: 1216, height: 832, recommended_steps: 25, recommended_vae_tiling: true },
+];
+
+const PRESET_LABEL_KEYS = {
+  sd15_square: "images.preset_fast",
+  sd15_portrait: "images.preset_portrait",
+  sd15_landscape: "images.preset_landscape",
+  balanced_square: "images.preset_balanced",
+  sdxl_square: "images.preset_sdxl_square",
+  sdxl_portrait: "images.preset_sdxl_portrait",
+  sdxl_landscape: "images.preset_sdxl_landscape",
+};
+
+function updateImagePresetsHeader() {
+  const lbl = $("img-presets-label");
+  if (!lbl) return;
+  const detectedVram = detectedGpuVramBytes();
+  if (detectedVram > 0) {
+    lbl.textContent = i18n.t("images.presets_detected", { gb: (detectedVram / 1024 ** 3).toFixed(1) });
+  } else {
+    lbl.textContent = i18n.t("images.presets_cpu");
+  }
+}
+
+function estimateImagePresetVramBytes(preset) {
+  const selectedId = $("img-model-select")?.value || "";
+  const imgModel = state.imageModels.find((m) => m.id === selectedId) || null;
+  const pixels = (Number(preset.width) || 512) * (Number(preset.height) || 512);
+  const isHighRes = pixels >= 1000000;
+  const vaeTiling = Boolean($("img-vae-tiling")?.checked ?? preset.recommended_vae_tiling);
+  const modelBaseBytes =
+    imgModel && imgModel.size_bytes > 50 * 1024 * 1024
+      ? imgModel.size_bytes * 1.12
+      : (isHighRes ? 6.4 : 2.6) * 1024 ** 3;
+  const latentFactor = pixels / (1024 * 1024);
+  const activationBytes = latentFactor * (vaeTiling ? 1.15 : 2.35) * 1024 ** 3;
+  return modelBaseBytes + activationBytes;
+}
+
 function renderImagePresets(presets = []) {
   const wrap = $("img-presets");
+  if (!wrap) return;
   wrap.textContent = "";
-  const tierKeys = {
-    low: "images.tier_low",
-    balanced: "images.tier_balanced",
-    "8gb_max": "images.tier_8gb_max",
-  };
-  for (const p of presets) {
+  updateImagePresetsHeader();
+
+  const list = Array.isArray(presets) && presets.length ? presets : FALLBACK_IMAGE_PRESETS;
+  const detectedVram = detectedGpuVramBytes();
+
+  for (const p of list) {
+    const labelKey = PRESET_LABEL_KEYS[p.id];
+    const subLabel = labelKey ? i18n.t(labelKey) : p.label || `${p.width} × ${p.height}`;
+    const isHighRes = (Number(p.width) || 0) * (Number(p.height) || 0) >= 1000000;
+    let warnNode = null;
+    if (isHighRes && detectedVram > 0) {
+      const estBytes = estimateImagePresetVramBytes(p);
+      if (estBytes > detectedVram) {
+        warnNode = el("span", {
+          class: "preset-warn",
+          text: estBytes > detectedVram * 1.12 ? i18n.t("images.vram_exceed_warn") : i18n.t("images.vram_high_warn"),
+        });
+      }
+    }
+
     const btn = el(
       "button",
       {
@@ -1324,7 +1579,8 @@ function renderImagePresets(presets = []) {
       },
       [
         el("span", { class: "preset-dims", text: `${p.width} × ${p.height}` }),
-        el("span", { class: "preset-tier", text: i18n.t(tierKeys[p.vram_tier] || p.vram_tier) }),
+        el("span", { class: "preset-tier", text: subLabel }),
+        warnNode,
       ]
     );
     wrap.append(btn);
@@ -1605,8 +1861,6 @@ async function refreshImagesView() {
       sub.textContent = i18n.t("images.engine_missing");
     }
 
-    renderImagePresets(engine.presets);
-
     const samplerSel = $("img-sampler");
     const prevSampler = samplerSel.value || "euler_a";
     samplerSel.textContent = "";
@@ -1631,6 +1885,8 @@ async function refreshImagesView() {
       }
       if (prevModel && models.some((m) => m.id === prevModel)) modelSel.value = prevModel;
     }
+
+    renderImagePresets(engine.presets);
 
     await Promise.all([loadGallery(), refreshVramStatus()]);
   } catch (err) {
@@ -2170,6 +2426,8 @@ async function applySettingsState(prefs) {
   renderConversationList();
   populateChatModelSelect();
   updateModelPill();
+  updateRuntimeVramEstimate(false);
+  updateImagePresetsHeader();
   if (!$("chat-model-drawer").hidden) renderDrawerModelList();
   renderShortcutsLists();
   updateResolutionReadout();
@@ -2228,24 +2486,43 @@ function bindEvents() {
     }
   });
   $("rt-gpu-layers").addEventListener("input", (e) => {
-    $("rt-gpu-layers-val").textContent = e.target.value;
-    if ($("rt-gpu-mode").value === "cpu" && Number(e.target.value) > 0) {
+    const val = Number(e.target.value) || 0;
+    if (val === 0) {
+      $("rt-gpu-mode").value = "cpu";
+    } else if ($("rt-gpu-mode").value === "cpu") {
       $("rt-gpu-mode").value = "manual";
     }
-  });
-  $("rt-temp").addEventListener("input", (e) => {
-    $("rt-temp-val").textContent = Number(e.target.value).toFixed(2);
+    updateRuntimeVramEstimate(true);
   });
   $("rt-gpu-mode").addEventListener("change", (e) => {
     const mode = e.target.value;
+    const maxL = Number($("rt-gpu-layers").max) || 32;
     if (mode === "cpu") {
       $("rt-gpu-layers").value = "0";
-      $("rt-gpu-layers-val").textContent = "0";
-    } else if (Number($("rt-gpu-layers").value) === 0) {
-      $("rt-gpu-layers").value = "99";
-      $("rt-gpu-layers-val").textContent = "99";
+    } else if (mode === "max" || Number($("rt-gpu-layers").value) === 0) {
+      $("rt-gpu-layers").value = String(maxL);
     }
+    updateRuntimeVramEstimate(true);
   });
+  $("rt-ctx").addEventListener("input", () => updateRuntimeVramEstimate(true));
+  for (const btn of document.querySelectorAll("#rt-ctx-presets [data-ctx-preset]")) {
+    btn.addEventListener("click", () => {
+      $("rt-ctx").value = btn.dataset.ctxPreset;
+      updateRuntimeVramEstimate(true);
+    });
+  }
+  $("rt-kv-k").addEventListener("change", () => updateRuntimeVramEstimate(true));
+  $("rt-kv-v").addEventListener("change", () => updateRuntimeVramEstimate(true));
+  $("rt-temp").addEventListener("input", () => updateRuntimeVramEstimate(true));
+  for (const btn of document.querySelectorAll("#rt-temp-presets [data-temp-preset]")) {
+    btn.addEventListener("click", () => {
+      $("rt-temp").value = btn.dataset.tempPreset;
+      updateRuntimeVramEstimate(true);
+    });
+  }
+  $("rt-max-tokens").addEventListener("input", () => updateRuntimeVramEstimate(true));
+  $("rt-max-tokens-auto").addEventListener("change", () => updateRuntimeVramEstimate(true));
+
   $("chat-runtime-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const modelId = $("chat-model-select").value;
@@ -2253,33 +2530,25 @@ function bindEvents() {
       toast(i18n.t("chat.select_model_first"), "error");
       return;
     }
-    const mode = $("rt-gpu-mode").value || "auto";
-    const layers = mode === "cpu" ? 0 : Math.max(0, Math.min(99, Number($("rt-gpu-layers").value) || 0));
-    const ctx = Number($("rt-ctx").value) || 4096;
-    const kvK = $("rt-kv-k").value || "f16";
-    const kvV = $("rt-kv-v").value || "f16";
-    const temp = Number($("rt-temp").value);
-    const maxTok = Math.max(64, Math.min(8192, Number($("rt-max-tokens").value) || 1024));
+    updateRuntimeVramEstimate(true);
+    const activeModel = state.textModels.find((m) => m.id === modelId) || null;
+    const maxLayers = getModelMaxLayers(activeModel);
+    const rt = state.chatRuntime;
+    const effectiveLayers =
+      rt.gpu_offload_mode === "cpu" ? 0 : rt.gpu_layers >= maxLayers ? 99 : Number(rt.gpu_layers);
+    const effectiveMaxTokens = rt.max_tokens_auto
+      ? Math.min(32768, Number(rt.context_size) || 4096)
+      : Number(rt.max_tokens) || 1024;
 
-    const nextRuntime = {
-      gpu_offload_mode: mode,
-      gpu_layers: layers,
-      context_size: ctx,
-      cache_type_k: kvK,
-      cache_type_v: kvV,
-      temperature: temp,
-      max_tokens: maxTok,
-    };
-    state.chatRuntime = nextRuntime;
     const loadParams = {
-      device: mode === "cpu" ? "cpu" : "auto",
-      gpu_offload_mode: mode,
-      gpu_layers: layers,
-      context_size: ctx,
-      cache_type_k: kvK,
-      cache_type_v: kvV,
-      temperature: temp,
-      max_tokens: maxTok,
+      device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
+      gpu_offload_mode: rt.gpu_offload_mode,
+      gpu_layers: effectiveLayers,
+      context_size: Number(rt.context_size) || 4096,
+      cache_type_k: rt.cache_type_k || "f16",
+      cache_type_v: rt.cache_type_v || "f16",
+      temperature: Number(rt.temperature),
+      max_tokens: effectiveMaxTokens,
       system_prompt: getEffectiveSystemPrompt().trim(),
     };
     const btn = $("btn-runtime-apply");
@@ -2399,6 +2668,8 @@ function bindEvents() {
   $("img-cfg").addEventListener("input", (e) => ($("img-cfg-val").textContent = Number(e.target.value).toFixed(1)));
   $("img-width").addEventListener("input", updateResolutionReadout);
   $("img-height").addEventListener("input", updateResolutionReadout);
+  $("img-model-select").addEventListener("change", () => renderImagePresets(state.imageEngine?.presets));
+  $("img-vae-tiling").addEventListener("change", () => renderImagePresets(state.imageEngine?.presets));
   $("btn-rand-seed").addEventListener("click", () => {
     $("img-seed").value = String(Math.floor(Math.random() * 2147483647) + 1);
   });
