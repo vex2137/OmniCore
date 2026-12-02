@@ -1,0 +1,63 @@
+"""Automated tests for the built-in responsive Desktop & Mobile Web UI routes and security."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+
+from omnicore.app import create_app
+
+
+def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
+    index = client.get("/")
+    assert index.status_code == 200
+    assert "text/html" in index.headers["content-type"]
+    assert "/ui/styles.css" in index.text
+    assert "/ui/app.js" in index.text
+    assert 'id="view-images"' in index.text
+    assert 'id="img-progress-bar"' in index.text
+    assert 'id="lightbox"' in index.text
+    assert 'class="mobile-bottom-nav mobile-only"' in index.text
+
+    css = client.get("/ui/styles.css")
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+    assert "100dvh" in css.text
+    assert "min-height: 44px" in css.text
+    # Performance-first requirement: no expensive backdrop-filter blur rules in CSS body
+    css_without_comments = re.sub(r"/\*.*?\*/", "", css.text, flags=re.S)
+    assert "backdrop-filter" not in css_without_comments
+
+    for asset in ("api.js", "i18n.js", "app.js"):
+        resp = client.get(f"/ui/{asset}")
+        assert resp.status_code == 200
+        assert "javascript" in resp.headers["content-type"]
+
+    # Unlisted Python files and traversal attempts must be rejected
+    assert client.get("/ui/routes.py").status_code == 404
+    assert client.get("/ui/__init__.py").status_code == 404
+    assert client.get("/ui/..%2Fapp.py").status_code == 404
+
+
+def test_web_ui_shell_accessible_with_remote_token_while_api_remains_401(config):
+    token = "RemoteAccessTokenForMobileClient123456"
+    remote_cfg = replace(config, host="0.0.0.0", allow_remote=True, api_token=token)
+    with TestClient(create_app(remote_cfg), base_url="http://localhost") as client:
+        # Static shell loads so Android/desktop browser can prompt for Bearer token
+        shell = client.get("/")
+        assert shell.status_code == 200
+        assert token not in shell.text
+        assert client.get("/ui/styles.css").status_code == 200
+        assert client.get("/ui/app.js").status_code == 200
+
+        # Every API & OpenAPI endpoint stays strictly 401 without Bearer token
+        for path in (
+            "/api/v1/health",
+            "/api/v1/vram/status",
+            "/api/v1/images/gallery",
+            "/api/v1/images/engines",
+            "/openapi.json",
+        ):
+            assert client.get(path).status_code == 401

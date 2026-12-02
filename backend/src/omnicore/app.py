@@ -38,6 +38,7 @@ from omnicore.security import SecurityBoundary, error_response
 from omnicore.text.api import GenerationWatch, TextService, routes
 from omnicore.text.types import TextError
 from omnicore.vram import VRAMOrchestrator
+from omnicore.web.routes import web_routes
 
 
 def create_app(config: RuntimeConfig | None = None) -> FastAPI:
@@ -88,6 +89,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app.include_router(agent_routes(text))
     app.include_router(image_routes(image))
     app.include_router(vram_routes(vram))
+    app.include_router(web_routes())
 
     def openapi():
         if app.openapi_schema is None:

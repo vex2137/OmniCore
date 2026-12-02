@@ -43,6 +43,12 @@ class SecurityBoundary:
             and scope["method"] == "OPTIONS"
             and "access-control-request-method" in headers
         )
+        path = scope.get("path", "")
+        static_ui_shell = (
+            not websocket
+            and scope.get("method") in {"GET", "HEAD"}
+            and (path == "/" or path.startswith("/ui/"))
+        )
         authorization = headers.get("authorization", "")
         scheme, _, credentials = authorization.partition(" ")
         token = credentials if scheme.lower() == "bearer" else ""
@@ -56,7 +62,7 @@ class SecurityBoundary:
             host = None
         if host not in self.hosts:
             code, status = "forbidden_host", 403
-        if self.config.api_token and not preflight:
+        if self.config.api_token and not preflight and not static_ui_shell:
             if not secrets.compare_digest(token.encode(), self.config.api_token.encode()):
                 code, status = "unauthorized", 401
         if code is None and "origin" in headers and headers["origin"] not in self.origins:
