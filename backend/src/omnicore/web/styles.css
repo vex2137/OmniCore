@@ -679,7 +679,7 @@ body {
 
 .image-studio-grid {
   display: grid;
-  grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
+  grid-template-columns: minmax(420px, 1.45fr) minmax(280px, 1fr);
   gap: 14px;
   align-items: stretch;
   max-width: 100%;
@@ -742,14 +742,14 @@ body {
 }
 
 .image-controls-card .textarea-prompt {
-  min-height: 54px;
-  padding: 7px 10px;
-  font-size: 13.5px;
+  min-height: 76px;
+  padding: 8px 11px;
+  font-size: 14px;
 }
 
 .image-controls-card .textarea-negative {
-  min-height: 38px;
-  padding: 7px 10px;
+  min-height: 44px;
+  padding: 7px 11px;
   font-size: 13.5px;
 }
 
@@ -787,8 +787,8 @@ body {
 
 .preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 6px;
 }
 
 .preset-btn {
