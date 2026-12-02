@@ -40,11 +40,13 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert css.headers["cache-control"] == "no-cache, must-revalidate"
     assert "100dvh" in css.text
     assert "min-height: 44px" in css.text
-    assert "scrollbar-width: thin;" in css.text
     assert "::-webkit-scrollbar" in css.text
-    # Performance-first requirement: no expensive backdrop-filter blur rules in CSS body
+    # Performance-first & Chromium scrollbar rules (checked on comment-stripped CSS)
     css_without_comments = re.sub(r"/\*.*?\*/", "", css.text, flags=re.S)
     assert "backdrop-filter" not in css_without_comments
+    assert "scrollbar-width" not in css_without_comments
+    assert "scrollbar-color" not in css_without_comments
+    assert '<details id="img-advanced-details" class="accordion">' in index.text
 
     for asset in ("api.js", "i18n.js", "app.js"):
         resp = client.get(f"/ui/{asset}")

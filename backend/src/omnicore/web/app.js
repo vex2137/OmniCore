@@ -129,10 +129,10 @@ function closeDrawer() {
 }
 
 function setupViewportAndKeyboard() {
-  // Collapse advanced image controls on mobile by default, open on desktop
+  // Start Advanced Parameters collapsed by default so the full form fits cleanly without scrolling
   const details = $("img-advanced-details");
   if (details) {
-    details.open = window.innerWidth >= 1024;
+    details.open = false;
   }
 
   // Android virtual keyboard handling via visualViewport
