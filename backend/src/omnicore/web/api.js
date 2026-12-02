@@ -115,8 +115,10 @@ export class OmniClient {
   }
 
   // Hugging Face & Downloads
-  hfSearch(query) {
-    return this.request(`/api/v1/text/huggingface/search?query=${encodeURIComponent(query)}`);
+  hfSearch(query, sort = "downloads") {
+    return this.request(
+      `/api/v1/text/huggingface/search?query=${encodeURIComponent(query)}&sort=${encodeURIComponent(sort)}`
+    );
   }
   hfFiles(repository) {
     return this.request(`/api/v1/text/huggingface/files?repository=${encodeURIComponent(repository)}`);
@@ -126,6 +128,7 @@ export class OmniClient {
   }
   listDownloads() { return this.request("/api/v1/text/downloads"); }
   cancelDownload(id) { return this.request(`/api/v1/text/downloads/${encodeURIComponent(id)}/cancel`, { method: "POST" }); }
+  resumeDownload(id) { return this.request(`/api/v1/text/downloads/${encodeURIComponent(id)}/resume`, { method: "POST" }); }
 
   // Conversations & Text Generations
   listConversations(query = "") {

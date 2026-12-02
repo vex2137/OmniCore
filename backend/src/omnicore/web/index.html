@@ -187,7 +187,7 @@
                   <div class="field">
                     <div class="field-row-between">
                       <label data-i18n="images.presets_label">Resolution Presets (RTX 4060 / 8 GB VRAM)</label>
-                      <span id="img-res-readout" class="mono-tag">512 × 512</span>
+                      <span id="img-res-readout" class="res-badge">Selected resolution: 512 × 512</span>
                     </div>
                     <div id="img-presets" class="preset-grid"></div>
                   </div>
@@ -247,13 +247,16 @@
                   <div id="img-progress-card" class="progress-card" hidden>
                     <div class="progress-header">
                       <span id="img-progress-status" class="progress-status" data-i18n="images.state_queued">Queued…</span>
-                      <span id="img-progress-metrics" class="mono-tag">0/20 · 0.0s</span>
+                      <span id="img-progress-metrics" class="mono-tag">Step 0/20 · 0% · 0.0s</span>
                     </div>
                     <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="img-progress-aria">
                       <div id="img-progress-bar" class="progress-fill"></div>
                     </div>
                     <div class="progress-footer">
-                      <span id="img-progress-vram" class="muted-text">VRAM: —</span>
+                      <div class="toolbar-group">
+                        <span id="img-progress-eta" class="mono-tag"></span>
+                        <span id="img-progress-vram" class="muted-text">VRAM: —</span>
+                      </div>
                       <button id="btn-img-cancel" class="btn btn-sm btn-danger" type="button" data-i18n="images.cancel">Cancel Generation</button>
                     </div>
                   </div>
@@ -324,9 +327,25 @@
               </div>
               <form id="hf-search-form" class="inline-form">
                 <input id="hf-query" class="input" type="search" data-i18n-placeholder="models.hf_placeholder" placeholder="Search GGUF models (e.g. Qwen2.5, Llama-3.2)…" />
+                <select id="hf-sort" class="select select-compact" aria-label="Sort results">
+                  <option value="downloads" data-i18n="models.hf_sort_downloads">Most Popular</option>
+                  <option value="likes" data-i18n="models.hf_sort_likes">Most Liked</option>
+                  <option value="lastModified" data-i18n="models.hf_sort_recent">Recently Updated</option>
+                </select>
+                <select id="hf-file-filter" class="select select-compact" aria-label="Filter GGUF files">
+                  <option value="all" data-i18n="models.hf_filter_all">All GGUF</option>
+                  <option value="q4_k_m" data-i18n="models.hf_filter_q4">Q4_K_M Only</option>
+                  <option value="q8_0" data-i18n="models.hf_filter_q8">Q8_0 Only</option>
+                  <option value="smallest" data-i18n="models.hf_filter_smallest">Smallest First</option>
+                  <option value="fits" data-i18n="models.hf_filter_fits">Fits in GPU VRAM</option>
+                </select>
                 <button class="btn btn-primary" type="submit" data-i18n="models.search">Search</button>
               </form>
               <div id="hf-results" class="card-list"></div>
+              <div class="downloads-header">
+                <h3 data-i18n="models.hf_downloads_title">Downloads</h3>
+                <button id="btn-clear-downloads" class="btn btn-xs btn-ghost" type="button" data-i18n="models.hf_clear_done">Clear finished</button>
+              </div>
               <div id="downloads-list" class="card-list"></div>
             </div>
           </div>
@@ -477,6 +496,84 @@
 
             <div class="card">
               <div class="card-header">
+                <h2 data-i18n="settings.behavior_title">Behavior & Appearance</h2>
+              </div>
+              <form id="local-prefs-form" class="stack-md">
+                <label class="checkbox-label">
+                  <input id="set-auto-title" type="checkbox" checked />
+                  <span data-i18n="settings.auto_title">Automatically name new chats from first prompt</span>
+                </label>
+                <div class="field">
+                  <label for="set-density" data-i18n="settings.density">UI Density</label>
+                  <select id="set-density" class="select">
+                    <option value="comfortable" data-i18n="settings.density_comfortable">Comfortable</option>
+                    <option value="compact" data-i18n="settings.density_compact">Compact</option>
+                  </select>
+                </div>
+                <label class="checkbox-label">
+                  <input id="set-notify-complete" type="checkbox" checked />
+                  <span data-i18n="settings.notify_complete">Play subtle sound & toast on generation complete</span>
+                </label>
+
+                <h3 class="section-kicker" data-i18n="settings.llm_defaults_title">Default LLM Generation Parameters</h3>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="set-llm-temp"><span data-i18n="settings.llm_temp">Default Temperature</span> (<span id="set-llm-temp-val">0.7</span>)</label>
+                    <input id="set-llm-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                  </div>
+                  <div class="field">
+                    <label for="set-llm-max-tokens" data-i18n="settings.llm_max_tokens">Default Max Tokens</label>
+                    <input id="set-llm-max-tokens" class="input" type="number" min="64" max="8192" step="64" value="1024" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="set-llm-preset" data-i18n="settings.llm_preset">System Prompt Preset</label>
+                  <select id="set-llm-preset" class="select">
+                    <option value="default" data-i18n="settings.preset_default">Default (None)</option>
+                    <option value="concise" data-i18n="settings.preset_concise">Concise Assistant</option>
+                    <option value="dev" data-i18n="settings.preset_dev">Senior Developer</option>
+                    <option value="pl" data-i18n="settings.preset_pl">Polish Assistant</option>
+                    <option value="custom" data-i18n="settings.preset_custom">Custom</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-llm-system" data-i18n="settings.llm_system_prompt">System Prompt</label>
+                  <textarea id="set-llm-system" class="textarea" rows="2" data-i18n-placeholder="settings.llm_system_placeholder" placeholder="Optional default system instructions for new messages…"></textarea>
+                </div>
+
+                <h3 class="section-kicker" data-i18n="settings.img_defaults_title">Default Image Studio Parameters</h3>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="set-img-steps" data-i18n="settings.img_default_steps">Default Steps</label>
+                    <input id="set-img-steps" class="input" type="number" min="1" max="80" value="20" />
+                  </div>
+                  <div class="field">
+                    <label for="set-img-cfg" data-i18n="settings.img_default_cfg">Default CFG Scale</label>
+                    <input id="set-img-cfg" class="input" type="number" min="1" max="20" step="0.5" value="7.0" />
+                  </div>
+                </div>
+                <div class="field-row-between">
+                  <span id="set-vram-idle-info" class="muted-text"></span>
+                  <button id="btn-open-hw-vram" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_idle_edit">Configure in Hardware</button>
+                </div>
+
+                <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="settings.shortcuts_title">Keyboard Shortcuts (Customizable)</h2>
+                  <p class="muted-text" data-i18n="settings.shortcuts_desc">Click any key binding to record a new shortcut. Press Esc to cancel.</p>
+                </div>
+                <button id="btn-shortcuts-reset" class="btn btn-sm btn-ghost" type="button" data-i18n="settings.shortcuts_reset">Reset to Defaults</button>
+              </div>
+              <div id="shortcuts-editor-list" class="shortcuts-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
                 <div>
                   <h2 data-i18n="settings.token_title">Remote LAN Access Token</h2>
                   <p class="muted-text" data-i18n="settings.token_desc">Required only when connecting over LAN with OMNICORE_API_TOKEN enabled.</p>
@@ -487,19 +584,6 @@
                 <button class="btn btn-primary" type="submit" data-i18n="settings.token_apply">Apply Token</button>
                 <button id="btn-clear-token" class="btn btn-ghost" type="button" data-i18n="settings.token_clear">Clear</button>
               </form>
-            </div>
-
-            <div class="card">
-              <div class="card-header">
-                <h2 data-i18n="settings.shortcuts_title">Keyboard Shortcuts (Desktop)</h2>
-              </div>
-              <dl class="shortcuts-grid">
-                <dt><kbd>Ctrl</kbd>+<kbd>B</kbd></dt><dd data-i18n="settings.shortcut_sidebar">Toggle sidebar</dd>
-                <dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd data-i18n="settings.shortcut_new_chat">New chat</dd>
-                <dt><kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>6</kbd></dt><dd data-i18n="settings.shortcut_views">Switch views</dd>
-                <dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd data-i18n="settings.shortcut_generate">Generate image</dd>
-                <dt><kbd>Esc</kbd></dt><dd data-i18n="settings.shortcut_escape">Close lightbox or drawer</dd>
-              </dl>
             </div>
           </div>
         </section>
@@ -561,6 +645,19 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Help Modal (Ctrl+/ or ?) -->
+  <div id="shortcuts-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
+    <div class="card shortcuts-modal-dialog">
+      <div class="card-header">
+        <h2 data-i18n="shortcuts.modal_title">Keyboard Shortcuts</h2>
+        <button id="btn-close-shortcuts" class="icon-btn" type="button" aria-label="Close shortcuts">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="shortcuts-modal-list" class="shortcuts-list"></div>
     </div>
   </div>
 
