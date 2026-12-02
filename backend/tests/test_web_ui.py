@@ -20,6 +20,7 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert 'id="app-version" class="brand-version">v1.1.0<' in index.text
     assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
     assert 'rel="shortcut icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
+    assert "#8b80f9" in index.text
     assert 'id="view-images"' in index.text
     assert 'id="img-progress-bar"' in index.text
     assert 'id="lightbox"' in index.text
@@ -29,10 +30,12 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert index_html.status_code == 200
     assert index_html.headers["cache-control"] == "no-cache, must-revalidate"
 
-    favicon = client.get("/favicon.ico")
-    assert favicon.status_code == 200
-    assert "image/svg+xml" in favicon.headers["content-type"]
-    assert favicon.headers["cache-control"] == "public, max-age=3600"
+    for icon_path in ("/favicon.ico", "/ui/icon.svg"):
+        favicon = client.get(icon_path)
+        assert favicon.status_code == 200
+        assert "image/svg+xml" in favicon.headers["content-type"]
+        assert favicon.headers["cache-control"] == "public, max-age=3600"
+        assert "#8b80f9" in favicon.text
 
     css = client.get("/ui/styles.css")
     assert css.status_code == 200

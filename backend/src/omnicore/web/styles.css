@@ -231,14 +231,18 @@ body {
   width: 34px;
   height: 34px;
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
-  font-weight: 700;
-  font-size: 13px;
+  background: transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand-mark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brand-text {
@@ -673,10 +677,11 @@ body {
 
 .image-studio-grid {
   display: grid;
-  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  grid-template-columns: minmax(320px, 410px) minmax(0, 660px);
+  justify-content: center;
   gap: 14px;
   align-items: stretch;
-  max-width: min(1560px, 100%);
+  max-width: min(1120px, 100%);
   margin: 0 auto;
   width: 100%;
   min-width: 0;
@@ -924,7 +929,7 @@ body {
   align-content: start;
   padding-right: 4px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
   gap: 12px;
   -webkit-overflow-scrolling: touch;
 }

@@ -8,6 +8,7 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse, Response
 
 WEB_DIR = Path(__file__).resolve().parent
+ICON_SVG_PATH = WEB_DIR.parent / "desktop" / "icon.svg"
 
 _ALLOWED_ASSETS = {
     "styles.css": "text/css; charset=utf-8",
@@ -16,17 +17,8 @@ _ALLOWED_ASSETS = {
     "app.js": "application/javascript; charset=utf-8",
 }
 
-
-_FAVICON_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-    '<rect width="64" height="64" rx="14" fill="#3b82f6"/>'
-    '<text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" '
-    'fill="#ffffff" font-family="system-ui,sans-serif" font-weight="700" font-size="26">OC</text>'
-    "</svg>"
-)
-
-
 _NO_CACHE_HEADERS = {"Cache-Control": "no-cache, must-revalidate"}
+_ICON_CACHE_HEADERS = {"Cache-Control": "public, max-age=3600"}
 
 
 def web_routes() -> APIRouter:
@@ -42,11 +34,12 @@ def web_routes() -> APIRouter:
         )
 
     @router.get("/favicon.ico")
+    @router.get("/ui/icon.svg")
     def favicon():
-        return Response(
-            content=_FAVICON_SVG,
+        return FileResponse(
+            ICON_SVG_PATH,
             media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers=_ICON_CACHE_HEADERS,
         )
 
     @router.get("/ui/{asset_name}")
