@@ -18,7 +18,8 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert "/ui/styles.css" in index.text
     assert "/ui/app.js" in index.text
     assert 'id="app-version" class="brand-version">v1.1.0<' in index.text
-    assert 'rel="icon" type="image/svg+xml" href="/favicon.ico"' in index.text
+    assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
+    assert 'rel="shortcut icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
     assert 'id="view-images"' in index.text
     assert 'id="img-progress-bar"' in index.text
     assert 'id="lightbox"' in index.text
@@ -39,6 +40,8 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert css.headers["cache-control"] == "no-cache, must-revalidate"
     assert "100dvh" in css.text
     assert "min-height: 44px" in css.text
+    assert "scrollbar-width: thin;" in css.text
+    assert "::-webkit-scrollbar" in css.text
     # Performance-first requirement: no expensive backdrop-filter blur rules in CSS body
     css_without_comments = re.sub(r"/\*.*?\*/", "", css.text, flags=re.S)
     assert "backdrop-filter" not in css_without_comments

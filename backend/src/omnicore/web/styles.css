@@ -8,6 +8,7 @@
 
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-canvas: #0b0e14;
   --bg-surface: #121722;
   --bg-elevated: #192130;
@@ -30,6 +31,8 @@
   --danger-soft: rgba(239, 68, 68, 0.16);
   --user-bubble: #1d3557;
   --assistant-bubble: #151c29;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.28);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.48);
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
@@ -42,6 +45,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg-canvas: #f4f6fa;
   --bg-surface: #ffffff;
   --bg-elevated: #f8fafd;
@@ -64,12 +68,77 @@
   --danger-soft: rgba(220, 38, 38, 0.14);
   --user-bubble: #dbeafe;
   --assistant-bubble: #ffffff;
+  --scrollbar-thumb: rgba(100, 116, 139, 0.35);
+  --scrollbar-thumb-hover: rgba(100, 116, 139, 0.55);
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* Dark-themed thin custom scrollbars across all scrollable panels */
+*,
+.image-form-scroll,
+.gallery-grid,
+.chat-messages,
+.conversation-list,
+.view-scroll,
+.lightbox-body,
+.lightbox-meta {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar,
+.image-form-scroll::-webkit-scrollbar,
+.gallery-grid::-webkit-scrollbar,
+.chat-messages::-webkit-scrollbar,
+.conversation-list::-webkit-scrollbar,
+.view-scroll::-webkit-scrollbar,
+.lightbox-body::-webkit-scrollbar,
+.lightbox-meta::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track,
+.image-form-scroll::-webkit-scrollbar-track,
+.gallery-grid::-webkit-scrollbar-track,
+.chat-messages::-webkit-scrollbar-track,
+.conversation-list::-webkit-scrollbar-track,
+.view-scroll::-webkit-scrollbar-track,
+.lightbox-body::-webkit-scrollbar-track,
+.lightbox-meta::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb,
+.image-form-scroll::-webkit-scrollbar-thumb,
+.gallery-grid::-webkit-scrollbar-thumb,
+.chat-messages::-webkit-scrollbar-thumb,
+.conversation-list::-webkit-scrollbar-thumb,
+.view-scroll::-webkit-scrollbar-thumb,
+.lightbox-body::-webkit-scrollbar-thumb,
+.lightbox-meta::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover,
+.image-form-scroll::-webkit-scrollbar-thumb:hover,
+.gallery-grid::-webkit-scrollbar-thumb:hover,
+.chat-messages::-webkit-scrollbar-thumb:hover,
+.conversation-list::-webkit-scrollbar-thumb:hover,
+.view-scroll::-webkit-scrollbar-thumb:hover,
+.lightbox-body::-webkit-scrollbar-thumb:hover,
+.lightbox-meta::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 html,
@@ -687,6 +756,23 @@ body {
 .image-controls-card .accordion-body {
   padding: 8px 10px 10px;
   gap: 8px;
+}
+
+.image-controls-card .form-grid-2 {
+  gap: 8px;
+}
+
+.image-controls-card .range {
+  min-height: 28px;
+}
+
+.image-controls-card .toggle-row {
+  gap: 8px 12px;
+}
+
+.image-controls-card .checkbox-label {
+  min-height: 30px;
+  font-size: 13px;
 }
 
 .image-controls-card .btn-lg {
