@@ -5,9 +5,10 @@ import json
 import socket
 import sqlite3
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 import anyio
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
@@ -34,6 +35,7 @@ from omnicore.schemas import (
     LocaleCatalog,
     Preferences,
     ServerEvent,
+    WireModel,
 )
 from omnicore.security import SecurityBoundary, error_response
 from omnicore.text.api import GenerationWatch, TextService, routes
@@ -67,6 +69,78 @@ def _startup_urls(config: RuntimeConfig) -> list[str]:
             if local not in urls:
                 urls.insert(0, local)
     return urls
+
+
+class FolderEntry(WireModel):
+    name: str
+    path: str
+
+
+class FolderBrowseResponse(WireModel):
+    current: str
+    parent: str | None = None
+    home: str
+    entries: list[FolderEntry]
+
+
+def _allowed_browse_roots(config: RuntimeConfig) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    for candidate in (Path.home(), config.data_dir, *config.model_roots):
+        with suppress(OSError):
+            resolved = candidate.expanduser().resolve()
+            if resolved.is_dir() and resolved not in roots:
+                roots.append(resolved)
+    return tuple(roots)
+
+
+def _browse_directory(
+    config: RuntimeConfig, raw_path: str | None, *, show_hidden: bool = False
+) -> FolderBrowseResponse:
+    roots = _allowed_browse_roots(config)
+    home = Path.home().expanduser().resolve()
+    if raw_path is None or not raw_path.strip():
+        target = home
+    else:
+        candidate = Path(raw_path.strip()).expanduser()
+        if not candidate.is_absolute() or ".." in candidate.parts or candidate.is_symlink():
+            raise TextError("invalid_path", 403)
+        try:
+            target = candidate.resolve(strict=True)
+        except OSError:
+            raise TextError("not_found", 404) from None
+        if not target.is_dir():
+            raise TextError("invalid_path", 403)
+    if not any(target == root or target.is_relative_to(root) for root in roots):
+        raise TextError("invalid_path", 403)
+
+    parent: str | None = None
+    cand_parent = target.parent
+    if cand_parent != target and any(
+        cand_parent == root or cand_parent.is_relative_to(root) for root in roots
+    ):
+        parent = str(cand_parent)
+
+    entries: list[FolderEntry] = []
+    try:
+        children = sorted(target.iterdir(), key=lambda p: p.name.casefold())
+    except OSError:
+        raise TextError("invalid_path", 403) from None
+    for child in children:
+        if not show_hidden and child.name.startswith("."):
+            continue
+        if child.is_symlink():
+            continue
+        with suppress(OSError):
+            if child.is_dir():
+                entries.append(FolderEntry(name=child.name, path=str(child)))
+                if len(entries) >= 250:
+                    break
+    return FolderBrowseResponse(
+        current=str(target),
+        parent=parent,
+        home=str(home),
+        entries=entries,
+    )
 
 
 def create_app(config: RuntimeConfig | None = None) -> FastAPI:
@@ -195,6 +269,17 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     @app.get("/api/v1/locales/{locale}", response_model=LocaleCatalog, operation_id="getLocale")
     def get_locale(locale: Locale):
         return LocaleCatalog(locale=locale, messages=catalog(locale))
+
+    @app.get(
+        "/api/v1/files/browse",
+        response_model=FolderBrowseResponse,
+        operation_id="browseDirectories",
+    )
+    async def browse_directories(
+        path: str | None = Query(default=None, max_length=4096),
+        show_hidden: bool = False,
+    ):
+        return await run_in_threadpool(_browse_directory, config, path, show_hidden=show_hidden)
 
     @app.get("/api/v1/backends", response_model=list[BackendInfo], operation_id="listBackends")
     async def list_backends():

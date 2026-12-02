@@ -25,6 +25,8 @@ class GenerationParameters(WireModel):
     gpu_offload_mode: Literal["auto", "max", "manual", "cpu"] | None = None
     thinking: bool = False
     device: str = Field(default="cpu", pattern=r"^(cpu|auto|[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$")
+    cache_type_k: Literal["f16", "q8_0", "q4_0"] = "f16"
+    cache_type_v: Literal["f16", "q8_0", "q4_0"] = "f16"
 
 
 class TextMessage(WireModel):

@@ -521,8 +521,14 @@ body {
 }
 
 /* Chat View */
+.chat-header-wrap {
+  position: relative;
+  flex: 0 0 auto;
+  z-index: 20;
+}
+
 .chat-toolbar {
-  padding: 10px 16px;
+  padding: 10px 20px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface);
   display: flex;
@@ -530,6 +536,146 @@ body {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.chat-toolbar-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.model-pill-btn {
+  min-height: 38px;
+  max-width: min(440px, 100%);
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.model-pill-btn:hover,
+.model-pill-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.model-pill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-pill-meta {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pill-icon,
+.pill-chevron {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.model-pill-btn[aria-expanded="true"] .pill-chevron {
+  transform: rotate(180deg);
+}
+
+.instructions-pill-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Slide-down Chat Drawers (Model/Runtime & Custom Instructions) */
+.chat-drawer {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-strong);
+  padding: 14px 20px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  max-height: min(560px, calc(100dvh - 140px));
+  overflow-y: auto;
+  z-index: 25;
+}
+
+.chat-drawer-grid {
+  max-width: min(1160px, 100%);
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+.drawer-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drawer-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.drawer-model-item {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.drawer-model-item:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.drawer-model-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.drawer-runtime-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.instructions-drawer-inner {
+  max-width: min(1160px, 100%);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .toolbar-group {
@@ -545,20 +691,20 @@ body {
   min-height: 0;
   overflow-y: auto;
   overflow-x: clip;
-  padding: 16px;
+  padding: 18px 24px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   -webkit-overflow-scrolling: touch;
 }
 
 .message {
-  max-width: 820px;
+  max-width: min(1160px, 100%);
   width: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -571,39 +717,64 @@ body {
 }
 
 .message-bubble {
-  max-width: min(760px, 100%);
-  padding: 12px 14px;
+  max-width: min(980px, 100%);
+  padding: 12px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
   font-size: 14.5px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
 .message-user .message-bubble {
   background: var(--user-bubble);
   border-color: transparent;
+  max-width: min(820px, 100%);
 }
 
 .message-assistant .message-bubble {
   background: var(--assistant-bubble);
   width: 100%;
+  max-width: 100%;
 }
 
 .message-meta {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
   display: flex;
-  gap: 10px;
+  gap: 6px;
   flex-wrap: wrap;
+  align-items: center;
+}
+
+.metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  line-height: 1.4;
+}
+
+.metric-pill svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.metric-pill-error {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .reasoning-block {
   width: 100%;
-  max-width: min(760px, 100%);
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
@@ -631,12 +802,86 @@ body {
   flex: 0 0 auto;
   position: sticky;
   bottom: 0;
-  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px));
   background: var(--bg-surface);
   border-top: 1px solid var(--border);
+}
+
+.chat-composer-inner {
+  max-width: min(1160px, 100%);
+  width: 100%;
+  margin: 0 auto;
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+/* Visual Folder Picker Modal */
+.folder-picker-dialog {
+  width: min(580px, 100%);
+  max-height: 82dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.folder-picker-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.folder-picker-path {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+
+.folder-picker-list {
+  flex: 1 1 auto;
+  min-height: 180px;
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+
+.folder-entry-btn {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.folder-entry-btn:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.folder-picker-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 
 .composer-input {
@@ -1842,6 +2087,9 @@ kbd {
     border-left: 0;
     border-top: 1px solid var(--border);
   }
+  .chat-drawer-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Mobile breakpoint (< 768px — tested 360px..430px) */
@@ -1890,6 +2138,19 @@ kbd {
   }
   .chat-composer {
     padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  .chat-drawer {
+    padding: 12px;
+  }
+  .model-pill-btn {
+    max-width: 100%;
+    min-height: 44px;
+  }
+  .model-pill-meta {
+    display: none;
+  }
+  .folder-entry-btn {
+    min-height: 44px;
   }
   .card {
     padding: 12px;

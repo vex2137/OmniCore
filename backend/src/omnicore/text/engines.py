@@ -363,6 +363,8 @@ class LlamaEngine:
         self.client: httpx.AsyncClient | None = None
         self.model: str | None = None
         self.parameters: tuple | None = None
+        self._desired_kv_cache: tuple[str, str] = ("f16", "f16")
+        self._loaded_kv_cache: tuple[str, str] = ("f16", "f16")
         self.version: str | None = None
         self.devices: list[str] = []
         self._lock = asyncio.Lock()
@@ -510,6 +512,7 @@ class LlamaEngine:
 
     async def load(self, path: Path, parameters: GenerationParameters, file_descriptor=None):
         async with self._lock:
+            self._desired_kv_cache = (parameters.cache_type_k, parameters.cache_type_v)
             mode = resolve_offload_mode(parameters)
             explicit_cpu_zero = (
                 parameters.gpu_offload_mode is None
@@ -569,7 +572,10 @@ class LlamaEngine:
                         requested_device,
                         str(selected),
                     )
-                    if self.parameters == desired:
+                    if (
+                        self.parameters == desired
+                        and self._loaded_kv_cache == self._desired_kv_cache
+                    ):
                         await self._load_selected(
                             path,
                             parameters.context_size,
@@ -725,7 +731,13 @@ class LlamaEngine:
         self, path, context_size, selected, selected_device, layers, fallback, file_descriptor
     ):
         desired = (str(path), context_size, layers, selected_device, str(selected))
-        if self.parameters == desired and self.process and self.process.returncode is None:
+        desired_kv = self._desired_kv_cache
+        if (
+            self.parameters == desired
+            and self._loaded_kv_cache == desired_kv
+            and self.process
+            and self.process.returncode is None
+        ):
             self.fallback_reason = fallback
             return
         await self.unload()
@@ -754,6 +766,11 @@ class LlamaEngine:
             "4",
         ]
         arguments += ["--device", "none" if selected_device == "cpu" else selected_device]
+        cache_type_k, cache_type_v = desired_kv
+        if cache_type_k != "f16":
+            arguments += ["--cache-type-k", cache_type_k]
+        if cache_type_v != "f16":
+            arguments += ["--cache-type-v", cache_type_v]
         if self.chat_template:
             arguments += ["--chat-template", self.chat_template]
         try:
@@ -774,6 +791,7 @@ class LlamaEngine:
                         if response.status_code == 200:
                             self.model = str(path)
                             self.parameters = desired
+                            self._loaded_kv_cache = desired_kv
                             startup_log = os.pread(self._log.fileno(), 131072, 0).decode(
                                 errors="replace"
                             )
@@ -911,6 +929,7 @@ class LlamaEngine:
         self.execution_device, self.offloaded_layers = None, None
         self.total_layers, self.offload_mode, self.offload_reason = None, None, None
         self.model, self.parameters = None, None
+        self._loaded_kv_cache = ("f16", "f16")
         self._verified_text_models.clear()
         if self._log:
             self._log.close()

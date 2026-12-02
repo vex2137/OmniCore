@@ -203,6 +203,12 @@ export class OmniClient {
     );
   }
 
+  // Safe directory browser for Agents folder picker
+  browseDirectories(path = "") {
+    const q = path ? `?path=${encodeURIComponent(path)}` : "";
+    return this.request(`/api/v1/files/browse${q}`);
+  }
+
   // Image Generation
   imageEngines() { return this.request("/api/v1/images/engines"); }
   listImageModels() { return this.request("/api/v1/images/models"); }

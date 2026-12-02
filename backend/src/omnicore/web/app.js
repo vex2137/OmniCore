@@ -20,6 +20,8 @@ const SYSTEM_PROMPT_PRESETS = {
   concise: "Be clear, direct, and concise. Avoid unnecessary filler.",
   dev: "You are a senior software engineer. Give accurate, idiomatic, production-ready answers.",
   pl: "Jesteś pomocnym asystentem AI. Odpowiadaj naturalnie, zwięźle i precyzyjnie po polsku.",
+  reviewer:
+    "Act as a rigorous technical reviewer. Challenge weak assumptions, identify edge cases, security risks, and concrete improvements.",
 };
 
 const DEFAULT_LOCAL_PREFS = {
@@ -112,6 +114,19 @@ const state = {
   dismissedDownloads: loadDismissedDownloads(),
   hfRepos: [],
   hfFilesCache: new Map(),
+  chatRuntime: {
+    gpu_offload_mode: "auto",
+    gpu_layers: 99,
+    context_size: 4096,
+    cache_type_k: "f16",
+    cache_type_v: "f16",
+    temperature: 0.7,
+    max_tokens: 1024,
+  },
+  chatSystemPromptOverride: null,
+  folderPickerCurrent: "",
+  folderPickerParent: null,
+  folderPickerHome: "",
   conversations: [],
   activeConvId: null,
   textModels: [],
@@ -509,9 +524,12 @@ function setupKeyboardShortcuts() {
     }
 
     if (e.key === "Escape") {
-      if (!$("shortcuts-modal").hidden) closeShortcutsModal();
+      if (!$("folder-picker-modal").hidden) closeFolderPicker();
+      else if (!$("shortcuts-modal").hidden) closeShortcutsModal();
       else if (!$("lightbox").hidden) closeLightbox();
-      else closeDrawer();
+      else if (!$("chat-model-drawer").hidden || !$("chat-instructions-drawer").hidden) {
+        closeChatDrawers();
+      } else closeDrawer();
       return;
     }
 
@@ -731,15 +749,311 @@ function buildMessageElement(msg) {
   return wrap;
 }
 
+function svgIcon(paths, size = 13) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+const METRIC_ICONS = {
+  model: ["M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"],
+  speed: ["M13 2L3 14h9l-1 8 10-12h-9l1-8z"],
+  latency: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M12 6v6l4 2"],
+  tokens: ["M4 9h16", "M4 15h16", "M10 3L8 21", "M16 3l-2 18"],
+  device: ["M4 4h16v16H4z", "M9 9h6v6H9z", "M9 1v3", "M15 1v3", "M9 20v3", "M15 20v3"],
+  error: ["M12 9v4", "M12 17h.01", "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"],
+};
+
+function makeMetricPill(iconKey, text, extraClass = "") {
+  return el("span", { class: `metric-pill${extraClass ? ` ${extraClass}` : ""}` }, [
+    svgIcon(METRIC_ICONS[iconKey] || METRIC_ICONS.model, 13),
+    document.createTextNode(text),
+  ]);
+}
+
 function updateMessageMeta(metaNode, stats, modelName) {
-  const parts = [];
-  if (modelName) parts.push(modelName);
-  if (stats?.tokens_per_second) parts.push(`${Number(stats.tokens_per_second).toFixed(1)} tok/s`);
-  if (stats?.ttft_seconds != null) parts.push(`TTFT ${Number(stats.ttft_seconds).toFixed(2)}s`);
-  if (stats?.output_tokens != null) parts.push(`${stats.output_tokens} tok`);
-  if (stats?.execution_device) parts.push(stats.execution_device);
-  if (stats?.error_code) parts.push(`Error: ${stats.error_code}`);
-  metaNode.textContent = parts.join(" · ");
+  metaNode.textContent = "";
+  const frag = document.createDocumentFragment();
+  if (modelName) frag.append(makeMetricPill("model", modelName));
+  if (stats?.tokens_per_second) {
+    frag.append(makeMetricPill("speed", `${Number(stats.tokens_per_second).toFixed(1)} tok/s`));
+  }
+  if (stats?.ttft_seconds != null) {
+    frag.append(makeMetricPill("latency", `TTFT ${Number(stats.ttft_seconds).toFixed(2)}s`));
+  }
+  if (stats?.output_tokens != null) {
+    frag.append(makeMetricPill("tokens", `${stats.output_tokens} tok`));
+  }
+  if (stats?.execution_device) {
+    frag.append(makeMetricPill("device", stats.execution_device));
+  }
+  if (stats?.error_code) {
+    frag.append(makeMetricPill("error", stats.error_code, "metric-pill-error"));
+  }
+  metaNode.append(frag);
+}
+
+/* ---------- Chat Drawers (Model/Runtime/KV-Cache & Custom Instructions) ---------- */
+
+function closeChatDrawers() {
+  $("chat-model-drawer").hidden = true;
+  $("chat-instructions-drawer").hidden = true;
+  $("btn-model-drawer").setAttribute("aria-expanded", "false");
+  $("btn-instructions-drawer").setAttribute("aria-expanded", "false");
+}
+
+function toggleModelDrawer() {
+  const willOpen = $("chat-model-drawer").hidden;
+  closeChatDrawers();
+  if (willOpen) {
+    renderDrawerModelList();
+    syncRuntimeControlsFromActive();
+    $("chat-model-drawer").hidden = false;
+    $("btn-model-drawer").setAttribute("aria-expanded", "true");
+    $("drawer-model-search").focus();
+  }
+}
+
+function toggleInstructionsDrawer() {
+  const willOpen = $("chat-instructions-drawer").hidden;
+  closeChatDrawers();
+  if (willOpen) {
+    syncInstructionsUI();
+    $("chat-instructions-drawer").hidden = false;
+    $("btn-instructions-drawer").setAttribute("aria-expanded", "true");
+    $("chat-system-prompt").focus();
+  }
+}
+
+function updateModelPill() {
+  const modelId = $("chat-model-select").value;
+  const m = state.textModels.find((item) => item.id === modelId);
+  const nameEl = $("model-pill-name");
+  const quantEl = $("model-pill-quant");
+  const metaEl = $("model-pill-meta");
+  if (!m) {
+    nameEl.textContent = i18n.t("chat.select_model_pill");
+    quantEl.hidden = true;
+    metaEl.textContent = "";
+    return;
+  }
+  nameEl.textContent = m.name;
+  const quant = m.quantization || parseQuantization(m.location || m.name);
+  quantEl.textContent = quant;
+  quantEl.hidden = !quant;
+  const sizeGb = m.size_bytes ? `${(m.size_bytes / 1024 ** 3).toFixed(1)} GB` : m.backend;
+  const kvTag =
+    state.chatRuntime.cache_type_k !== "f16" || state.chatRuntime.cache_type_v !== "f16"
+      ? ` · KV ${state.chatRuntime.cache_type_k}/${state.chatRuntime.cache_type_v}`
+      : "";
+  metaEl.textContent = `${sizeGb}${kvTag}`;
+}
+
+function syncRuntimeControlsFromActive() {
+  const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
+  const activeModel = state.textModels.find((m) => m.id === $("chat-model-select").value);
+  const merged = {
+    ...state.chatRuntime,
+    ...(activeModel?.parameters || {}),
+    ...(activeConv?.parameters || {}),
+  };
+  const mode = merged.gpu_offload_mode || (merged.device === "cpu" ? "cpu" : "auto");
+  const layers = merged.gpu_layers ?? (mode === "cpu" ? 0 : 99);
+  const ctx = merged.context_size || 4096;
+  const kvK = merged.cache_type_k || "f16";
+  const kvV = merged.cache_type_v || "f16";
+  const temp = merged.temperature ?? state.localPrefs.llmTemp ?? 0.7;
+  const maxTok = merged.max_tokens ?? state.localPrefs.llmMaxTokens ?? 1024;
+
+  state.chatRuntime = {
+    gpu_offload_mode: mode,
+    gpu_layers: layers,
+    context_size: ctx,
+    cache_type_k: kvK,
+    cache_type_v: kvV,
+    temperature: temp,
+    max_tokens: maxTok,
+  };
+
+  $("rt-gpu-mode").value = mode;
+  $("rt-gpu-layers").value = String(Math.min(99, Math.max(0, Number(layers) || 0)));
+  $("rt-gpu-layers-val").textContent = $("rt-gpu-layers").value;
+  $("rt-ctx").value = ["2048", "4096", "8192", "16384", "32768"].includes(String(ctx))
+    ? String(ctx)
+    : "4096";
+  $("rt-kv-k").value = kvK;
+  $("rt-kv-v").value = kvV;
+  $("rt-temp").value = String(temp);
+  $("rt-temp-val").textContent = Number(temp).toFixed(2);
+  $("rt-max-tokens").value = String(maxTok);
+  updateModelPill();
+}
+
+function renderDrawerModelList() {
+  const list = $("drawer-model-list");
+  if (!list) return;
+  list.textContent = "";
+  const needle = ($("drawer-model-search").value || "").trim().toLowerCase();
+  const activeId = $("chat-model-select").value;
+  const models = state.textModels.filter(
+    (m) =>
+      !needle ||
+      m.name.toLowerCase().includes(needle) ||
+      (m.quantization || "").toLowerCase().includes(needle) ||
+      (m.location || "").toLowerCase().includes(needle)
+  );
+  if (!models.length) {
+    list.append(el("p", { class: "muted-text", text: i18n.t("models.no_llm") }));
+    return;
+  }
+  for (const m of models) {
+    const quant = m.quantization || parseQuantization(m.location || m.name);
+    const fit = m.size_bytes ? vramFitAssessment(m.size_bytes) : null;
+    const gb = m.size_bytes ? `${(m.size_bytes / 1024 ** 3).toFixed(2)} GB` : m.backend;
+    const item = el(
+      "button",
+      {
+        type: "button",
+        class: `drawer-model-item${m.id === activeId ? " active" : ""}`,
+        onclick: async () => {
+          $("chat-model-select").value = m.id;
+          syncRuntimeControlsFromActive();
+          renderDrawerModelList();
+          if (state.activeConvId) {
+            try {
+              const updated = await api.updateConversation(state.activeConvId, { model_id: m.id });
+              const c = state.conversations.find((x) => x.id === state.activeConvId);
+              if (c) c.model_id = updated.model_id;
+            } catch {
+              // Ignore if busy
+            }
+          }
+        },
+      },
+      [
+        el("span", { class: "list-row-title", text: m.name }),
+        el("div", { class: "hf-tags" }, [
+          el("span", { class: "badge badge-quant", text: quant }),
+          el("span", { class: "mono-tag", text: gb }),
+          fit ? el("span", { class: fit.cls, text: fit.label }) : null,
+        ]),
+      ]
+    );
+    list.append(item);
+  }
+}
+
+function getEffectiveSystemPrompt() {
+  const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
+  if (state.chatSystemPromptOverride !== null) return state.chatSystemPromptOverride;
+  if (activeConv?.parameters?.system_prompt) return activeConv.parameters.system_prompt;
+  return state.localPrefs.llmSystemPrompt || "";
+}
+
+function updateInstructionsIndicator() {
+  const dot = $("instructions-active-dot");
+  if (!dot) return;
+  dot.hidden = !getEffectiveSystemPrompt().trim();
+}
+
+function syncInstructionsUI() {
+  const scope = $("instructions-scope").value || "chat";
+  const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
+  const val =
+    scope === "global"
+      ? state.localPrefs.llmSystemPrompt || ""
+      : state.chatSystemPromptOverride !== null
+        ? state.chatSystemPromptOverride
+        : activeConv?.parameters?.system_prompt || state.localPrefs.llmSystemPrompt || "";
+  $("chat-system-prompt").value = val;
+  updateInstructionsIndicator();
+}
+
+let instructionsSaveTimer = 0;
+async function persistInstructionsNow(showToast = false) {
+  const scope = $("instructions-scope").value || "chat";
+  const text = $("chat-system-prompt").value.trim();
+  if (scope === "global") {
+    state.localPrefs.llmSystemPrompt = text;
+    state.localPrefs.llmPreset = "custom";
+    saveJsonStorage(LOCAL_PREFS_KEY, state.localPrefs);
+    applyLocalPrefsToUI();
+  } else {
+    state.chatSystemPromptOverride = text;
+    if (state.activeConvId) {
+      const conv = state.conversations.find((c) => c.id === state.activeConvId);
+      const nextParams = { ...(conv?.parameters || {}), system_prompt: text };
+      try {
+        const updated = await api.updateConversation(state.activeConvId, { parameters: nextParams });
+        if (conv) conv.parameters = updated.parameters;
+      } catch {
+        // Conversation may be busy; override still applies on next send
+      }
+    }
+  }
+  updateInstructionsIndicator();
+  if (showToast) toast(i18n.t("chat.instructions_saved"), "success");
+}
+
+/* ---------- Visual Folder Picker Modal ---------- */
+
+async function loadFolderPicker(path = "") {
+  const list = $("folder-picker-list");
+  list.textContent = "…";
+  try {
+    const data = await api.browseDirectories(path);
+    state.folderPickerCurrent = data.current;
+    state.folderPickerParent = data.parent;
+    state.folderPickerHome = data.home;
+    $("folder-picker-current").textContent = data.current;
+    $("btn-folder-up").disabled = !data.parent;
+    list.textContent = "";
+    if (!data.entries.length) {
+      list.append(el("p", { class: "muted-text", text: i18n.t("folder.empty") }));
+      return;
+    }
+    for (const entry of data.entries) {
+      list.append(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "folder-entry-btn",
+            onclick: () => loadFolderPicker(entry.path),
+          },
+          [
+            svgIcon(["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"], 16),
+            el("span", { text: entry.name }),
+          ]
+        )
+      );
+    }
+  } catch (err) {
+    list.textContent = "";
+    toast(err.message, "error");
+  }
+}
+
+function openFolderPicker() {
+  $("folder-picker-modal").hidden = false;
+  const initial = $("agent-folder-path").value.trim();
+  loadFolderPicker(initial);
+}
+
+function closeFolderPicker() {
+  $("folder-picker-modal").hidden = true;
 }
 
 function flushStreamFrame() {
@@ -778,6 +1092,7 @@ function scheduleStreamUpdate(record) {
 
 async function selectConversation(convId) {
   state.activeConvId = convId;
+  state.chatSystemPromptOverride = null;
   renderConversationList();
   closeDrawer();
   const box = $("chat-messages");
@@ -787,9 +1102,15 @@ async function selectConversation(convId) {
       api.listConversations().then((list) => list.find((c) => c.id === convId)),
       api.listMessages(convId),
     ]);
+    if (conv) {
+      const idx = state.conversations.findIndex((c) => c.id === convId);
+      if (idx >= 0) state.conversations[idx] = conv;
+    }
     if (conv?.model_id) {
       $("chat-model-select").value = conv.model_id;
     }
+    syncRuntimeControlsFromActive();
+    syncInstructionsUI();
     if (!messages.length) {
       box.append(
         el("div", { class: "empty-state" }, [
@@ -894,23 +1215,35 @@ async function handleChatSubmit(e) {
   try {
     const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
     const activeModel = state.textModels.find((m) => m.id === modelId);
-    const lp = state.localPrefs;
-    const hasCustomLlmDefaults =
-      Number(lp.llmTemp) !== DEFAULT_LOCAL_PREFS.llmTemp ||
-      Number(lp.llmMaxTokens) !== DEFAULT_LOCAL_PREFS.llmMaxTokens ||
-      Boolean(lp.llmSystemPrompt);
+    const rt = state.chatRuntime;
+    const effectiveSystemPrompt = getEffectiveSystemPrompt().trim();
+    const hasCustomParams =
+      rt.gpu_offload_mode !== "auto" ||
+      Number(rt.gpu_layers) !== 99 ||
+      Number(rt.context_size) !== 4096 ||
+      rt.cache_type_k !== "f16" ||
+      rt.cache_type_v !== "f16" ||
+      Number(rt.temperature) !== DEFAULT_LOCAL_PREFS.llmTemp ||
+      Number(rt.max_tokens) !== DEFAULT_LOCAL_PREFS.llmMaxTokens ||
+      Boolean(effectiveSystemPrompt);
     const submitPayload = {
       content,
       model_id: modelId,
       request_key: makeRequestKey(),
     };
-    if (hasCustomLlmDefaults) {
+    if (hasCustomParams) {
       submitPayload.parameters = {
-        ...(activeConv?.parameters || {}),
         ...(activeModel?.parameters || {}),
-        temperature: Number(lp.llmTemp),
-        max_tokens: Number(lp.llmMaxTokens),
-        system_prompt: lp.llmSystemPrompt || "",
+        ...(activeConv?.parameters || {}),
+        gpu_offload_mode: rt.gpu_offload_mode,
+        gpu_layers: Number(rt.gpu_layers),
+        device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
+        context_size: Number(rt.context_size) || 4096,
+        cache_type_k: rt.cache_type_k || "f16",
+        cache_type_v: rt.cache_type_v || "f16",
+        temperature: Number(rt.temperature),
+        max_tokens: Number(rt.max_tokens),
+        system_prompt: effectiveSystemPrompt,
       };
     }
     const job = await api.submitGeneration(state.activeConvId, submitPayload);
@@ -1313,6 +1646,7 @@ function populateChatModelSelect() {
   sel.textContent = "";
   if (!state.textModels.length) {
     sel.append(el("option", { value: "", text: i18n.t("chat.no_models") }));
+    updateModelPill();
     return;
   }
   for (const m of state.textModels) {
@@ -1320,6 +1654,10 @@ function populateChatModelSelect() {
   }
   if (current && state.textModels.some((m) => m.id === current)) {
     sel.value = current;
+  }
+  syncRuntimeControlsFromActive();
+  if (!$("chat-model-drawer").hidden) {
+    renderDrawerModelList();
   }
 }
 
@@ -1538,8 +1876,10 @@ async function refreshModelsView() {
 
 async function refreshAgentsView() {
   if (!state.activeConvId) {
-    $("agent-folders-list").textContent = "Select or create a conversation first.";
+    $("agent-folders-list").textContent = "";
+    $("agent-folders-list").append(el("p", { class: "muted-text", text: i18n.t("agents.select_conv_first") }));
     $("agent-runs-list").textContent = "";
+    $("agent-runs-list").append(el("p", { class: "muted-text", text: i18n.t("agents.no_runs") }));
     return;
   }
   try {
@@ -1556,19 +1896,22 @@ async function refreshAgentsView() {
     const fList = $("agent-folders-list");
     fList.textContent = "";
     if (!folders.length) {
-      fList.append(el("p", { class: "muted-text", text: "No folders shared with this conversation." }));
+      fList.append(el("p", { class: "muted-text", text: i18n.t("agents.no_folders") }));
     } else {
       for (const g of folders) {
         fList.append(
           el("div", { class: "list-row" }, [
             el("div", { class: "list-row-main" }, [
               el("span", { class: "list-row-title", text: g.path }),
-              el("span", { class: "list-row-sub", text: g.allow_write ? "read/write" : "read-only" }),
+              el("span", {
+                class: "list-row-sub",
+                text: g.allow_write ? i18n.t("agents.read_write") : i18n.t("agents.read_only"),
+              }),
             ]),
             el("button", {
               type: "button",
               class: "btn btn-sm btn-danger",
-              text: "Revoke",
+              text: i18n.t("agents.revoke"),
               onclick: () => api.revokeAgentFolder(state.activeConvId, g.id).then(refreshAgentsView),
             }),
           ])
@@ -1579,7 +1922,7 @@ async function refreshAgentsView() {
     const rList = $("agent-runs-list");
     rList.textContent = "";
     if (!runs.length) {
-      rList.append(el("p", { class: "muted-text", text: "No agent runs in this conversation yet." }));
+      rList.append(el("p", { class: "muted-text", text: i18n.t("agents.no_runs") }));
     } else {
       for (const run of runs.slice(0, 15)) {
         const actions = [];
@@ -1588,7 +1931,7 @@ async function refreshAgentsView() {
             el("button", {
               type: "button",
               class: "btn btn-sm btn-danger",
-              text: "Cancel",
+              text: i18n.t("models.cancel"),
               onclick: () => api.cancelAgentRun(run.id).then(refreshAgentsView),
             })
           );
@@ -1599,14 +1942,14 @@ async function refreshAgentsView() {
             el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",
-              text: "Approve Write",
+              text: i18n.t("agents.approve"),
               onclick: () =>
                 api.approveAgentStep(run.id, pendingStep.id, pendingStep.proposal.id, true).then(refreshAgentsView),
             }),
             el("button", {
               type: "button",
               class: "btn btn-sm btn-ghost",
-              text: "Reject",
+              text: i18n.t("agents.reject"),
               onclick: () =>
                 api.approveAgentStep(run.id, pendingStep.id, pendingStep.proposal.id, false).then(refreshAgentsView),
             })
@@ -1618,7 +1961,7 @@ async function refreshAgentsView() {
               el("span", { class: "list-row-title", text: `${run.state.toUpperCase()} · ${run.model_name || run.model_id}` }),
               el("span", {
                 class: "list-row-sub",
-                text: `${(run.steps || []).length} steps${run.error_code ? ` · ${run.error_code}` : ""}`,
+                text: `${i18n.t("agents.steps_count", { count: (run.steps || []).length })}${run.error_code ? ` · ${run.error_code}` : ""}`,
               }),
             ]),
             el("div", { class: "list-row-actions" }, actions),
@@ -1826,10 +2169,13 @@ async function applySettingsState(prefs) {
   if (state.vram) renderVramPill(state.vram);
   renderConversationList();
   populateChatModelSelect();
+  updateModelPill();
+  if (!$("chat-model-drawer").hidden) renderDrawerModelList();
   renderShortcutsLists();
   updateResolutionReadout();
   if (state.view === "images") refreshImagesView();
   if (state.view === "models") refreshModelsView();
+  if (state.view === "agents") refreshAgentsView();
   if (state.view === "hardware") refreshHardwareView();
 }
 
@@ -1846,16 +2192,153 @@ function bindEvents() {
   $("vram-pill").addEventListener("click", () => setView("hardware"));
 
   const doUnloadAll = async () => {
+    toast(i18n.t("vram.releasing"));
     try {
       const vram = await api.unloadVram();
       renderVramPill(vram);
-      toast("GPU VRAM released", "success");
+      toast(i18n.t("vram.released"), "success");
     } catch (err) {
       toast(err.message, "error");
     }
   };
   $("btn-quick-unload").addEventListener("click", doUnloadAll);
   $("btn-vram-unload-all").addEventListener("click", doUnloadAll);
+
+  // Chat Model/Runtime & Custom Instructions Drawers
+  $("btn-model-drawer").addEventListener("click", toggleModelDrawer);
+  $("btn-instructions-drawer").addEventListener("click", toggleInstructionsDrawer);
+  document.addEventListener("click", (e) => {
+    const headerWrap = document.querySelector(".chat-header-wrap");
+    if (
+      headerWrap &&
+      !headerWrap.contains(e.target) &&
+      (!$("chat-model-drawer").hidden || !$("chat-instructions-drawer").hidden)
+    ) {
+      closeChatDrawers();
+    }
+  });
+  $("drawer-model-search").addEventListener("input", renderDrawerModelList);
+  $("btn-drawer-scan-models").addEventListener("click", async () => {
+    try {
+      await api.scanTextModels();
+      await refreshModelsView();
+      renderDrawerModelList();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  $("rt-gpu-layers").addEventListener("input", (e) => {
+    $("rt-gpu-layers-val").textContent = e.target.value;
+    if ($("rt-gpu-mode").value === "cpu" && Number(e.target.value) > 0) {
+      $("rt-gpu-mode").value = "manual";
+    }
+  });
+  $("rt-temp").addEventListener("input", (e) => {
+    $("rt-temp-val").textContent = Number(e.target.value).toFixed(2);
+  });
+  $("rt-gpu-mode").addEventListener("change", (e) => {
+    const mode = e.target.value;
+    if (mode === "cpu") {
+      $("rt-gpu-layers").value = "0";
+      $("rt-gpu-layers-val").textContent = "0";
+    } else if (Number($("rt-gpu-layers").value) === 0) {
+      $("rt-gpu-layers").value = "99";
+      $("rt-gpu-layers-val").textContent = "99";
+    }
+  });
+  $("chat-runtime-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const modelId = $("chat-model-select").value;
+    if (!modelId) {
+      toast(i18n.t("chat.select_model_first"), "error");
+      return;
+    }
+    const mode = $("rt-gpu-mode").value || "auto";
+    const layers = mode === "cpu" ? 0 : Math.max(0, Math.min(99, Number($("rt-gpu-layers").value) || 0));
+    const ctx = Number($("rt-ctx").value) || 4096;
+    const kvK = $("rt-kv-k").value || "f16";
+    const kvV = $("rt-kv-v").value || "f16";
+    const temp = Number($("rt-temp").value);
+    const maxTok = Math.max(64, Math.min(8192, Number($("rt-max-tokens").value) || 1024));
+
+    const nextRuntime = {
+      gpu_offload_mode: mode,
+      gpu_layers: layers,
+      context_size: ctx,
+      cache_type_k: kvK,
+      cache_type_v: kvV,
+      temperature: temp,
+      max_tokens: maxTok,
+    };
+    state.chatRuntime = nextRuntime;
+    const loadParams = {
+      device: mode === "cpu" ? "cpu" : "auto",
+      gpu_offload_mode: mode,
+      gpu_layers: layers,
+      context_size: ctx,
+      cache_type_k: kvK,
+      cache_type_v: kvV,
+      temperature: temp,
+      max_tokens: maxTok,
+      system_prompt: getEffectiveSystemPrompt().trim(),
+    };
+    const btn = $("btn-runtime-apply");
+    btn.disabled = true;
+    try {
+      await api.loadTextModel(modelId, loadParams);
+      if (state.activeConvId) {
+        try {
+          const updated = await api.updateConversation(state.activeConvId, {
+            model_id: modelId,
+            parameters: loadParams,
+          });
+          const conv = state.conversations.find((c) => c.id === state.activeConvId);
+          if (conv) {
+            conv.model_id = updated.model_id;
+            conv.parameters = updated.parameters;
+          }
+        } catch {
+          // Ignore if busy
+        }
+      }
+      updateModelPill();
+      refreshVramStatus();
+      closeChatDrawers();
+      toast(i18n.t("chat.runtime_applied"), "success");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("instructions-scope").addEventListener("change", syncInstructionsUI);
+  $("btn-instructions-clear").addEventListener("click", () => {
+    $("chat-system-prompt").value = "";
+    persistInstructionsNow(true);
+  });
+  for (const btn of document.querySelectorAll("#instructions-presets [data-sys-preset]")) {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.sysPreset;
+      if (key in SYSTEM_PROMPT_PRESETS) {
+        $("chat-system-prompt").value = SYSTEM_PROMPT_PRESETS[key];
+        persistInstructionsNow(true);
+      }
+    });
+  }
+  $("chat-system-prompt").addEventListener("input", () => {
+    const scope = $("instructions-scope").value || "chat";
+    const val = $("chat-system-prompt").value.trim();
+    if (scope === "chat") state.chatSystemPromptOverride = val;
+    const dot = $("instructions-active-dot");
+    if (dot) dot.hidden = !(val || getEffectiveSystemPrompt().trim());
+    clearTimeout(instructionsSaveTimer);
+    instructionsSaveTimer = setTimeout(() => persistInstructionsNow(false), 500);
+  });
+  $("chat-system-prompt").addEventListener("blur", () => {
+    clearTimeout(instructionsSaveTimer);
+    persistInstructionsNow(false);
+  });
 
   // Chat
   $("btn-new-chat").addEventListener("click", createNewConversation);
@@ -2137,10 +2620,10 @@ function bindEvents() {
     }
   });
 
-  // Agents
+  // Agents & Visual Folder Picker
   $("agent-settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!state.activeConvId) return toast("Select a conversation first", "error");
+    if (!state.activeConvId) return toast(i18n.t("agents.select_conv_first"), "error");
     try {
       await api.saveAgentSettings(state.activeConvId, {
         mode: $("agent-mode").value,
@@ -2148,26 +2631,43 @@ function bindEvents() {
         protocol: $("agent-protocol").value,
         web_access: $("agent-web-access").checked,
       });
-      toast("Agent settings saved", "success");
+      toast(i18n.t("agents.settings_saved"), "success");
     } catch (err) {
       toast(err.message, "error");
     }
   });
   $("agent-folder-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!state.activeConvId) return toast("Select a conversation first", "error");
+    if (!state.activeConvId) return toast(i18n.t("agents.select_conv_first"), "error");
     const path = $("agent-folder-path").value.trim();
     if (!path) return;
     try {
       await api.grantAgentFolder(state.activeConvId, path);
       $("agent-folder-path").value = "";
-      toast("Folder access granted", "success");
+      toast(i18n.t("agents.folder_granted"), "success");
       refreshAgentsView();
     } catch (err) {
       toast(err.message, "error");
     }
   });
   $("btn-refresh-agents").addEventListener("click", refreshAgentsView);
+  $("btn-browse-folder").addEventListener("click", openFolderPicker);
+  $("btn-close-folder-picker").addEventListener("click", closeFolderPicker);
+  $("folder-picker-modal").addEventListener("click", (e) => {
+    if (e.target === $("folder-picker-modal")) closeFolderPicker();
+  });
+  $("btn-folder-home").addEventListener("click", () => {
+    loadFolderPicker(state.folderPickerHome || "");
+  });
+  $("btn-folder-up").addEventListener("click", () => {
+    if (state.folderPickerParent) loadFolderPicker(state.folderPickerParent);
+  });
+  $("btn-folder-select").addEventListener("click", () => {
+    if (state.folderPickerCurrent) {
+      $("agent-folder-path").value = state.folderPickerCurrent;
+    }
+    closeFolderPicker();
+  });
 
   // Hardware / VRAM Policy
   $("btn-refresh-hw").addEventListener("click", refreshHardwareView);
@@ -2286,7 +2786,11 @@ async function boot() {
       await selectConversation(conversations[0].id);
     } else {
       renderConversationList();
+      syncRuntimeControlsFromActive();
+      syncInstructionsUI();
     }
+    updateModelPill();
+    updateInstructionsIndicator();
     renderVramPill(vram);
     connectRealtimeEvents();
   } catch (err) {

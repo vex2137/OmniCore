@@ -112,18 +112,124 @@
       <main class="workspace">
         <!-- 1. CHAT VIEW -->
         <section id="view-chat" class="view view-chat active" aria-label="Chat workspace">
-          <div class="chat-toolbar">
-            <div class="toolbar-group">
-              <label class="sr-only" for="chat-model-select">Model</label>
-              <select id="chat-model-select" class="select"></select>
-              <select id="chat-mode-select" class="select select-compact" aria-label="Chat or Agent mode">
-                <option value="chat" data-i18n="chat.mode_chat">Chat</option>
-                <option value="agent" data-i18n="chat.mode_agent">Agent</option>
-              </select>
+          <div class="chat-header-wrap">
+            <div class="chat-toolbar">
+              <div class="toolbar-group chat-toolbar-main">
+                <!-- Hidden backing select kept for programmatic compatibility -->
+                <select id="chat-model-select" class="sr-only" tabindex="-1" aria-hidden="true"></select>
+                <button id="btn-model-drawer" class="model-pill-btn" type="button" aria-expanded="false" aria-controls="chat-model-drawer">
+                  <svg class="pill-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+                  <span id="model-pill-name" class="model-pill-name" data-i18n="chat.select_model_pill">Select Model</span>
+                  <span id="model-pill-quant" class="badge badge-quant" hidden></span>
+                  <span id="model-pill-meta" class="mono-tag model-pill-meta"></span>
+                  <svg class="pill-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+                <button id="btn-instructions-drawer" class="btn btn-sm btn-ghost instructions-pill-btn" type="button" aria-expanded="false" aria-controls="chat-instructions-drawer">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                  <span data-i18n="chat.instructions_btn">Custom Instructions</span>
+                  <span id="instructions-active-dot" class="dot dot-text" hidden></span>
+                </button>
+                <select id="chat-mode-select" class="select select-compact" aria-label="Chat or Agent mode">
+                  <option value="chat" data-i18n="chat.mode_chat">Chat</option>
+                  <option value="agent" data-i18n="chat.mode_agent">Agent</option>
+                </select>
+              </div>
+              <div class="toolbar-group">
+                <button id="btn-chat-export" class="btn btn-sm btn-ghost" type="button" data-i18n="chat.export">Export</button>
+                <button id="btn-chat-delete" class="btn btn-sm btn-ghost btn-danger-text" type="button" data-i18n="chat.delete">Delete</button>
+              </div>
             </div>
-            <div class="toolbar-group">
-              <button id="btn-chat-export" class="btn btn-sm btn-ghost" type="button" data-i18n="chat.export">Export</button>
-              <button id="btn-chat-delete" class="btn btn-sm btn-ghost btn-danger-text" type="button" data-i18n="chat.delete">Delete</button>
+
+            <!-- Collapsible Model, Quantization & Runtime / KV Cache Drawer -->
+            <div id="chat-model-drawer" class="chat-drawer" hidden>
+              <div class="chat-drawer-grid">
+                <div class="drawer-col">
+                  <div class="field-row-between">
+                    <span class="section-kicker" data-i18n="chat.drawer_models_title">Local Models & Quantization</span>
+                    <button id="btn-drawer-scan-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                  </div>
+                  <input id="drawer-model-search" class="input input-sm" type="search" data-i18n-placeholder="chat.drawer_models_filter" placeholder="Filter local models…" />
+                  <div id="drawer-model-list" class="drawer-model-list"></div>
+                </div>
+                <div class="drawer-col">
+                  <span class="section-kicker" data-i18n="chat.drawer_runtime_title">Runtime & KV Cache</span>
+                  <form id="chat-runtime-form" class="drawer-runtime-form">
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="rt-gpu-mode" data-i18n="chat.runtime_gpu_mode">Offload Mode</label>
+                        <select id="rt-gpu-mode" class="select input-sm">
+                          <option value="auto" data-i18n="models.gpu_auto">GPU Auto</option>
+                          <option value="max" data-i18n="models.gpu_max">GPU Max</option>
+                          <option value="manual">Manual</option>
+                          <option value="cpu" data-i18n="models.gpu_cpu">CPU Only</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="rt-gpu-layers"><span data-i18n="chat.runtime_gpu_layers">GPU Layers</span> (<span id="rt-gpu-layers-val">99</span>)</label>
+                        <input id="rt-gpu-layers" class="range" type="range" min="0" max="99" value="99" />
+                      </div>
+                      <div class="field">
+                        <label for="rt-ctx" data-i18n="chat.runtime_ctx">Context Length (n_ctx)</label>
+                        <select id="rt-ctx" class="select input-sm">
+                          <option value="2048">2048</option>
+                          <option value="4096" selected>4096</option>
+                          <option value="8192">8192</option>
+                          <option value="16384">16384</option>
+                          <option value="32768">32768</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="rt-max-tokens" data-i18n="chat.runtime_max_tokens">Max Tokens</label>
+                        <input id="rt-max-tokens" class="input input-sm" type="number" min="64" max="8192" step="64" value="1024" />
+                      </div>
+                      <div class="field">
+                        <label for="rt-kv-k" data-i18n="chat.runtime_kv_k">KV Cache K</label>
+                        <select id="rt-kv-k" class="select input-sm">
+                          <option value="f16">f16 (Default)</option>
+                          <option value="q8_0">q8_0 (Balanced)</option>
+                          <option value="q4_0">q4_0 (Low VRAM)</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="rt-kv-v" data-i18n="chat.runtime_kv_v">KV Cache V</label>
+                        <select id="rt-kv-v" class="select input-sm">
+                          <option value="f16">f16 (Default)</option>
+                          <option value="q8_0">q8_0 (Balanced)</option>
+                          <option value="q4_0">q4_0 (Low VRAM)</option>
+                        </select>
+                      </div>
+                      <div class="field field-span-2">
+                        <label for="rt-temp"><span data-i18n="chat.runtime_temp">Temperature</span> (<span id="rt-temp-val">0.70</span>)</label>
+                        <input id="rt-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                      </div>
+                    </div>
+                    <button id="btn-runtime-apply" class="btn btn-sm btn-primary btn-block" type="submit" data-i18n="chat.runtime_apply">Apply & Reload Model</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            <!-- Collapsible Custom Instructions Drawer -->
+            <div id="chat-instructions-drawer" class="chat-drawer" hidden>
+              <div class="instructions-drawer-inner">
+                <div class="field-row-between">
+                  <span class="section-kicker" data-i18n="chat.instructions_title">Custom Instructions (System Prompt)</span>
+                  <div class="toolbar-group">
+                    <select id="instructions-scope" class="select select-compact input-sm" aria-label="Instruction scope">
+                      <option value="chat" data-i18n="chat.instructions_scope_chat">This chat</option>
+                      <option value="global" data-i18n="chat.instructions_scope_global">Global default</option>
+                    </select>
+                    <button id="btn-instructions-clear" class="btn btn-xs btn-ghost" type="button" data-i18n="chat.instructions_clear">Clear</button>
+                  </div>
+                </div>
+                <div class="preset-chips" id="instructions-presets">
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="default" data-i18n="settings.preset_default">Default (None)</button>
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="dev" data-i18n="settings.preset_dev">Senior Developer</button>
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="pl" data-i18n="settings.preset_pl">Polish Assistant</button>
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="reviewer" data-i18n="chat.preset_reviewer">Critical Reviewer</button>
+                </div>
+                <textarea id="chat-system-prompt" class="textarea" rows="3" data-i18n-placeholder="chat.instructions_placeholder" placeholder="Enter system instructions for the assistant…"></textarea>
+              </div>
             </div>
           </div>
 
@@ -135,17 +241,19 @@
           </div>
 
           <form id="chat-form" class="chat-composer">
-            <textarea
-              id="chat-input"
-              class="composer-input"
-              rows="1"
-              data-i18n-placeholder="chat.placeholder"
-              placeholder="Message OmniCore… (Enter to send, Shift+Enter for newline)"
-              aria-label="Chat message"
-            ></textarea>
-            <div class="composer-actions">
-              <button id="btn-chat-cancel" class="btn btn-danger" type="button" hidden data-i18n="chat.stop">Stop</button>
-              <button id="btn-chat-send" class="btn btn-primary" type="submit" data-i18n="chat.send">Send</button>
+            <div class="chat-composer-inner">
+              <textarea
+                id="chat-input"
+                class="composer-input"
+                rows="1"
+                data-i18n-placeholder="chat.placeholder"
+                placeholder="Message OmniCore… (Enter to send, Shift+Enter for newline)"
+                aria-label="Chat message"
+              ></textarea>
+              <div class="composer-actions">
+                <button id="btn-chat-cancel" class="btn btn-danger" type="button" hidden data-i18n="chat.stop">Stop</button>
+                <button id="btn-chat-send" class="btn btn-primary" type="submit" data-i18n="chat.send">Send</button>
+              </div>
             </div>
           </form>
         </section>
@@ -398,6 +506,7 @@
               </div>
               <form id="agent-folder-form" class="inline-form">
                 <input id="agent-folder-path" class="input" type="text" placeholder="/home/user/project" required />
+                <button id="btn-browse-folder" class="btn btn-ghost" type="button" data-i18n="agents.browse">Browse…</button>
                 <button class="btn btn-primary" type="submit" data-i18n="agents.grant">Grant Access</button>
               </form>
               <div id="agent-folders-list" class="card-list"></div>
@@ -644,6 +753,27 @@
             <button id="btn-lightbox-delete" class="btn btn-danger" type="button" data-i18n="lightbox.delete">Delete</button>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Server-Side Visual Folder Picker Modal -->
+  <div id="folder-picker-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Choose Folder">
+    <div class="card folder-picker-dialog">
+      <div class="card-header">
+        <h2 data-i18n="folder.picker_title">Choose Folder</h2>
+        <button id="btn-close-folder-picker" class="icon-btn" type="button" aria-label="Close folder picker">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="folder-picker-bar">
+        <button id="btn-folder-home" class="btn btn-sm btn-ghost" type="button" data-i18n="folder.home">Home</button>
+        <button id="btn-folder-up" class="btn btn-sm btn-ghost" type="button" data-i18n="folder.up">Up (..)</button>
+        <span id="folder-picker-current" class="mono-tag folder-picker-path"></span>
+      </div>
+      <div id="folder-picker-list" class="folder-picker-list"></div>
+      <div class="folder-picker-footer">
+        <button id="btn-folder-select" class="btn btn-primary" type="button" data-i18n="folder.select_current">Select This Folder</button>
       </div>
     </div>
   </div>

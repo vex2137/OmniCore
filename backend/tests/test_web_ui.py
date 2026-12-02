@@ -25,6 +25,14 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert 'id="img-progress-bar"' in index.text
     assert 'id="lightbox"' in index.text
     assert 'class="mobile-bottom-nav mobile-only"' in index.text
+    assert 'id="btn-model-drawer"' in index.text
+    assert 'id="chat-model-drawer"' in index.text
+    assert 'id="btn-instructions-drawer"' in index.text
+    assert 'id="chat-instructions-drawer"' in index.text
+    assert 'id="rt-kv-k"' in index.text
+    assert 'id="rt-kv-v"' in index.text
+    assert 'id="btn-browse-folder"' in index.text
+    assert 'id="folder-picker-modal"' in index.text
 
     index_html = client.get("/index.html")
     assert index_html.status_code == 200
@@ -81,9 +89,42 @@ def test_web_ui_shell_accessible_with_remote_token_while_api_remains_401(config)
             "/api/v1/vram/status",
             "/api/v1/images/gallery",
             "/api/v1/images/engines",
+            "/api/v1/files/browse",
             "/openapi.json",
         ):
             assert client.get(path).status_code == 401
+
+
+def test_files_browse_endpoint_lists_safe_subdirectories_and_blocks_outside_roots(client, config):
+    # Create visible, hidden, and symlink subdirectories inside config.data_dir (an allowed root)
+    root = config.data_dir / "browse_test_root"
+    (root / "alpha").mkdir(parents=True)
+    (root / "beta").mkdir(parents=True)
+    (root / ".secret").mkdir(parents=True)
+    (root / "plain.txt").write_text("hello", encoding="utf-8")
+    symlink_dir = root / "link_outside"
+    symlink_dir.symlink_to(config.data_dir.parent)
+
+    default_resp = client.get("/api/v1/files/browse")
+    assert default_resp.status_code == 200
+    default_body = default_resp.json()
+    assert default_body["current"]
+    assert default_body["home"]
+    assert isinstance(default_body["entries"], list)
+
+    resp = client.get("/api/v1/files/browse", params={"path": str(root)})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["current"] == str(root.resolve())
+    assert body["parent"] == str(config.data_dir.resolve())
+    names = [entry["name"] for entry in body["entries"]]
+    assert names == ["alpha", "beta"]
+
+    # Paths outside allowed roots and traversal must be rejected with 403
+    for blocked in ("/etc", "/", str(root / ".." / ".." / ".." / "etc")):
+        err = client.get("/api/v1/files/browse", params={"path": blocked})
+        assert err.status_code == 403
+        assert err.json()["error"]["code"] == "invalid_path"
 
 
 def test_startup_prints_isolated_clickable_url(config, capsys):
