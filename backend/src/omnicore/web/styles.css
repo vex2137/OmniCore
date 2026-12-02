@@ -541,9 +541,12 @@ body {
 .chat-header-wrap {
   position: relative;
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
   z-index: 20;
 }
 
+.chat-header,
 .chat-toolbar {
   padding: 10px 20px;
   border-bottom: 1px solid var(--border);
@@ -553,11 +556,15 @@ body {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .chat-toolbar-main {
   flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
 }
 
 .model-pill-btn {

@@ -305,6 +305,27 @@ function gpuTotalVramBytes() {
   return detectedGpuVramBytes() || 8 * 1024 ** 3;
 }
 
+function getModelMaxContext(model) {
+  const meta = model?.metadata || {};
+  const ggufMeta = meta.metadata || {};
+  const arch = meta.architecture || ggufMeta["general.architecture"];
+  if (arch) {
+    const direct = Number(ggufMeta[`${arch}.context_length`]);
+    if (Number.isFinite(direct) && direct >= 2048) {
+      return Math.min(1000000, Math.round(direct));
+    }
+  }
+  for (const [k, v] of Object.entries(ggufMeta)) {
+    if (k.endsWith(".context_length")) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 2048) return Math.min(1000000, Math.round(n));
+    }
+  }
+  const top = Number(meta.context_length);
+  if (Number.isFinite(top) && top >= 2048) return Math.min(1000000, Math.round(top));
+  return 32768;
+}
+
 function getModelMaxLayers(model) {
   const meta = model?.metadata || {};
   const ggufMeta = meta.metadata || {};
@@ -985,16 +1006,25 @@ function updateRuntimeVramEstimate(persist = true) {
     layersSlider.value = "0";
   }
 
-  const ctx = Math.max(2048, Math.min(32768, Number($("rt-ctx").value) || 4096));
+  const maxCtx = getModelMaxContext(activeModel);
+  const ctxSlider = $("rt-ctx");
+  if (Number(ctxSlider.max) !== maxCtx) {
+    ctxSlider.max = String(maxCtx);
+  }
+  const ctx = Math.max(2048, Math.min(maxCtx, Number(ctxSlider.value) || 4096));
+  if (Number(ctxSlider.value) !== ctx) {
+    ctxSlider.value = String(ctx);
+  }
   const kvK = $("rt-kv-k").value || "f16";
   const kvV = $("rt-kv-v").value || "f16";
   const temp = Math.max(0, Math.min(2, Number($("rt-temp").value)));
   const maxAuto = Boolean($("rt-max-tokens-auto")?.checked);
+  const maxSliderCap = Math.min(131072, ctx);
   const maxSlider = $("rt-max-tokens");
-  if (Number(maxSlider.max) !== ctx) {
-    maxSlider.max = String(ctx);
+  if (Number(maxSlider.max) !== maxSliderCap) {
+    maxSlider.max = String(maxSliderCap);
   }
-  const maxTok = Math.max(128, Math.min(ctx, Number(maxSlider.value) || 1024));
+  const maxTok = Math.max(128, Math.min(maxSliderCap, Number(maxSlider.value) || 1024));
   if (Number(maxSlider.value) !== maxTok) {
     maxSlider.value = String(maxTok);
   }
@@ -1020,7 +1050,14 @@ function updateRuntimeVramEstimate(persist = true) {
 
   $("rt-ctx-val").textContent = String(ctx);
   for (const btn of document.querySelectorAll("#rt-ctx-presets [data-ctx-preset]")) {
-    btn.classList.toggle("active", Number(btn.dataset.ctxPreset) === ctx);
+    if (btn.dataset.ctxPreset === "max") {
+      btn.classList.toggle("active", ctx === maxCtx);
+      btn.title = `${maxCtx}`;
+    } else {
+      const presetVal = Number(btn.dataset.ctxPreset);
+      btn.hidden = presetVal > maxCtx;
+      btn.classList.toggle("active", presetVal === ctx && ctx !== maxCtx);
+    }
   }
 
   $("rt-temp-val").textContent = temp.toFixed(2);
@@ -1087,10 +1124,11 @@ function syncRuntimeControlsFromActive() {
     ...(activeConv?.parameters || {}),
     ...savedForModel,
   };
+  const maxCtx = getModelMaxContext(activeModel);
   const mode = merged.gpu_offload_mode || (merged.device === "cpu" ? "cpu" : "auto");
   const rawLayers = merged.gpu_layers ?? (mode === "cpu" ? 0 : maxLayers);
   const layers = mode === "cpu" ? 0 : Math.min(maxLayers, Math.max(0, Number(rawLayers) || 0));
-  const ctx = Math.max(2048, Math.min(32768, Number(merged.context_size) || 4096));
+  const ctx = Math.max(2048, Math.min(maxCtx, Number(merged.context_size) || 4096));
   const kvK = merged.cache_type_k || "f16";
   const kvV = merged.cache_type_v || "f16";
   const temp = merged.temperature ?? state.localPrefs.llmTemp ?? 0.7;
@@ -1098,16 +1136,18 @@ function syncRuntimeControlsFromActive() {
   const fallbackTok = state.localPrefs.llmMaxTokens ?? 1024;
   const rawMaxTok =
     merged.max_tokens != null && Number(merged.max_tokens) > 0 ? Number(merged.max_tokens) : fallbackTok;
-  const maxTok = Math.max(128, Math.min(ctx, rawMaxTok));
+  const maxSliderCap = Math.min(131072, ctx);
+  const maxTok = Math.max(128, Math.min(maxSliderCap, rawMaxTok));
 
   $("rt-gpu-mode").value = mode;
   $("rt-gpu-layers").max = String(maxLayers);
   $("rt-gpu-layers").value = String(layers);
+  $("rt-ctx").max = String(maxCtx);
   $("rt-ctx").value = String(ctx);
   $("rt-kv-k").value = kvK;
   $("rt-kv-v").value = kvV;
   $("rt-temp").value = String(temp);
-  $("rt-max-tokens").max = String(ctx);
+  $("rt-max-tokens").max = String(maxSliderCap);
   $("rt-max-tokens").value = String(maxTok);
   $("rt-max-tokens-auto").checked = maxAuto;
   updateRuntimeVramEstimate(false);
@@ -2691,7 +2731,10 @@ function bindEvents() {
   $("rt-ctx").addEventListener("input", () => updateRuntimeVramEstimate(true));
   for (const btn of document.querySelectorAll("#rt-ctx-presets [data-ctx-preset]")) {
     btn.addEventListener("click", () => {
-      $("rt-ctx").value = btn.dataset.ctxPreset;
+      const activeModel = state.textModels.find((m) => m.id === $("chat-model-select").value) || null;
+      const maxCtx = getModelMaxContext(activeModel);
+      $("rt-ctx").max = String(maxCtx);
+      $("rt-ctx").value = btn.dataset.ctxPreset === "max" ? String(maxCtx) : btn.dataset.ctxPreset;
       updateRuntimeVramEstimate(true);
     });
   }
