@@ -47,7 +47,7 @@ class SecurityBoundary:
         static_ui_shell = (
             not websocket
             and scope.get("method") in {"GET", "HEAD"}
-            and (path in {"/", "/favicon.ico"} or path.startswith("/ui/"))
+            and (path in {"/", "/index.html", "/favicon.ico"} or path.startswith("/ui/"))
         )
         authorization = headers.get("authorization", "")
         scheme, _, credentials = authorization.partition(" ")

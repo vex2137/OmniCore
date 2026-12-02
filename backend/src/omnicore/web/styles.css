@@ -596,26 +596,112 @@ body {
   flex-shrink: 0;
 }
 
-/* Image Studio */
+/* Image Studio — viewport-fitted dual-scroll layout on Desktop (>= 1024px) */
+.view-images {
+  height: calc(100dvh - var(--topbar-h));
+  padding: 12px 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .image-studio-grid {
   display: grid;
-  grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-  max-width: 1520px;
+  grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+  max-width: 1560px;
   margin: 0 auto;
   width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.image-controls-card,
+.gallery-card {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+.image-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.image-form-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: clip;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.image-form-footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.image-controls-card .field {
+  gap: 4px;
+}
+
+.image-controls-card .input,
+.image-controls-card .select {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13.5px;
+}
+
+.image-controls-card .textarea-prompt {
+  min-height: 54px;
+  padding: 7px 10px;
+  font-size: 13.5px;
+}
+
+.image-controls-card .textarea-negative {
+  min-height: 38px;
+  padding: 7px 10px;
+  font-size: 13.5px;
+}
+
+.image-controls-card .accordion-summary {
+  min-height: 38px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+.image-controls-card .accordion-body {
+  padding: 8px 10px 10px;
+  gap: 8px;
+}
+
+.image-controls-card .btn-lg {
+  min-height: 44px;
 }
 
 .preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 5px;
 }
 
 .preset-btn {
-  min-height: 44px;
-  padding: 6px 8px;
+  min-height: 38px;
+  padding: 4px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-input);
@@ -740,9 +826,16 @@ body {
 }
 
 .gallery-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: clip;
+  align-content: start;
+  padding-right: 4px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 12px;
+  -webkit-overflow-scrolling: touch;
 }
 
 .gallery-item {
@@ -1388,8 +1481,34 @@ kbd {
 
 /* Tablet breakpoint */
 @media (max-width: 1023px) {
+  .view-images {
+    height: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: clip;
+    padding: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
   .image-studio-grid {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    height: auto;
+    gap: 14px;
+  }
+  .image-controls-card,
+  .gallery-card {
+    flex: 0 0 auto;
+    height: auto;
+    overflow: visible;
+  }
+  .image-form,
+  .image-form-scroll,
+  .gallery-grid {
+    flex: 0 0 auto;
+    overflow-y: visible;
+    padding-right: 0;
   }
   .lightbox-body {
     grid-template-columns: minmax(0, 1fr);
@@ -1466,7 +1585,11 @@ kbd {
   .icon-btn,
   .nav-item,
   .preset-btn,
-  .conv-item {
+  .conv-item,
+  .image-controls-card .input,
+  .image-controls-card .select,
+  .image-controls-card .accordion-summary,
+  .image-controls-card .preset-btn {
     min-height: 44px;
   }
   /* Hide bottom nav when virtual keyboard shrinks viewport on Android */

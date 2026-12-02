@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#0b0e14" />
   <title>OmniCore — Local AI Studio</title>
-  <link rel="icon" href="/favicon.ico" type="image/svg+xml" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/ui/styles.css" />
 </head>
 <body>
@@ -143,7 +143,7 @@
         </section>
 
         <!-- 2. IMAGE GENERATION VIEW -->
-        <section id="view-images" class="view view-scroll" aria-label="Image Generation studio" hidden>
+        <section id="view-images" class="view view-images" aria-label="Image Generation studio" hidden>
           <div class="image-studio-grid">
             <!-- Left Controls Panel -->
             <div class="card image-controls-card">
@@ -155,100 +155,104 @@
                 <span id="vram-switch-badge" class="badge badge-idle" data-i18n="vram.badge_idle">GPU Idle</span>
               </div>
 
-              <form id="image-form" class="stack-md">
-                <div class="field">
-                  <div class="field-row-between">
-                    <label for="img-model-select" data-i18n="images.model_label">Image Model</label>
-                    <button id="btn-scan-img-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+              <form id="image-form" class="image-form">
+                <div class="image-form-scroll">
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label for="img-model-select" data-i18n="images.model_label">Image Model</label>
+                      <button id="btn-scan-img-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                    </div>
+                    <select id="img-model-select" class="select"></select>
                   </div>
-                  <select id="img-model-select" class="select"></select>
-                </div>
 
-                <div class="field">
-                  <label for="img-prompt" data-i18n="images.prompt_label">Prompt</label>
-                  <textarea id="img-prompt" class="textarea" rows="3" data-i18n-placeholder="images.prompt_placeholder" placeholder="Describe the image you want to generate… (Ctrl+Enter to generate)" required></textarea>
-                </div>
-
-                <div class="field">
-                  <label for="img-negative" data-i18n="images.negative_label">Negative Prompt</label>
-                  <textarea id="img-negative" class="textarea" rows="2" data-i18n-placeholder="images.negative_placeholder" placeholder="blurry, low quality, deformed, watermark…"></textarea>
-                </div>
-
-                <!-- Safe 8 GB VRAM Resolution Presets -->
-                <div class="field">
-                  <div class="field-row-between">
-                    <label data-i18n="images.presets_label">Resolution Presets (RTX 4060 / 8 GB VRAM)</label>
-                    <span id="img-res-readout" class="mono-tag">512 × 512</span>
+                  <div class="field">
+                    <label for="img-prompt" data-i18n="images.prompt_label">Prompt</label>
+                    <textarea id="img-prompt" class="textarea textarea-prompt" rows="2" data-i18n-placeholder="images.prompt_placeholder" placeholder="Describe the image you want to generate… (Ctrl+Enter to generate)" required></textarea>
                   </div>
-                  <div id="img-presets" class="preset-grid"></div>
-                </div>
 
-                <!-- Collapsible Advanced Controls (Collapsed on mobile, open on desktop) -->
-                <details id="img-advanced-details" class="accordion">
-                  <summary class="accordion-summary" data-i18n="images.advanced_summary">Advanced Parameters (Steps, CFG, Seed, Sampler, VRAM)</summary>
-                  <div class="accordion-body">
-                    <div class="form-grid-2">
-                      <div class="field">
-                        <label for="img-width" data-i18n="images.width">Width</label>
-                        <input id="img-width" class="input" type="number" min="64" max="2048" step="8" value="512" />
-                      </div>
-                      <div class="field">
-                        <label for="img-height" data-i18n="images.height">Height</label>
-                        <input id="img-height" class="input" type="number" min="64" max="2048" step="8" value="512" />
-                      </div>
-                      <div class="field">
-                        <label for="img-steps"><span data-i18n="images.steps">Steps</span> (<span id="img-steps-val">20</span>)</label>
-                        <input id="img-steps" class="range" type="range" min="1" max="80" value="20" />
-                      </div>
-                      <div class="field">
-                        <label for="img-cfg"><span data-i18n="images.cfg">CFG Scale</span> (<span id="img-cfg-val">7.0</span>)</label>
-                        <input id="img-cfg" class="range" type="range" min="1" max="20" step="0.5" value="7.0" />
-                      </div>
-                      <div class="field">
-                        <label for="img-sampler" data-i18n="images.sampler">Sampler</label>
-                        <select id="img-sampler" class="select"></select>
-                      </div>
-                      <div class="field">
-                        <label for="img-seed" data-i18n="images.seed">Seed (-1 = random)</label>
-                        <div class="input-with-btn">
-                          <input id="img-seed" class="input" type="number" min="-1" max="2147483647" value="-1" />
-                          <button id="btn-rand-seed" class="btn btn-sm btn-ghost" type="button" title="Random seed">🎲</button>
+                  <div class="field">
+                    <label for="img-negative" data-i18n="images.negative_label">Negative Prompt</label>
+                    <textarea id="img-negative" class="textarea textarea-negative" rows="1" data-i18n-placeholder="images.negative_placeholder" placeholder="blurry, low quality, deformed, watermark…"></textarea>
+                  </div>
+
+                  <!-- Safe 8 GB VRAM Resolution Presets -->
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label data-i18n="images.presets_label">Resolution Presets (RTX 4060 / 8 GB VRAM)</label>
+                      <span id="img-res-readout" class="mono-tag">512 × 512</span>
+                    </div>
+                    <div id="img-presets" class="preset-grid"></div>
+                  </div>
+
+                  <!-- Collapsible Advanced Controls (Collapsed on mobile, open on desktop) -->
+                  <details id="img-advanced-details" class="accordion">
+                    <summary class="accordion-summary" data-i18n="images.advanced_summary">Advanced Parameters (Steps, CFG, Seed, Sampler, VRAM)</summary>
+                    <div class="accordion-body">
+                      <div class="form-grid-2">
+                        <div class="field">
+                          <label for="img-width" data-i18n="images.width">Width</label>
+                          <input id="img-width" class="input" type="number" min="64" max="2048" step="8" value="512" />
+                        </div>
+                        <div class="field">
+                          <label for="img-height" data-i18n="images.height">Height</label>
+                          <input id="img-height" class="input" type="number" min="64" max="2048" step="8" value="512" />
+                        </div>
+                        <div class="field">
+                          <label for="img-steps"><span data-i18n="images.steps">Steps</span> (<span id="img-steps-val">20</span>)</label>
+                          <input id="img-steps" class="range" type="range" min="1" max="80" value="20" />
+                        </div>
+                        <div class="field">
+                          <label for="img-cfg"><span data-i18n="images.cfg">CFG Scale</span> (<span id="img-cfg-val">7.0</span>)</label>
+                          <input id="img-cfg" class="range" type="range" min="1" max="20" step="0.5" value="7.0" />
+                        </div>
+                        <div class="field">
+                          <label for="img-sampler" data-i18n="images.sampler">Sampler</label>
+                          <select id="img-sampler" class="select"></select>
+                        </div>
+                        <div class="field">
+                          <label for="img-seed" data-i18n="images.seed">Seed (-1 = random)</label>
+                          <div class="input-with-btn">
+                            <input id="img-seed" class="input" type="number" min="-1" max="2147483647" value="-1" />
+                            <button id="btn-rand-seed" class="btn btn-sm btn-ghost" type="button" title="Random seed">🎲</button>
+                          </div>
+                        </div>
+                        <div class="field">
+                          <label for="img-device" data-i18n="images.device">Device</label>
+                          <select id="img-device" class="select">
+                            <option value="auto" data-i18n="images.device_auto">Auto (CUDA)</option>
+                            <option value="cuda" data-i18n="images.device_cuda">CUDA Only</option>
+                            <option value="cpu" data-i18n="images.device_cpu">CPU</option>
+                          </select>
                         </div>
                       </div>
-                      <div class="field">
-                        <label for="img-device" data-i18n="images.device">Device</label>
-                        <select id="img-device" class="select">
-                          <option value="auto" data-i18n="images.device_auto">Auto (CUDA)</option>
-                          <option value="cuda" data-i18n="images.device_cuda">CUDA Only</option>
-                          <option value="cpu" data-i18n="images.device_cpu">CPU</option>
-                        </select>
+                      <div class="toggle-row">
+                        <label class="checkbox-label"><input id="img-vae-tiling" type="checkbox" checked /> <span data-i18n="images.vae_tiling">VAE Tiling (8 GB safe)</span></label>
+                        <label class="checkbox-label"><input id="img-clip-cpu" type="checkbox" /> <span data-i18n="images.clip_cpu">CLIP on CPU</span></label>
+                        <label class="checkbox-label"><input id="img-offload-cpu" type="checkbox" /> <span data-i18n="images.offload_cpu">Offload to CPU</span></label>
                       </div>
                     </div>
-                    <div class="toggle-row">
-                      <label class="checkbox-label"><input id="img-vae-tiling" type="checkbox" checked /> <span data-i18n="images.vae_tiling">VAE Tiling (8 GB safe)</span></label>
-                      <label class="checkbox-label"><input id="img-clip-cpu" type="checkbox" /> <span data-i18n="images.clip_cpu">CLIP on CPU</span></label>
-                      <label class="checkbox-label"><input id="img-offload-cpu" type="checkbox" /> <span data-i18n="images.offload_cpu">Offload to CPU</span></label>
-                    </div>
-                  </div>
-                </details>
-
-                <!-- Live Generation Progress Panel -->
-                <div id="img-progress-card" class="progress-card" hidden>
-                  <div class="progress-header">
-                    <span id="img-progress-status" class="progress-status" data-i18n="images.state_queued">Queued…</span>
-                    <span id="img-progress-metrics" class="mono-tag">0/20 · 0.0s</span>
-                  </div>
-                  <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="img-progress-aria">
-                    <div id="img-progress-bar" class="progress-fill"></div>
-                  </div>
-                  <div class="progress-footer">
-                    <span id="img-progress-vram" class="muted-text">VRAM: —</span>
-                    <button id="btn-img-cancel" class="btn btn-sm btn-danger" type="button" data-i18n="images.cancel">Cancel Generation</button>
-                  </div>
+                  </details>
                 </div>
 
-                <div class="action-row">
-                  <button id="btn-img-generate" class="btn btn-primary btn-lg btn-block" type="submit" data-i18n="images.generate">Generate Image</button>
+                <!-- Live Generation Progress Panel + Pinned Generate CTA -->
+                <div class="image-form-footer">
+                  <div id="img-progress-card" class="progress-card" hidden>
+                    <div class="progress-header">
+                      <span id="img-progress-status" class="progress-status" data-i18n="images.state_queued">Queued…</span>
+                      <span id="img-progress-metrics" class="mono-tag">0/20 · 0.0s</span>
+                    </div>
+                    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="img-progress-aria">
+                      <div id="img-progress-bar" class="progress-fill"></div>
+                    </div>
+                    <div class="progress-footer">
+                      <span id="img-progress-vram" class="muted-text">VRAM: —</span>
+                      <button id="btn-img-cancel" class="btn btn-sm btn-danger" type="button" data-i18n="images.cancel">Cancel Generation</button>
+                    </div>
+                  </div>
+
+                  <div class="action-row">
+                    <button id="btn-img-generate" class="btn btn-primary btn-lg btn-block" type="submit" data-i18n="images.generate">Generate Image</button>
+                  </div>
                 </div>
               </form>
             </div>

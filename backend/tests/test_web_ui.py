@@ -14,22 +14,29 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     index = client.get("/")
     assert index.status_code == 200
     assert "text/html" in index.headers["content-type"]
+    assert index.headers["cache-control"] == "no-cache, must-revalidate"
     assert "/ui/styles.css" in index.text
     assert "/ui/app.js" in index.text
     assert 'id="app-version" class="brand-version">v1.1.0<' in index.text
-    assert 'href="/favicon.ico"' in index.text
+    assert 'rel="icon" type="image/svg+xml" href="/favicon.ico"' in index.text
     assert 'id="view-images"' in index.text
     assert 'id="img-progress-bar"' in index.text
     assert 'id="lightbox"' in index.text
     assert 'class="mobile-bottom-nav mobile-only"' in index.text
 
+    index_html = client.get("/index.html")
+    assert index_html.status_code == 200
+    assert index_html.headers["cache-control"] == "no-cache, must-revalidate"
+
     favicon = client.get("/favicon.ico")
     assert favicon.status_code == 200
     assert "image/svg+xml" in favicon.headers["content-type"]
+    assert favicon.headers["cache-control"] == "public, max-age=3600"
 
     css = client.get("/ui/styles.css")
     assert css.status_code == 200
     assert "text/css" in css.headers["content-type"]
+    assert css.headers["cache-control"] == "no-cache, must-revalidate"
     assert "100dvh" in css.text
     assert "min-height: 44px" in css.text
     # Performance-first requirement: no expensive backdrop-filter blur rules in CSS body
@@ -40,6 +47,7 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
         resp = client.get(f"/ui/{asset}")
         assert resp.status_code == 200
         assert "javascript" in resp.headers["content-type"]
+        assert resp.headers["cache-control"] == "no-cache, must-revalidate"
 
     # Unlisted Python files and traversal attempts must be rejected
     assert client.get("/ui/routes.py").status_code == 404

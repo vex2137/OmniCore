@@ -26,15 +26,19 @@ _FAVICON_SVG = (
 )
 
 
+_NO_CACHE_HEADERS = {"Cache-Control": "no-cache, must-revalidate"}
+
+
 def web_routes() -> APIRouter:
     router = APIRouter(include_in_schema=False)
 
     @router.get("/")
+    @router.get("/index.html")
     def index():
         return FileResponse(
             WEB_DIR / "index.html",
             media_type="text/html; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
+            headers=_NO_CACHE_HEADERS,
         )
 
     @router.get("/favicon.ico")
@@ -42,7 +46,7 @@ def web_routes() -> APIRouter:
         return Response(
             content=_FAVICON_SVG,
             media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=86400"},
+            headers={"Cache-Control": "public, max-age=3600"},
         )
 
     @router.get("/ui/{asset_name}")
@@ -53,7 +57,7 @@ def web_routes() -> APIRouter:
         return FileResponse(
             WEB_DIR / asset_name,
             media_type=media_type,
-            headers={"Cache-Control": "no-cache"},
+            headers=_NO_CACHE_HEADERS,
         )
 
     return router
