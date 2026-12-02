@@ -19,7 +19,7 @@ from omnicore.events import EventHub
 from omnicore.image.types import ImageStats
 from omnicore.schemas import BackendInfo, WireModel
 from omnicore.text import nvidia
-from omnicore.text.context import context_settings
+from omnicore.text.context import context_settings, model_context_limit
 from omnicore.text.conversations import (
     Conversation,
     ConversationExport,
@@ -36,7 +36,11 @@ from omnicore.text.generation import (
     GenerationRequest,
 )
 from omnicore.text.models import ModelManager
-from omnicore.text.offload import estimate_kv_cache_bytes, layout_from_metadata
+from omnicore.text.offload import (
+    estimate_kv_cache_bytes,
+    inspect_gguf_layout,
+    layout_from_metadata,
+)
 from omnicore.text.store import ModelRecord, TextStore
 from omnicore.text.types import GenerationParameters, TextError
 from omnicore.vram import VRAMStatus
@@ -301,6 +305,24 @@ def routes(service: TextService):
             "generation_queue_limit": 16,
         }
 
+    def _with_gguf_layout(record: ModelRecord) -> ModelRecord:
+        if record.backend != "llama.cpp" or record.size_bytes <= 0:
+            return record
+        meta_dict = record.metadata if isinstance(record.metadata, dict) else {}
+        raw_inner = meta_dict.get("metadata")
+        inner_meta = raw_inner if isinstance(raw_inner, dict) else {}
+        arch = meta_dict.get("architecture") or inner_meta.get("general.architecture")
+        layout = layout_from_metadata(inner_meta, arch, record.size_bytes)
+        needs_probe = layout.get("block_count") is None or layout.get("head_count_kv") is None
+        if needs_probe and record.location:
+            probed = inspect_gguf_layout(Path(record.location))
+            if probed:
+                layout = {**layout, **{k: v for k, v in probed.items() if v is not None}}
+        ctx_limit = model_context_limit(record)
+        if ctx_limit:
+            layout["context_length"] = ctx_limit
+        return record.model_copy(update={"metadata": {**meta_dict, "layout": layout}})
+
     @router.get("/models", response_model=list[ModelRecord])
     def models(
         query: str = Query(default="", max_length=256),
@@ -308,11 +330,12 @@ def routes(service: TextService):
         format: str = Query(default="", max_length=32),
     ):
         service.models.scan_and_recover(import_all_roots=False)
-        return service.store.models(query, backend, format)
+        return [_with_gguf_layout(m) for m in service.store.models(query, backend, format)]
 
     @router.post("/models/scan", response_model=list[ModelRecord])
     async def scan_models():
-        return await run_in_threadpool(service.models.scan_and_recover, import_all_roots=True)
+        found = await run_in_threadpool(service.models.scan_and_recover, import_all_roots=True)
+        return [_with_gguf_layout(m) for m in found]
 
     @router.post("/models/import", response_model=ModelRecord, status_code=201)
     async def import_model(body: ModelImport):
@@ -321,9 +344,10 @@ def routes(service: TextService):
                 service.require_idle()
                 if service.llama.model == str(Path(body.path)):
                     await service.llama.unload()
-            return await run_in_threadpool(
+            imported = await run_in_threadpool(
                 service.models.import_gguf, Path(body.path), body.refresh_existing
             )
+            return _with_gguf_layout(imported)
 
     @router.post("/models/sync-ollama", response_model=list[ModelRecord])
     async def sync_ollama():
@@ -334,7 +358,7 @@ def routes(service: TextService):
 
     @router.get("/models/{model_id}", response_model=ModelRecord)
     def model(model_id: str):
-        return service.store.model(model_id)
+        return _with_gguf_layout(service.store.model(model_id))
 
     @router.get("/models/{model_id}/context")
     async def get_model_context(

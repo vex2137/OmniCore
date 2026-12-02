@@ -167,6 +167,7 @@ body {
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
+  overflow-x: hidden;
   background: var(--bg-canvas);
 }
 
@@ -412,30 +413,41 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overflow-x: hidden;
+}
+
+@media (min-width: 768px) {
+  .main-column {
+    max-width: calc(100% - var(--sidebar-w));
+  }
+  .app-shell.sidebar-collapsed .main-column {
+    max-width: calc(100% - var(--sidebar-rail));
+  }
 }
 
 .topbar {
-  height: var(--topbar-h);
-  flex: 0 0 var(--topbar-h);
-  padding: 0 16px;
+  min-height: var(--topbar-h);
+  flex: 0 0 auto;
+  padding: 6px 16px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   min-width: 0;
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
-  overflow: hidden;
+  overflow-x: hidden;
 }
 
 .topbar-left {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1 1 80px;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -444,16 +456,16 @@ body {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
 }
 
 #btn-quick-unload {
-  flex: 0 0 auto;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
   white-space: nowrap;
 }
 

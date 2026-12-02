@@ -307,6 +307,10 @@ function gpuTotalVramBytes() {
 
 function getModelMaxContext(model) {
   const meta = model?.metadata || {};
+  const layoutCtx = Number(meta.layout?.context_length);
+  if (Number.isFinite(layoutCtx) && layoutCtx >= 2048) {
+    return Math.min(1000000, Math.round(layoutCtx));
+  }
   const ggufMeta = meta.metadata || {};
   const arch = meta.architecture || ggufMeta["general.architecture"];
   if (arch) {
@@ -328,6 +332,10 @@ function getModelMaxContext(model) {
 
 function getModelMaxLayers(model) {
   const meta = model?.metadata || {};
+  const layoutBlocks = Number(meta.layout?.block_count);
+  if (Number.isFinite(layoutBlocks) && layoutBlocks > 0) {
+    return Math.min(128, Math.max(1, Math.round(layoutBlocks)));
+  }
   const ggufMeta = meta.metadata || {};
   for (const [k, v] of Object.entries(ggufMeta)) {
     if ((k.endsWith(".block_count") || k.endsWith(".n_layer")) && Number(v) > 0) {
@@ -338,11 +346,95 @@ function getModelMaxLayers(model) {
   if (Number(meta.layer_count) > 0) return Math.min(128, Math.round(Number(meta.layer_count)));
   const sizeGb = (Number(model?.size_bytes) || 0) / 1024 ** 3;
   if (sizeGb <= 0.05) return 32;
-  if (sizeGb <= 2.2) return 28;
+  if (sizeGb <= 2.2) return 24;
   if (sizeGb <= 5.5) return 32;
   if (sizeGb <= 10) return 40;
   if (sizeGb <= 18) return 48;
   return 64;
+}
+
+function parseGgufKvLayout(model, maxLayers) {
+  const meta = model?.metadata || {};
+  const layout = meta.layout || {};
+  const ggufMeta = meta.metadata || {};
+  const arch = String(
+    layout.architecture || meta.architecture || ggufMeta["general.architecture"] || ""
+  ).toLowerCase();
+
+  let kvAttentionLayers =
+    typeof layout.kv_attention_layers === "number" ? layout.kv_attention_layers : null;
+  let headCountKv = typeof layout.head_count_kv === "number" ? layout.head_count_kv : null;
+  let fullAttnInterval =
+    typeof layout.full_attention_interval === "number" ? layout.full_attention_interval : null;
+  let keyLength = Number(layout.key_length) || 0;
+  let valueLength = Number(layout.value_length) || 0;
+  let slidingWindow = Number(layout.sliding_window) || 0;
+  let hasShortconv = layout.shortconv_l_cache != null;
+  let headCount = 0;
+  let embLen = Number(layout.embedding_length) || 0;
+
+  for (const [k, v] of Object.entries(ggufMeta)) {
+    if (k.endsWith(".attention.head_count_kv")) {
+      if (Array.isArray(v)) {
+        const positive = v.filter((x) => Number(x) > 0).map(Number);
+        if (kvAttentionLayers === null) kvAttentionLayers = positive.length;
+        if (headCountKv === null) {
+          headCountKv = positive.length
+            ? Math.max(1, Math.round(positive.reduce((a, b) => a + b, 0) / positive.length))
+            : 0;
+        }
+      } else if (Number(v) > 0 && headCountKv === null) {
+        headCountKv = Number(v);
+      }
+    } else if (k.endsWith(".attention.head_count") && !Array.isArray(v) && Number(v) > 0) {
+      headCount = Number(v);
+    } else if (k.endsWith(".attention.key_length") && Number(v) > 0 && !keyLength) {
+      keyLength = Number(v);
+    } else if (k.endsWith(".attention.value_length") && Number(v) > 0 && !valueLength) {
+      valueLength = Number(v);
+    } else if (k.endsWith(".full_attention_interval") && Number(v) >= 2 && fullAttnInterval === null) {
+      fullAttnInterval = Number(v);
+    } else if (k.endsWith(".attention.sliding_window") && Number(v) > 0 && !slidingWindow) {
+      slidingWindow = Number(v);
+    } else if (k.endsWith(".shortconv.l_cache")) {
+      hasShortconv = true;
+    } else if (k.endsWith(".embedding_length") && Number(v) > 0 && !embLen) {
+      embLen = Number(v);
+    }
+  }
+
+  // Determine attention KV layer count vs recurrent SSM/shortconv layers
+  const archOrName = arch || String(model?.name || model?.location || "").toLowerCase();
+  const pureRecurrent = /(?:^|[^a-z])(mamba2?|rwkv\d*|xlstm)/.test(archOrName);
+  const hybridArch = /(?:^|[^a-z])(lfm2|lfm3|jamba|bamba|zamba|nemotron_h|granitehybrid|qwen3next)/.test(
+    archOrName
+  );
+  let kvLayers = maxLayers;
+  if (kvAttentionLayers !== null) {
+    kvLayers = Math.min(maxLayers, Math.max(0, kvAttentionLayers));
+  } else if (fullAttnInterval !== null && fullAttnInterval >= 2) {
+    kvLayers = Math.max(1, Math.floor(maxLayers / fullAttnInterval));
+  } else if (pureRecurrent) {
+    kvLayers = 0;
+  } else if (hybridArch) {
+    kvLayers = Math.max(1, Math.round(maxLayers / 4));
+  }
+  const ssmLayers = Math.max(0, maxLayers - kvLayers);
+
+  const inferredHeadDim = headCount > 0 && embLen > 0 ? Math.round(embLen / headCount) : 128;
+  const effKeyLen = keyLength || inferredHeadDim;
+  const effValLen = valueLength || effKeyLen;
+
+  return {
+    arch,
+    kvLayers,
+    ssmLayers,
+    headCountKv: headCountKv ?? (headCount > 0 ? Math.min(headCount, 8) : null),
+    keyLength: effKeyLen,
+    valueLength: effValLen,
+    slidingWindow,
+    hasShortconv: hasShortconv || kvAttentionLayers !== null || /lfm/.test(archOrName),
+  };
 }
 
 function estimateLlmVram(model, runtime) {
@@ -351,37 +443,39 @@ function estimateLlmVram(model, runtime) {
     runtime.gpu_offload_mode === "cpu"
       ? 0
       : Math.min(maxLayers, Math.max(0, Number(runtime.gpu_layers) || 0));
+  const offloadRatio = maxLayers > 0 ? offloadLayers / maxLayers : 0;
   const quant = (model?.quantization || parseQuantization(model?.location || model?.name || "")).toUpperCase();
   const sizeBytes = Number(model?.size_bytes) || 0;
-  // Quantization overhead factor + CUDA scratch compute buffer (~320 MB when any layer is on GPU)
-  const quantFactor = quant.startsWith("F16") || quant.startsWith("BF16") ? 1.03 : quant.startsWith("Q8") ? 1.04 : 1.06;
+  // Quantization overhead factor + CUDA scratch compute buffer (~280 MB when any layer is on GPU)
+  const quantFactor = quant.startsWith("F16") || quant.startsWith("BF16") ? 1.03 : quant.startsWith("Q8") ? 1.04 : 1.05;
   const weightsOnGpu =
-    offloadLayers === 0 ? 0 : sizeBytes * (offloadLayers / maxLayers) * quantFactor + 320 * 1024 * 1024;
+    offloadLayers === 0 ? 0 : sizeBytes * offloadRatio * quantFactor + 280 * 1024 * 1024;
 
   const kvBytesPerElem = { f16: 2.0, q8_0: 1.0625, q4_0: 0.5625 };
   const kBpe = kvBytesPerElem[runtime.cache_type_k] ?? 2.0;
   const vBpe = kvBytesPerElem[runtime.cache_type_v] ?? 2.0;
-
-  // Read GQA KV dimension from GGUF metadata when available, otherwise infer cleanly from model scale
-  const ggufMeta = model?.metadata?.metadata || {};
-  let kvDim = 0;
-  let headCount = 0;
-  let headCountKv = 0;
-  let embLen = 0;
-  for (const [k, v] of Object.entries(ggufMeta)) {
-    if (k.endsWith(".attention.head_count")) headCount = Number(v) || 0;
-    else if (k.endsWith(".attention.head_count_kv")) headCountKv = Number(v) || 0;
-    else if (k.endsWith(".embedding_length")) embLen = Number(v) || 0;
-  }
-  if (headCount > 0 && embLen > 0) {
-    const headDim = embLen / headCount;
-    kvDim = (headCountKv || headCount) * headDim;
-  } else {
-    kvDim = maxLayers <= 28 ? 512 : maxLayers <= 36 ? 1024 : maxLayers <= 48 ? 1536 : 2048;
-  }
-
   const nCtx = Math.max(512, Number(runtime.context_size) || 4096);
-  const kvCacheBytes = offloadLayers === 0 ? 0 : offloadLayers * kvDim * (kBpe + vBpe) * nCtx;
+
+  let kvCacheBytes = 0;
+  if (offloadLayers > 0) {
+    const kv = parseGgufKvLayout(model, maxLayers);
+    const effCtx = kv.slidingWindow > 0 ? Math.min(nCtx, kv.slidingWindow) : nCtx;
+    let attentionKvBytes = 0;
+    if (kv.headCountKv !== null) {
+      // Exact GGUF KV cache formula: n_kv_layers * head_count_kv * (key_len * kBpe + val_len * vBpe) * effCtx
+      const bytesPerToken = kv.kvLayers * kv.headCountKv * (kv.keyLength * kBpe + kv.valueLength * vBpe);
+      attentionKvBytes = bytesPerToken * effCtx * offloadRatio;
+    } else if (kv.kvLayers > 0) {
+      // Fallback proportional to model size & attention layer ratio when head metadata is absent
+      const attnFraction = maxLayers > 0 ? kv.kvLayers / maxLayers : 1;
+      const fp16PerToken = Math.max(2048, Math.round((sizeBytes / 40000) * attnFraction));
+      attentionKvBytes = fp16PerToken * ((kBpe + vBpe) / 4.0) * effCtx * offloadRatio;
+    }
+    const ssmStateBytes =
+      kv.ssmLayers * (kv.hasShortconv ? 256 * 1024 : 4 * 1024 * 1024) * offloadRatio;
+    kvCacheBytes = attentionKvBytes + ssmStateBytes;
+  }
+
   return {
     totalEstBytes: weightsOnGpu + kvCacheBytes,
     weightsOnGpu,
@@ -1019,7 +1113,7 @@ function updateRuntimeVramEstimate(persist = true) {
   const kvV = $("rt-kv-v").value || "f16";
   const temp = Math.max(0, Math.min(2, Number($("rt-temp").value)));
   const maxAuto = Boolean($("rt-max-tokens-auto")?.checked);
-  const maxSliderCap = Math.min(131072, ctx);
+  const maxSliderCap = Math.min(1000000, ctx);
   const maxSlider = $("rt-max-tokens");
   if (Number(maxSlider.max) !== maxSliderCap) {
     maxSlider.max = String(maxSliderCap);
@@ -1067,6 +1161,7 @@ function updateRuntimeVramEstimate(persist = true) {
 
   $("rt-max-tokens").disabled = maxAuto;
   $("rt-max-tokens-val").textContent = maxAuto ? i18n.t("chat.runtime_auto_badge") : String(maxTok);
+  $("rt-max-tokens-val").title = maxAuto ? String(ctx) : String(maxTok);
 
   // Live VRAM estimation badge
   const badge = $("rt-vram-estimate");
@@ -1136,7 +1231,7 @@ function syncRuntimeControlsFromActive() {
   const fallbackTok = state.localPrefs.llmMaxTokens ?? 1024;
   const rawMaxTok =
     merged.max_tokens != null && Number(merged.max_tokens) > 0 ? Number(merged.max_tokens) : fallbackTok;
-  const maxSliderCap = Math.min(131072, ctx);
+  const maxSliderCap = Math.min(1000000, ctx);
   const maxTok = Math.max(128, Math.min(maxSliderCap, rawMaxTok));
 
   $("rt-gpu-mode").value = mode;

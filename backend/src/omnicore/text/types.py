@@ -17,7 +17,7 @@ class GenerationParameters(WireModel):
     top_p: float = Field(default=0.9, gt=0, le=1)
     top_k: int = Field(default=40, ge=0, le=1000)
     repeat_penalty: float = Field(default=1.1, gt=0, le=3)
-    max_tokens: int | None = Field(default=256, ge=-1, le=131072)
+    max_tokens: int | None = Field(default=256, ge=-1, le=1_000_000)
     context_size: int = Field(default=2048, ge=128, le=1_000_000)
     seed: int = Field(default=0, ge=0, le=2**31 - 1)
     system_prompt: str = Field(default="", max_length=16384)

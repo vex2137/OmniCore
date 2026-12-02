@@ -857,7 +857,7 @@
           "max_tokens": {
             "anyOf": [
               {
-                "maximum": 131072.0,
+                "maximum": 1000000.0,
                 "minimum": -1.0,
                 "type": "integer"
               },
