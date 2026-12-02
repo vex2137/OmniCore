@@ -11,10 +11,18 @@ from omnicore.config import RuntimeConfig, is_loopback
 from omnicore.localization import message
 
 
-def error_response(code: str, status: int, language: str | None = None) -> JSONResponse:
+def error_response(
+    code: str,
+    status: int,
+    language: str | None = None,
+    detail: str | None = None,
+) -> JSONResponse:
     headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+    payload: dict[str, str] = {"code": code, "message": message(code, language)}
+    if detail:
+        payload["detail"] = detail
     return JSONResponse(
-        {"error": {"code": code, "message": message(code, language)}},
+        {"error": payload},
         status_code=status,
         headers=headers,
     )

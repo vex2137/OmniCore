@@ -23,7 +23,7 @@
     },
     "context_size": {
       "default": 2048,
-      "maximum": 1000000,
+      "maximum": 1048576,
       "minimum": 128,
       "title": "Context Size",
       "type": "integer"
@@ -62,7 +62,7 @@
     "max_tokens": {
       "anyOf": [
         {
-          "maximum": 1000000,
+          "maximum": 1048576,
           "minimum": -1,
           "type": "integer"
         },

@@ -69,6 +69,22 @@ export class OmniClient {
         if (data?.error) {
           code = data.error.code || code;
           msg = data.error.message || msg;
+          if (data.error.detail) {
+            msg = `${msg} (${data.error.detail})`;
+          }
+        } else if (data?.detail) {
+          if (typeof data.detail === "string") {
+            msg = `${msg} (${data.detail})`;
+          } else if (Array.isArray(data.detail)) {
+            const parts = data.detail
+              .slice(0, 4)
+              .map((d) => {
+                const loc = Array.isArray(d.loc) ? d.loc.filter((p) => p !== "body").join(".") : "";
+                return loc ? `${loc}: ${d.msg || d.type || "invalid"}` : String(d.msg || d.type || "invalid");
+              })
+              .join("; ");
+            if (parts) msg = `${msg} (${parts})`;
+          }
         }
       } catch {
         // Fallback to HTTP status text

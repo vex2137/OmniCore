@@ -138,17 +138,29 @@ def test_files_browse_endpoint_lists_safe_subdirectories_and_blocks_outside_root
         assert err.json()["error"]["code"] == "invalid_path"
 
 
-def test_generation_parameters_allow_model_max_unlimited_tokens():
+def test_generation_parameters_allow_model_max_unlimited_tokens(client):
     import pytest
     from pydantic import ValidationError
 
     from omnicore.text.types import GenerationParameters
 
-    assert GenerationParameters(max_tokens=None).max_tokens is None
-    assert GenerationParameters(max_tokens=-1).max_tokens == -1
-    assert GenerationParameters(max_tokens=32768).max_tokens == 32768
+    assert GenerationParameters(max_tokens=None, context_size=262144).context_size == 262144
+    assert GenerationParameters(max_tokens=-1, context_size=1_048_576).max_tokens == -1
+    assert GenerationParameters(max_tokens=262144, context_size=262144).max_tokens == 262144
     with pytest.raises(ValidationError):
         GenerationParameters(max_tokens=0)
+
+    # Validation errors expose field-level detail without echoing sensitive input values
+    bad = client.post(
+        "/api/v1/text/models/nonexistent/load",
+        json={"context_size": 2_000_000, "system_prompt": "secret-user-text"},
+        headers={"Accept-Language": "pl-PL"},
+    )
+    assert bad.status_code == 422
+    err = bad.json()["error"]
+    assert err["code"] == "validation_error"
+    assert "context_size" in err.get("detail", "")
+    assert "secret-user-text" not in bad.text
 
 
 def test_startup_prints_isolated_clickable_url(config, capsys):

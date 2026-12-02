@@ -309,24 +309,24 @@ function getModelMaxContext(model) {
   const meta = model?.metadata || {};
   const layoutCtx = Number(meta.layout?.context_length);
   if (Number.isFinite(layoutCtx) && layoutCtx >= 2048) {
-    return Math.min(1000000, Math.round(layoutCtx));
+    return Math.min(1048576, Math.round(layoutCtx));
   }
   const ggufMeta = meta.metadata || {};
   const arch = meta.architecture || ggufMeta["general.architecture"];
   if (arch) {
     const direct = Number(ggufMeta[`${arch}.context_length`]);
     if (Number.isFinite(direct) && direct >= 2048) {
-      return Math.min(1000000, Math.round(direct));
+      return Math.min(1048576, Math.round(direct));
     }
   }
   for (const [k, v] of Object.entries(ggufMeta)) {
     if (k.endsWith(".context_length")) {
       const n = Number(v);
-      if (Number.isFinite(n) && n >= 2048) return Math.min(1000000, Math.round(n));
+      if (Number.isFinite(n) && n >= 2048) return Math.min(1048576, Math.round(n));
     }
   }
   const top = Number(meta.context_length);
-  if (Number.isFinite(top) && top >= 2048) return Math.min(1000000, Math.round(top));
+  if (Number.isFinite(top) && top >= 2048) return Math.min(1048576, Math.round(top));
   return 32768;
 }
 
@@ -1113,7 +1113,7 @@ function updateRuntimeVramEstimate(persist = true) {
   const kvV = $("rt-kv-v").value || "f16";
   const temp = Math.max(0, Math.min(2, Number($("rt-temp").value)));
   const maxAuto = Boolean($("rt-max-tokens-auto")?.checked);
-  const maxSliderCap = Math.min(1000000, ctx);
+  const maxSliderCap = Math.min(1048576, ctx);
   const maxSlider = $("rt-max-tokens");
   if (Number(maxSlider.max) !== maxSliderCap) {
     maxSlider.max = String(maxSliderCap);
@@ -1231,7 +1231,7 @@ function syncRuntimeControlsFromActive() {
   const fallbackTok = state.localPrefs.llmMaxTokens ?? 1024;
   const rawMaxTok =
     merged.max_tokens != null && Number(merged.max_tokens) > 0 ? Number(merged.max_tokens) : fallbackTok;
-  const maxSliderCap = Math.min(1000000, ctx);
+  const maxSliderCap = Math.min(1048576, ctx);
   const maxTok = Math.max(128, Math.min(maxSliderCap, rawMaxTok));
 
   $("rt-gpu-mode").value = mode;

@@ -79,6 +79,7 @@ class Health(WireModel):
 class ErrorDetail(WireModel):
     code: str
     message: str
+    detail: str | None = None
 
 
 class ErrorResponse(WireModel):

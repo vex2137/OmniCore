@@ -58,7 +58,7 @@ class ModelDelete(WireModel):
 
 class ModelContext(WireModel):
     mode: Literal["auto", "manual"]
-    manual_tokens: int = Field(default=2048, ge=128, le=1_000_000)
+    manual_tokens: int = Field(default=2048, ge=128, le=1_048_576)
 
 
 class ModelGpuSettings(WireModel):

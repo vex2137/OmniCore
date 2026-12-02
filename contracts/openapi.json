@@ -671,6 +671,17 @@
             "title": "Code",
             "type": "string"
           },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
           "message": {
             "title": "Message",
             "type": "string"
@@ -819,7 +830,7 @@
           },
           "context_size": {
             "default": 2048,
-            "maximum": 1000000.0,
+            "maximum": 1048576.0,
             "minimum": 128.0,
             "title": "Context Size",
             "type": "integer"
@@ -857,7 +868,7 @@
           "max_tokens": {
             "anyOf": [
               {
-                "maximum": 1000000.0,
+                "maximum": 1048576.0,
                 "minimum": -1.0,
                 "type": "integer"
               },
@@ -2831,7 +2842,7 @@
         "properties": {
           "manual_tokens": {
             "default": 2048,
-            "maximum": 1000000.0,
+            "maximum": 1048576.0,
             "minimum": 128.0,
             "title": "Manual Tokens",
             "type": "integer"

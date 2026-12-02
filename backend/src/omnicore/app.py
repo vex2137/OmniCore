@@ -227,8 +227,16 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
-        # Do not echo inputs: future requests may contain sensitive user data.
-        return error_response("validation_error", 422, request.headers.get("accept-language"))
+        # Never echo rejected user input values; report only schema field paths and constraint text.
+        parts: list[str] = []
+        for err in exc.errors()[:4]:
+            loc = ".".join(str(p) for p in err.get("loc", ()) if p != "body")
+            err_msg = str(err.get("msg") or err.get("type") or "invalid")
+            parts.append(f"{loc}: {err_msg}" if loc else err_msg)
+        detail = "; ".join(parts) if parts else None
+        return error_response(
+            "validation_error", 422, request.headers.get("accept-language"), detail=detail
+        )
 
     @app.exception_handler(TextError)
     async def text_error(request: Request, exc: TextError):
