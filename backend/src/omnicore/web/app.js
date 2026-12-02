@@ -164,6 +164,8 @@ const state = {
   diagnostics: null,
   textEngines: [],
   activeTextJobId: null,
+  activeAgentRunId: null,
+  activeAgentPollTimer: 0,
   activeImageJobId: null,
   imgSamplingStartedAt: null,
   imgSamplingStartStep: 0,
@@ -553,7 +555,7 @@ async function runShortcutAction(actionId) {
       $("chat-input").focus();
       break;
     case "stop_gen":
-      if (state.activeTextJobId) $("btn-chat-cancel").click();
+      if (state.activeTextJobId || state.activeAgentRunId) $("btn-chat-cancel").click();
       else if (state.activeImageJobId) $("btn-img-cancel").click();
       break;
     case "toggle_sidebar":
@@ -988,7 +990,14 @@ function updateRuntimeVramEstimate(persist = true) {
   const kvV = $("rt-kv-v").value || "f16";
   const temp = Math.max(0, Math.min(2, Number($("rt-temp").value)));
   const maxAuto = Boolean($("rt-max-tokens-auto")?.checked);
-  const maxTok = Math.max(128, Math.min(8192, Number($("rt-max-tokens").value) || 1024));
+  const maxSlider = $("rt-max-tokens");
+  if (Number(maxSlider.max) !== ctx) {
+    maxSlider.max = String(ctx);
+  }
+  const maxTok = Math.max(128, Math.min(ctx, Number(maxSlider.value) || 1024));
+  if (Number(maxSlider.value) !== maxTok) {
+    maxSlider.value = String(maxTok);
+  }
 
   state.chatRuntime = {
     gpu_offload_mode: mode,
@@ -1085,8 +1094,11 @@ function syncRuntimeControlsFromActive() {
   const kvK = merged.cache_type_k || "f16";
   const kvV = merged.cache_type_v || "f16";
   const temp = merged.temperature ?? state.localPrefs.llmTemp ?? 0.7;
-  const maxAuto = Boolean(merged.max_tokens_auto);
-  const maxTok = Math.max(128, Math.min(8192, Number(merged.max_tokens ?? state.localPrefs.llmMaxTokens ?? 1024) || 1024));
+  const maxAuto = Boolean(merged.max_tokens_auto || merged.max_tokens === null || merged.max_tokens === -1);
+  const fallbackTok = state.localPrefs.llmMaxTokens ?? 1024;
+  const rawMaxTok =
+    merged.max_tokens != null && Number(merged.max_tokens) > 0 ? Number(merged.max_tokens) : fallbackTok;
+  const maxTok = Math.max(128, Math.min(ctx, rawMaxTok));
 
   $("rt-gpu-mode").value = mode;
   $("rt-gpu-layers").max = String(maxLayers);
@@ -1095,6 +1107,7 @@ function syncRuntimeControlsFromActive() {
   $("rt-kv-k").value = kvK;
   $("rt-kv-v").value = kvV;
   $("rt-temp").value = String(temp);
+  $("rt-max-tokens").max = String(ctx);
   $("rt-max-tokens").value = String(maxTok);
   $("rt-max-tokens-auto").checked = maxAuto;
   updateRuntimeVramEstimate(false);
@@ -1289,7 +1302,173 @@ function scheduleStreamUpdate(record) {
   }
 }
 
+function stopAgentPolling() {
+  if (state.activeAgentPollTimer) {
+    clearTimeout(state.activeAgentPollTimer);
+    state.activeAgentPollTimer = 0;
+  }
+  state.activeAgentRunId = null;
+}
+
+function buildAgentStepRows(runId, steps, allowApprovalButtons) {
+  const list = el("div", { class: "agent-step-list" });
+  for (const step of steps) {
+    const dur = step.duration_ms != null ? ` · ${(step.duration_ms / 1000).toFixed(1)}s` : "";
+    const err = step.error_code ? ` · ${step.error_code}` : "";
+    const rowChildren = [
+      el("span", { class: "agent-step-tool", text: step.tool || step.id }),
+      el("span", { class: "mono-tag", text: `${step.state}${dur}${err}` }),
+    ];
+    if (allowApprovalButtons && step.state === "awaiting_approval" && step.proposal?.id) {
+      const proposalId = step.proposal.id;
+      const bar = el("div", { class: "agent-approval-bar" }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-xs btn-primary",
+          text: i18n.t("agents.approve"),
+          onclick: async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              await api.approveAgentStep(runId, step.id, proposalId, true);
+              toast(i18n.t("agents.approval_sent"), "success");
+            } catch (e) {
+              toast(e.message, "error");
+            }
+          },
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-xs btn-ghost",
+          text: i18n.t("agents.reject"),
+          onclick: async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              await api.approveAgentStep(runId, step.id, proposalId, false);
+              toast(i18n.t("agents.approval_sent"));
+            } catch (e) {
+              toast(e.message, "error");
+            }
+          },
+        }),
+      ]);
+      rowChildren.push(bar);
+    }
+    list.append(el("div", { class: "agent-step-row" }, rowChildren));
+  }
+  return list;
+}
+
+function trackAgentRunInline(convId, runId, assistantEl) {
+  stopAgentPolling();
+  state.activeAgentRunId = runId;
+  $("btn-chat-send").disabled = true;
+  $("btn-chat-cancel").hidden = false;
+
+  const box = $("chat-messages");
+  const bubble = assistantEl.querySelector(".message-bubble");
+  const meta = assistantEl.querySelector(".message-meta");
+
+  const renderProgress = (snap) => {
+    const steps = snap.steps || [];
+    const hasApproval = steps.some((s) => s.state === "awaiting_approval" && s.proposal?.id);
+    const headerText =
+      snap.state === "queued"
+        ? i18n.t("agents.run_queued", { id: runId.slice(0, 8) })
+        : hasApproval
+          ? i18n.t("agents.run_awaiting_approval")
+          : i18n.t("agents.run_running", {
+              steps: steps.length,
+              limit: snap.step_limit || Number($("agent-max-steps").value) || 8,
+            });
+    bubble.textContent = "";
+    const panel = el("div", { class: "agent-progress-panel" }, [
+      el("div", { class: "agent-progress-header" }, [
+        el("span", { text: headerText }),
+        el("span", { class: "badge badge-active", text: snap.state.toUpperCase() }),
+      ]),
+      steps.length ? buildAgentStepRows(runId, steps, true) : null,
+    ]);
+    bubble.append(panel);
+    box.scrollTop = box.scrollHeight;
+  };
+
+  const pollOnce = async () => {
+    if (state.activeAgentRunId !== runId || state.activeConvId !== convId) return;
+    try {
+      const snap = await api.getAgentRun(runId);
+      const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(snap.state);
+      if (!terminal) {
+        renderProgress(snap);
+        state.activeAgentPollTimer = setTimeout(pollOnce, 650);
+        return;
+      }
+
+      stopAgentPolling();
+      $("btn-chat-send").disabled = false;
+      $("btn-chat-cancel").hidden = true;
+
+      const steps = snap.steps || [];
+      if (steps.length) {
+        const existingSummary = assistantEl.querySelector(".agent-steps-summary");
+        if (existingSummary) existingSummary.remove();
+        const details = el("details", { class: "agent-steps-summary" }, [
+          el("summary", { text: i18n.t("agents.run_completed_steps", { count: steps.length }) }),
+          buildAgentStepRows(runId, steps, false),
+        ]);
+        assistantEl.insertBefore(details, bubble);
+      }
+
+      if (snap.state === "completed") {
+        let finalMsg = null;
+        try {
+          const msgs = await api.listMessages(convId);
+          if (snap.response_message_id) {
+            finalMsg = msgs.find((m) => m.id === snap.response_message_id) || null;
+          }
+          if (!finalMsg) {
+            finalMsg = [...msgs].reverse().find((m) => m.role === "assistant") || null;
+          }
+        } catch {
+          // Fallback to empty check below
+        }
+        bubble.textContent = finalMsg?.content || i18n.t("agents.run_completed_empty");
+        if (snap.needs_folder_grant) {
+          bubble.textContent += `\n\n${i18n.t("agents.needs_folder_hint")}`;
+        }
+        if (meta) {
+          updateMessageMeta(
+            meta,
+            finalMsg?.statistics || snap.statistics || {},
+            finalMsg?.model_name || snap.statistics?.execution_model || ""
+          );
+        }
+        playCompletionChime();
+      } else if (snap.state === "cancelled") {
+        bubble.textContent = i18n.t("agents.run_cancelled");
+      } else {
+        const code = snap.error_code || snap.state;
+        const hint = snap.needs_folder_grant ? `\n\n${i18n.t("agents.needs_folder_hint")}` : "";
+        bubble.textContent = `${i18n.t("agents.run_failed", { code })}${hint}`;
+        if (meta) updateMessageMeta(meta, { ...(snap.statistics || {}), error_code: code }, "");
+        toast(i18n.t("agents.run_failed", { code }), "error");
+      }
+
+      box.scrollTop = box.scrollHeight;
+      refreshVramStatus();
+      if (state.view === "agents") refreshAgentsView();
+    } catch (err) {
+      stopAgentPolling();
+      $("btn-chat-send").disabled = false;
+      $("btn-chat-cancel").hidden = true;
+      toast(err.message, "error");
+    }
+  };
+
+  state.activeAgentPollTimer = setTimeout(pollOnce, 250);
+}
+
 async function selectConversation(convId) {
+  stopAgentPolling();
   state.activeConvId = convId;
   state.chatSystemPromptOverride = null;
   renderConversationList();
@@ -1380,6 +1559,28 @@ async function handleChatSubmit(e) {
 
   box.append(buildMessageElement({ role: "user", content }));
 
+  const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
+  const activeModel = state.textModels.find((m) => m.id === modelId);
+  const maxLayers = getModelMaxLayers(activeModel);
+  const rt = state.chatRuntime;
+  const effectiveSystemPrompt = getEffectiveSystemPrompt().trim();
+  const effectiveLayers =
+    rt.gpu_offload_mode === "cpu" ? 0 : Number(rt.gpu_layers) >= maxLayers ? 99 : Number(rt.gpu_layers);
+  const effectiveMaxTokens = rt.max_tokens_auto ? null : Number(rt.max_tokens) || 1024;
+  const sharedParams = {
+    ...(activeModel?.parameters || {}),
+    ...(activeConv?.parameters || {}),
+    gpu_offload_mode: rt.gpu_offload_mode,
+    gpu_layers: effectiveLayers,
+    device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
+    context_size: Number(rt.context_size) || 4096,
+    cache_type_k: rt.cache_type_k || "f16",
+    cache_type_v: rt.cache_type_v || "f16",
+    temperature: Number(rt.temperature),
+    max_tokens: effectiveMaxTokens,
+    system_prompt: effectiveSystemPrompt,
+  };
+
   if (mode === "agent") {
     try {
       await api.saveAgentSettings(state.activeConvId, {
@@ -1388,15 +1589,20 @@ async function handleChatSubmit(e) {
         protocol: $("agent-protocol").value || "auto",
         web_access: $("agent-web-access").checked,
       });
-      const run = await api.submitAgentRun(state.activeConvId, { content, model_id: modelId });
-      toast(`Agent run started (${run.id.slice(0, 8)})`, "success");
-      box.append(
-        buildMessageElement({
-          role: "assistant",
-          content: `Agent run ${run.id.slice(0, 8)} queued. Inspect steps & approvals in the Agents tab.`,
-        })
-      );
+      const run = await api.submitAgentRun(state.activeConvId, {
+        content,
+        model_id: modelId,
+        parameters: sharedParams,
+      });
+      const queuedMsg = i18n.t("agents.run_queued", { id: run.id.slice(0, 8) });
+      toast(queuedMsg, "success");
+      const assistantEl = buildMessageElement({
+        role: "assistant",
+        content: queuedMsg,
+      });
+      box.append(assistantEl);
       box.scrollTop = box.scrollHeight;
+      trackAgentRunInline(state.activeConvId, run.id, assistantEl);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -1412,33 +1618,11 @@ async function handleChatSubmit(e) {
   $("btn-chat-cancel").hidden = false;
 
   try {
-    const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
-    const activeModel = state.textModels.find((m) => m.id === modelId);
-    const maxLayers = getModelMaxLayers(activeModel);
-    const rt = state.chatRuntime;
-    const effectiveSystemPrompt = getEffectiveSystemPrompt().trim();
-    const effectiveLayers =
-      rt.gpu_offload_mode === "cpu" ? 0 : Number(rt.gpu_layers) >= maxLayers ? 99 : Number(rt.gpu_layers);
-    const effectiveMaxTokens = rt.max_tokens_auto
-      ? Math.min(32768, Number(rt.context_size) || 4096)
-      : Number(rt.max_tokens) || 1024;
     const submitPayload = {
       content,
       model_id: modelId,
       request_key: makeRequestKey(),
-      parameters: {
-        ...(activeModel?.parameters || {}),
-        ...(activeConv?.parameters || {}),
-        gpu_offload_mode: rt.gpu_offload_mode,
-        gpu_layers: effectiveLayers,
-        device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
-        context_size: Number(rt.context_size) || 4096,
-        cache_type_k: rt.cache_type_k || "f16",
-        cache_type_v: rt.cache_type_v || "f16",
-        temperature: Number(rt.temperature),
-        max_tokens: effectiveMaxTokens,
-        system_prompt: effectiveSystemPrompt,
-      },
+      parameters: sharedParams,
     };
     const job = await api.submitGeneration(state.activeConvId, submitPayload);
     state.activeTextJobId = job.id;
@@ -2536,9 +2720,7 @@ function bindEvents() {
     const rt = state.chatRuntime;
     const effectiveLayers =
       rt.gpu_offload_mode === "cpu" ? 0 : rt.gpu_layers >= maxLayers ? 99 : Number(rt.gpu_layers);
-    const effectiveMaxTokens = rt.max_tokens_auto
-      ? Math.min(32768, Number(rt.context_size) || 4096)
-      : Number(rt.max_tokens) || 1024;
+    const effectiveMaxTokens = rt.max_tokens_auto ? null : Number(rt.max_tokens) || 1024;
 
     const loadParams = {
       device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
@@ -2628,6 +2810,17 @@ function bindEvents() {
       await api.cancelGeneration(state.activeTextJobId);
       if (state.activeTextStreamAbort) state.activeTextStreamAbort.abort();
       toast(i18n.t("chat.cancelled"));
+    } else if (state.activeAgentRunId) {
+      const rid = state.activeAgentRunId;
+      stopAgentPolling();
+      try {
+        await api.cancelAgentRun(rid);
+      } catch {
+        // Ignore if already finished
+      }
+      $("btn-chat-send").disabled = false;
+      $("btn-chat-cancel").hidden = true;
+      toast(i18n.t("agents.run_cancelled"));
     }
   });
   $("btn-chat-export").addEventListener("click", async () => {

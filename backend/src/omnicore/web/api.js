@@ -193,6 +193,9 @@ export class OmniClient {
   listAgentRuns(convId) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/runs`);
   }
+  getAgentRun(runId) {
+    return this.request(`/api/v1/agents/runs/${encodeURIComponent(runId)}`);
+  }
   cancelAgentRun(runId) {
     return this.request(`/api/v1/agents/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
   }

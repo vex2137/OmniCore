@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from omnicore.schemas import WireModel
 
@@ -17,7 +17,7 @@ class GenerationParameters(WireModel):
     top_p: float = Field(default=0.9, gt=0, le=1)
     top_k: int = Field(default=40, ge=0, le=1000)
     repeat_penalty: float = Field(default=1.1, gt=0, le=3)
-    max_tokens: int = Field(default=256, ge=1, le=32768)
+    max_tokens: int | None = Field(default=256, ge=-1, le=131072)
     context_size: int = Field(default=2048, ge=128, le=1_000_000)
     seed: int = Field(default=0, ge=0, le=2**31 - 1)
     system_prompt: str = Field(default="", max_length=16384)
@@ -27,6 +27,13 @@ class GenerationParameters(WireModel):
     device: str = Field(default="cpu", pattern=r"^(cpu|auto|[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$")
     cache_type_k: Literal["f16", "q8_0", "q4_0"] = "f16"
     cache_type_v: Literal["f16", "q8_0", "q4_0"] = "f16"
+
+    @field_validator("max_tokens")
+    @classmethod
+    def _reject_zero_max_tokens(cls, value: int | None) -> int | None:
+        if value == 0:
+            raise ValueError("max_tokens must be >= 1, -1, or null for model maximum")
+        return value
 
 
 class TextMessage(WireModel):

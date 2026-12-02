@@ -160,7 +160,11 @@ class AgentModel:
             "top_p": parameters.top_p,
             "top_k": parameters.top_k,
             "repeat_penalty": parameters.repeat_penalty,
-            "num_predict": parameters.max_tokens,
+            "num_predict": (
+                -1
+                if parameters.max_tokens is None or parameters.max_tokens == -1
+                else parameters.max_tokens
+            ),
             "num_ctx": parameters.context_size,
             "seed": parameters.seed,
         }

@@ -38,6 +38,7 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert 'id="img-presets-label"' in index.text
     assert 'id="btn-browse-folder"' in index.text
     assert 'id="folder-picker-modal"' in index.text
+    assert 'id="btn-new-chat" class="btn btn-sm btn-primary btn-new-chat"' in index.text
     assert "RTX 4060" not in index.text
     assert "Maks. 8 GB" not in index.text
 
@@ -135,6 +136,19 @@ def test_files_browse_endpoint_lists_safe_subdirectories_and_blocks_outside_root
         err = client.get("/api/v1/files/browse", params={"path": blocked})
         assert err.status_code == 403
         assert err.json()["error"]["code"] == "invalid_path"
+
+
+def test_generation_parameters_allow_model_max_unlimited_tokens():
+    import pytest
+    from pydantic import ValidationError
+
+    from omnicore.text.types import GenerationParameters
+
+    assert GenerationParameters(max_tokens=None).max_tokens is None
+    assert GenerationParameters(max_tokens=-1).max_tokens == -1
+    assert GenerationParameters(max_tokens=32768).max_tokens == 32768
+    with pytest.raises(ValidationError):
+        GenerationParameters(max_tokens=0)
 
 
 def test_startup_prints_isolated_clickable_url(config, capsys):

@@ -855,11 +855,18 @@
             "title": "Gpu Offload Mode"
           },
           "max_tokens": {
+            "anyOf": [
+              {
+                "maximum": 131072.0,
+                "minimum": -1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 256,
-            "maximum": 32768.0,
-            "minimum": 1.0,
-            "title": "Max Tokens",
-            "type": "integer"
+            "title": "Max Tokens"
           },
           "repeat_penalty": {
             "default": 1.1,

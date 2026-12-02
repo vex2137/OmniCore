@@ -869,9 +869,14 @@ class Agents:
                     "effective_tokens"
                 ]
             )
+            base_max_tokens = (
+                192
+                if parameters.max_tokens is None or parameters.max_tokens < 0
+                else parameters.max_tokens
+            )
             limited = parameters.model_copy(
                 update={
-                    "max_tokens": min(max(parameters.max_tokens, 64), 192),
+                    "max_tokens": min(max(base_max_tokens, 64), 192),
                     "temperature": 0.0,
                     "thinking": False,
                 }
@@ -964,7 +969,14 @@ class Agents:
 
     async def loop(self, record, model, parameters, settings, cancelled, base, active_schemas=None):
         rounds, seen = [], {}
-        budget = min(32768, parameters.max_tokens * (settings.max_steps + 4))
+        unlimited_output = parameters.max_tokens is None or parameters.max_tokens < 0
+        effective_max_tokens = (
+            parameters.context_size if unlimited_output else parameters.max_tokens
+        )
+        budget = min(
+            max(32768, parameters.context_size),
+            effective_max_tokens * (settings.max_steps + 4),
+        )
         while True:
             if cancelled.is_set():
                 raise asyncio.CancelledError
@@ -974,13 +986,15 @@ class Agents:
             if remaining < 1:
                 raise TextError("agent_token_limit", 422)
             selected = parameters.model_copy(
-                update={"max_tokens": min(parameters.max_tokens, remaining)}
+                update={"max_tokens": min(effective_max_tokens, remaining)}
             )
             messages = messages_for_turn(base, rounds, record, selected)
             ctx_headroom = max(64, selected.context_size - record["context"]["approx_tokens"])
             turn_budget = min(remaining, ctx_headroom)
             target_tokens = max(selected.max_tokens, min(1024, turn_budget))
-            selected = selected.model_copy(update={"max_tokens": min(turn_budget, target_tokens)})
+            selected = selected.model_copy(
+                update={"max_tokens": None if unlimited_output else min(turn_budget, target_tokens)}
+            )
             record["turns"] += 1
             self.save(record)
             try:

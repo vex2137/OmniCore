@@ -46,7 +46,12 @@ def messages_for_turn(base, rounds, record, parameters):
         else []
     )
     recent = list(rounds[-2:])
-    reserve = min(parameters.max_tokens, max(128, parameters.context_size // 4))
+    effective_max = (
+        parameters.context_size
+        if parameters.max_tokens is None or parameters.max_tokens < 0
+        else parameters.max_tokens
+    )
+    reserve = min(effective_max, max(128, parameters.context_size // 4))
     while True:
         messages = base + summary + [message for group in recent for message in group]
         used = estimate(messages)

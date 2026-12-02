@@ -241,7 +241,11 @@ class OllamaEngine:
             "top_p": parameters.top_p,
             "top_k": parameters.top_k,
             "repeat_penalty": parameters.repeat_penalty,
-            "num_predict": parameters.max_tokens,
+            "num_predict": (
+                -1
+                if parameters.max_tokens is None or parameters.max_tokens == -1
+                else parameters.max_tokens
+            ),
             "num_ctx": parameters.context_size,
             "seed": parameters.seed,
         }
@@ -848,7 +852,11 @@ class LlamaEngine:
                     "top_p": parameters.top_p,
                     "top_k": parameters.top_k,
                     "repeat_penalty": parameters.repeat_penalty,
-                    "max_tokens": parameters.max_tokens,
+                    **(
+                        {"max_tokens": parameters.max_tokens}
+                        if parameters.max_tokens is not None and parameters.max_tokens > 0
+                        else {}
+                    ),
                     "seed": parameters.seed,
                     "stream_options": {"include_usage": True},
                     "chat_template_kwargs": {"enable_thinking": parameters.thinking},

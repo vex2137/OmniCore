@@ -70,7 +70,9 @@
       <div class="sidebar-section">
         <div class="sidebar-section-header">
           <span class="section-kicker" data-i18n="sidebar.conversations">Conversations</span>
-          <button id="btn-new-chat" class="btn btn-sm btn-primary" type="button" data-i18n-title="sidebar.new_chat" title="New chat (Ctrl+K)">+</button>
+          <button id="btn-new-chat" class="btn btn-sm btn-primary btn-new-chat" type="button" data-i18n-title="sidebar.new_chat" title="New chat (Ctrl+K)" aria-label="New chat">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
         </div>
         <input id="conv-search" class="input input-sm" type="search" data-i18n-placeholder="sidebar.filter_placeholder" placeholder="Filter chats…" aria-label="Filter conversations" />
         <div id="conversation-list" class="conversation-list"></div>
@@ -104,9 +106,6 @@
           </button>
         </div>
       </header>
-
-      <!-- Global Toast Banner -->
-      <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
       <!-- Views Container -->
       <main class="workspace">
@@ -237,10 +236,10 @@
                         </label>
                         <label class="checkbox-label checkbox-compact">
                           <input id="rt-max-tokens-auto" type="checkbox" />
-                          <span data-i18n="chat.runtime_max_auto">Unlimited / Auto</span>
+                          <span data-i18n="chat.runtime_max_auto">Auto / Model Max</span>
                         </label>
                       </div>
-                      <input id="rt-max-tokens" class="range" type="range" min="128" max="8192" step="128" value="1024" />
+                      <input id="rt-max-tokens" class="range" type="range" min="128" max="4096" step="128" value="1024" />
                     </div>
 
                     <button id="btn-runtime-apply" class="btn btn-sm btn-primary btn-block" type="submit" data-i18n="chat.runtime_apply">Apply & Reload Model</button>
@@ -763,6 +762,9 @@
       </nav>
     </div>
   </div>
+
+  <!-- Global Toast Banner (direct body child so no ancestor overflow can clip fixed toasts) -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <!-- Image Lightbox & Metadata Modal -->
   <div id="lightbox" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Image preview">
