@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +16,7 @@ from omnicore.agents.service import Agents
 from omnicore.config import RuntimeConfig
 from omnicore.diagnostics import HardwareSnapshot, hardware_snapshot
 from omnicore.events import EventHub
+from omnicore.image.types import ImageStats
 from omnicore.schemas import BackendInfo, WireModel
 from omnicore.text import nvidia
 from omnicore.text.context import context_settings
@@ -37,6 +39,7 @@ from omnicore.text.models import ModelManager
 from omnicore.text.offload import estimate_kv_cache_bytes, layout_from_metadata
 from omnicore.text.store import ModelRecord, TextStore
 from omnicore.text.types import GenerationParameters, TextError
+from omnicore.vram import VRAMStatus
 
 
 class ModelImport(WireModel):
@@ -139,11 +142,15 @@ class TaskDiagnostic(WireModel):
 class TextDiagnostic(WireModel):
     hardware: HardwareSnapshot
     generations: list[TaskDiagnostic]
+    vram: VRAMStatus | None = None
+    image_stats: ImageStats | None = None
 
 
 class TextService:
-    def __init__(self, db, config: RuntimeConfig, hub: EventHub):
+    def __init__(self, db, config: RuntimeConfig, hub: EventHub, orchestrator=None):
         self.config = config
+        self.orchestrator = orchestrator
+        self.image_stats_provider = None
         self.store = TextStore(db)
         directory = config.data_dir.absolute() / "models"
         self.models = ModelManager(self.store, FilePolicy((*config.model_roots, directory)))
@@ -162,11 +169,50 @@ class TextService:
             self.store, HuggingFace(config.hf_token), directory, self.models.import_gguf
         )
         self.generations = GenerationManager(
-            self.store, self.models, self.engines, hub, timeout=config.generation_timeout
+            self.store,
+            self.models,
+            self.engines,
+            hub,
+            timeout=config.generation_timeout,
+            orchestrator=orchestrator,
         )
         self.history = Conversations(self.store)
         self.agents = Agents(self)
         self.generations.external_busy = self.agents.active_for
+        if self.orchestrator is not None:
+            self.orchestrator.register_text(
+                self._unload_all_text_engines,
+                self._active_text_model_name,
+            )
+
+    def _active_text_model_name(self) -> str | None:
+        model = getattr(self.llama, "model", None)
+        proc = getattr(self.llama, "process", None)
+        if model and proc is not None and getattr(proc, "returncode", None) is None:
+            return Path(model).name
+        return None
+
+    async def _unload_all_text_engines(self) -> list[int]:
+        pids: list[int] = []
+        proc = getattr(self.llama, "process", None)
+        if proc is not None and getattr(proc, "returncode", None) is None:
+            pid = getattr(proc, "pid", None)
+            if isinstance(pid, int):
+                pids.append(pid)
+        unload_fn = getattr(self.llama, "unload", None)
+        if callable(unload_fn):
+            await unload_fn()
+        ollama = self.engines.get("ollama")
+        if ollama is not None:
+            with suppress(Exception):
+                resp = await ollama.client.get("/api/ps", timeout=2)
+                if resp.status_code == 200:
+                    for item in resp.json().get("models", []):
+                        name = item.get("name") or item.get("model")
+                        if name:
+                            with suppress(Exception):
+                                await ollama.unload(name)
+        return pids
 
     def initialize(self):
         self.store.initialize()
@@ -199,7 +245,20 @@ def routes(service: TextService):
                 for record in service.store.jobs("generation")[:100]
             ]
 
-        return TextDiagnostic(hardware=hardware, generations=await run_in_threadpool(records))
+        vram_snapshot = (
+            await service.orchestrator.status() if service.orchestrator is not None else None
+        )
+        img_stats = (
+            await run_in_threadpool(service.image_stats_provider)
+            if callable(service.image_stats_provider)
+            else None
+        )
+        return TextDiagnostic(
+            hardware=hardware,
+            generations=await run_in_threadpool(records),
+            vram=vram_snapshot,
+            image_stats=img_stats,
+        )
 
     @router.get("/engines", response_model=list[EngineDiagnostic])
     async def engines():
@@ -445,8 +504,13 @@ def routes(service: TextService):
             service.require_idle()
             record = await run_in_threadpool(service.store.model, model_id)
             path = await run_in_threadpool(service.models.validated_reference, model_id)
-            with service.models.policy.open(path, registered=True) as stream:
-                await service.llama.load(path, body, file_descriptor=stream.fileno())
+            async with AsyncExitStack() as vram_stack:
+                if service.orchestrator is not None:
+                    await vram_stack.enter_async_context(
+                        service.orchestrator.use("text", model_name=record.name)
+                    )
+                with service.models.policy.open(path, registered=True) as stream:
+                    await service.llama.load(path, body, file_descriptor=stream.fileno())
             if record.compatibility != "tested":
                 record.compatibility = "load_verified"
             record.parameters = body.model_dump(mode="json")

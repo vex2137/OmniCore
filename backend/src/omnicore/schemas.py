@@ -87,7 +87,15 @@ class ErrorResponse(WireModel):
 
 class ServerEvent(WireModel):
     schema_version: Literal[1] = 1
-    type: Literal["hello", "settings.updated", "pong", "error", "generation.updated"]
+    type: Literal[
+        "hello",
+        "settings.updated",
+        "pong",
+        "error",
+        "generation.updated",
+        "image.updated",
+        "vram.updated",
+    ]
     settings: Preferences | None = None
     error: ErrorDetail | None = None
     task: dict[str, object] | None = None

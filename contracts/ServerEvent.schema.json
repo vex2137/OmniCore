@@ -119,7 +119,9 @@
         "settings.updated",
         "pong",
         "error",
-        "generation.updated"
+        "generation.updated",
+        "image.updated",
+        "vram.updated"
       ],
       "title": "Type",
       "type": "string"

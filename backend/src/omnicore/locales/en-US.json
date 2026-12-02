@@ -108,5 +108,8 @@
   "error.agent_web_http_error": "The server returned an HTTP error.",
   "error.agent_web_unsupported_content": "Unsupported content type (text and HTML only).",
   "error.agent_web_redirect_limit": "Too many redirects.",
-  "error.agent_web_search_unavailable": "Web search is temporarily unavailable or requires browser verification."
+  "error.agent_web_search_unavailable": "Web search is temporarily unavailable or requires browser verification.",
+  "error.image_engine_unavailable": "No stable-diffusion.cpp executable was found. Install sd-cli (CUDA build) or set OMNICORE_SD_CLI.",
+  "error.image_generation_failed": "Image generation failed. Check the selected model, resolution, and engine logs.",
+  "error.unsupported_image_model_format": "Unsupported image model format. Supported formats: .safetensors, .gguf, .ckpt."
 }

@@ -6,6 +6,7 @@ import json
 import os
 import time
 import uuid
+from contextlib import AsyncExitStack
 from typing import Literal
 
 from pydantic import Field
@@ -46,9 +47,16 @@ class GenerationRequest(WireModel):
 
 class GenerationManager:
     def __init__(
-        self, store: TextStore, models: ModelManager, engines: dict, hub, timeout: float = 300
+        self,
+        store: TextStore,
+        models: ModelManager,
+        engines: dict,
+        hub,
+        timeout: float = 300,
+        orchestrator=None,
     ):
         self.store, self.models, self.engines, self.hub = store, models, engines, hub
+        self.orchestrator = orchestrator
         self.history = Conversations(store)
         self.timeout = timeout
         self.semaphore = asyncio.Semaphore(1)
@@ -311,52 +319,59 @@ class GenerationManager:
                     messages.insert(
                         0, TextMessage(role="system", content=record.parameters.system_prompt)
                     )
-                if model.backend == "llama.cpp":
-                    # The child inherits the validated descriptor, so replacing a pathname cannot
-                    # swap in a different model between validation and llama-server opening it.
-                    path = self.models.validated_reference(model.id)
-                    model = await asyncio.to_thread(self.store.model, model.id)
-                    with self.models.policy.open(path, registered=True) as stream:
-                        info = os.fstat(stream.fileno())
-                        if (
-                            (info.st_dev, info.st_ino) != self.store.model_identity(model.id)
-                            or info.st_size != model.size_bytes
-                            or (
-                                model.metadata.get("file_mtime_ns") is not None
-                                and info.st_mtime_ns != model.metadata["file_mtime_ns"]
-                            )
-                        ):
-                            raise TextError("model_file_changed", 409)
-                        loading = time.monotonic()
-                        try:
-                            await engine.load(
-                                path, record.parameters, file_descriptor=stream.fileno()
-                            )
-                        finally:
-                            record.model_load_seconds = time.monotonic() - loading
-                        record.gpu_offloaded_layers = getattr(engine, "offloaded_layers", None)
-                        record.gpu_total_layers = getattr(engine, "total_layers", None)
-                        record.gpu_offload_mode = (
-                            getattr(engine, "offload_mode", None)
-                            or getattr(record.parameters, "gpu_offload_mode", None)
-                            or (
-                                "cpu"
-                                if record.parameters.device == "cpu"
-                                else "auto"
-                                if record.parameters.device == "auto"
-                                else "manual"
-                            )
+                async with AsyncExitStack() as vram_stack:
+                    if self.orchestrator is not None:
+                        await vram_stack.enter_async_context(
+                            self.orchestrator.use("text", model_name=model.name)
                         )
-                        record.gpu_offload_reason = getattr(engine, "offload_reason", None)
-                        record.execution_device = getattr(engine, "execution_device", None)
-                        record.fallback_reason = getattr(engine, "fallback_reason", None)
-                        inference_started = time.monotonic()
+                    if model.backend == "llama.cpp":
+                        # The child inherits the validated descriptor so pathname swaps cannot
+                        # substitute a different model between validation and llama-server open.
+                        path = self.models.validated_reference(model.id)
+                        model = await asyncio.to_thread(self.store.model, model.id)
+                        with self.models.policy.open(path, registered=True) as stream:
+                            info = os.fstat(stream.fileno())
+                            if (
+                                (info.st_dev, info.st_ino) != self.store.model_identity(model.id)
+                                or info.st_size != model.size_bytes
+                                or (
+                                    model.metadata.get("file_mtime_ns") is not None
+                                    and info.st_mtime_ns != model.metadata["file_mtime_ns"]
+                                )
+                            ):
+                                raise TextError("model_file_changed", 409)
+                            loading = time.monotonic()
+                            try:
+                                await engine.load(
+                                    path, record.parameters, file_descriptor=stream.fileno()
+                                )
+                            finally:
+                                record.model_load_seconds = time.monotonic() - loading
+                            record.gpu_offloaded_layers = getattr(engine, "offloaded_layers", None)
+                            record.gpu_total_layers = getattr(engine, "total_layers", None)
+                            record.gpu_offload_mode = (
+                                getattr(engine, "offload_mode", None)
+                                or getattr(record.parameters, "gpu_offload_mode", None)
+                                or (
+                                    "cpu"
+                                    if record.parameters.device == "cpu"
+                                    else "auto"
+                                    if record.parameters.device == "auto"
+                                    else "manual"
+                                )
+                            )
+                            record.gpu_offload_reason = getattr(engine, "offload_reason", None)
+                            record.execution_device = getattr(engine, "execution_device", None)
+                            record.fallback_reason = getattr(engine, "fallback_reason", None)
+                            inference_started = time.monotonic()
+                            await self._consume(
+                                engine, str(path), messages, record, inference_started, started
+                            )
+                    else:
+                        record.execution_device = "cpu"
                         await self._consume(
-                            engine, str(path), messages, record, inference_started, started
+                            engine, model.location, messages, record, started, started
                         )
-                else:
-                    record.execution_device = "cpu"
-                    await self._consume(engine, model.location, messages, record, started, started)
                 if record.content.strip():
                     model.compatibility = "tested"
                     model.capabilities = list(

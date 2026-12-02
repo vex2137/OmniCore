@@ -34,6 +34,11 @@ class RuntimeConfig:
     ollama_enabled: bool = True
     hf_token: str | None = field(default=None, repr=False)
     generation_timeout: float = 300
+    sd_cli: Path | None = None
+    sd_server: Path | None = None
+    image_model_roots: tuple[Path, ...] = ()
+    image_idle_unload_seconds: float = 300.0
+    image_generation_timeout: float = 600.0
 
     def __post_init__(self) -> None:
         if not 1 <= self.port <= 65535:
@@ -42,6 +47,10 @@ class RuntimeConfig:
             raise ValueError("Request body limit must be at least 1024 bytes")
         if not 1 <= self.generation_timeout <= 3600:
             raise ValueError("Generation timeout must be in range 1..3600 seconds")
+        if not 0 <= self.image_idle_unload_seconds <= 3600:
+            raise ValueError("Image idle unload timeout must be in range 0..3600 seconds")
+        if not 1 <= self.image_generation_timeout <= 3600:
+            raise ValueError("Image generation timeout must be in range 1..3600 seconds")
         if not is_loopback(self.host) and not self.allow_remote:
             raise ValueError("Non-loopback binding requires OMNICORE_ALLOW_REMOTE=1")
         if self.allow_remote and (not self.api_token or len(self.api_token) < 32):
@@ -103,4 +112,21 @@ class RuntimeConfig:
             hf_token=os.environ.get("HF_TOKEN"),
             generation_timeout=float(os.environ.get("OMNICORE_GENERATION_TIMEOUT", "300")),
             max_body_bytes=int(os.environ.get("OMNICORE_MAX_BODY_BYTES", "65536")),
+            sd_cli=Path(os.environ["OMNICORE_SD_CLI"])
+            if os.environ.get("OMNICORE_SD_CLI")
+            else None,
+            sd_server=Path(os.environ["OMNICORE_SD_SERVER"])
+            if os.environ.get("OMNICORE_SD_SERVER")
+            else None,
+            image_model_roots=tuple(
+                Path(path)
+                for path in os.environ.get("OMNICORE_IMAGE_MODEL_ROOTS", "").split(os.pathsep)
+                if path
+            ),
+            image_idle_unload_seconds=float(
+                os.environ.get("OMNICORE_IMAGE_IDLE_UNLOAD_SECONDS", "300")
+            ),
+            image_generation_timeout=float(
+                os.environ.get("OMNICORE_IMAGE_GENERATION_TIMEOUT", "600")
+            ),
         )

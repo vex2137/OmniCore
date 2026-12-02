@@ -108,5 +108,8 @@
   "error.agent_web_http_error": "Serwer zwrócił błąd HTTP.",
   "error.agent_web_unsupported_content": "Nieobsługiwany typ treści (tylko tekst i HTML).",
   "error.agent_web_redirect_limit": "Zbyt wiele przekierowań.",
-  "error.agent_web_search_unavailable": "Wyszukiwarka jest chwilowo niedostępna lub wymaga weryfikacji w przeglądarce."
+  "error.agent_web_search_unavailable": "Wyszukiwarka jest chwilowo niedostępna lub wymaga weryfikacji w przeglądarce.",
+  "error.image_engine_unavailable": "Nie znaleziono pliku wykonywalnego stable-diffusion.cpp. Zainstaluj sd-cli (wersja CUDA) lub ustaw OMNICORE_SD_CLI.",
+  "error.image_generation_failed": "Generowanie obrazu nie powiodło się. Sprawdź wybrany model, rozdzielczość i logi silnika.",
+  "error.unsupported_image_model_format": "Nieobsługiwany format modelu obrazowego. Obsługiwane formaty: .safetensors, .gguf, .ckpt."
 }

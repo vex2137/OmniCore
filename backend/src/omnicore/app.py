@@ -21,6 +21,7 @@ from omnicore.agents.api import routes as agent_routes
 from omnicore.config import RuntimeConfig
 from omnicore.database import Database
 from omnicore.events import EventHub
+from omnicore.image.api import ImageService, image_routes, vram_routes
 from omnicore.localization import catalog, message
 from omnicore.schemas import (
     BackendInfo,
@@ -36,6 +37,7 @@ from omnicore.schemas import (
 from omnicore.security import SecurityBoundary, error_response
 from omnicore.text.api import GenerationWatch, TextService, routes
 from omnicore.text.types import TextError
+from omnicore.vram import VRAMOrchestrator
 
 
 def create_app(config: RuntimeConfig | None = None) -> FastAPI:
@@ -44,16 +46,22 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     hub = EventHub()
     registry = AdapterRegistry()
     settings_lock = asyncio.Lock()
-    text = TextService(db, config, hub)
+    vram = VRAMOrchestrator(hub, idle_unload_seconds=config.image_idle_unload_seconds)
+    text = TextService(db, config, hub, orchestrator=vram)
+    image = ImageService(db, config, hub, vram)
+    text.image_stats_provider = image.generations.stats
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await run_in_threadpool(db.initialize)
         try:
             await run_in_threadpool(text.initialize)
+            await run_in_threadpool(image.initialize)
             yield
         finally:
+            await image.close()
             await text.close()
+            await vram.close()
 
     errors = {
         code: {"model": ErrorResponse}
@@ -62,7 +70,9 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app = FastAPI(
         title="OmniCore",
         version=__version__,
-        description="Local Text AI backend with optional llama.cpp and Ollama. No GUI or Image AI.",
+        description=(
+            "Local Text & Image AI backend with llama.cpp, Ollama, and stable-diffusion.cpp."
+        ),
         lifespan=lifespan,
         responses=errors,
         docs_url=None,
@@ -71,9 +81,13 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app.state.db = db
     app.state.registry = registry
     app.state.hub = hub
+    app.state.vram = vram
     app.state.text = text
+    app.state.image = image
     app.include_router(routes(text))
     app.include_router(agent_routes(text))
+    app.include_router(image_routes(image))
+    app.include_router(vram_routes(vram))
 
     def openapi():
         if app.openapi_schema is None:
@@ -154,6 +168,9 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
             info = await engine.probe()
             if info.available:
                 records.append(info)
+        image_info = await image.engine.probe()
+        if image_info.available:
+            records.append(image_info)
         return records
 
     @app.websocket("/api/v1/events")

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from contextlib import AsyncExitStack
 from contextvars import ContextVar
 
 from omnicore.agents.capabilities import capability, native_declared
@@ -21,7 +22,12 @@ class AgentModel:
 
     async def turn(self, model, messages, parameters, protocol, tools=None):
         service = self.service
-        async with service.generations.semaphore:
+        async with service.generations.semaphore, AsyncExitStack() as vram_stack:
+            orchestrator = getattr(service, "orchestrator", None)
+            if orchestrator is not None:
+                await vram_stack.enter_async_context(
+                    orchestrator.use("text", model_name=model.name)
+                )
             engine = service.engines.get(model.backend)
             if engine is None:
                 raise TextError("engine_unavailable", 503)
