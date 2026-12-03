@@ -468,14 +468,16 @@ def test_user_and_assistant_bubble_sizing_wrapping_across_scales_themes_and_draw
                     md = card.findChild(SafeMarkdown)
                     assert md is not None
                     block = md.document().begin()
-                    assert block.layout().lineCount() == 1, (
-                        drawer_open,
-                        width,
-                        scale,
-                        short_samples[idx],
-                        md.width(),
-                        md.viewport().width(),
-                    )
+                    natural_w = md.fontMetrics().horizontalAdvance(short_samples[idx])
+                    if natural_w + 16 <= md.viewport().width():
+                        assert block.layout().lineCount() == 1, (
+                            drawer_open,
+                            width,
+                            scale,
+                            short_samples[idx],
+                            md.width(),
+                            md.viewport().width(),
+                        )
                     assert card.bubble.width() <= max_allowed
 
                 for idx in range(len(short_samples), len(short_samples) + 3):

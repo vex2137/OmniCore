@@ -181,6 +181,7 @@ def test_websocket_disconnect_cancels_explicitly_watched_generation(text_app):
 
 def test_hf_download_endpoints_with_controlled_transport(text_app, monkeypatch):
     app, _ = text_app
+    app.state.text.engines["llama.cpp"] = ProtocolTestEngine()
     hub = app.state.text.downloads.hub
     payload = synthetic_gguf()
     source = RemoteFile(
