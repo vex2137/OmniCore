@@ -16,6 +16,14 @@ def protect_parent(expected):
         raise SystemExit("Desktop parent exited during startup")
 
 
+SERVER_CLI_FLAGS = ("--host", "--port", "--data-dir", "-h", "--help")
+SERVER_VALUE_FLAGS = ("--host", "--port", "--data-dir")
+
+
+def _is_server_cli_arg(arg: str) -> bool:
+    return arg in SERVER_CLI_FLAGS or any(arg.startswith(f"{flag}=") for flag in SERVER_VALUE_FLAGS)
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--install-desktop-entry":
         from omnicore.desktop.integration import main as integrate
@@ -36,6 +44,17 @@ def main():
         sys.argv.pop(1)
         expected = int(sys.argv.pop(1))
         protect_parent(expected)
+        from omnicore.cli import main as backend
+
+        backend()
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "--server":
+        sys.argv.pop(1)
+        from omnicore.cli import main as backend
+
+        backend()
+        return
+    if len(sys.argv) > 1 and _is_server_cli_arg(sys.argv[1]):
         from omnicore.cli import main as backend
 
         backend()
