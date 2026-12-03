@@ -13,7 +13,6 @@ on:
       release_tag:
         description: Existing draft only; published releases are rejected
         required: true
-        default: v0.1.0-alpha.2
         type: string
 permissions:
   contents: write
@@ -39,7 +38,7 @@ jobs:
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
       - uses: actions/download-artifact@v4
         with:
-          name: OmniCore-0.1.0-alpha-android-arm64
+          name: OmniCore-android-arm64
           run-id: ${{ inputs.source_run }}
           github-token: ${{ github.token }}
           path: package
@@ -51,8 +50,14 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           cd package
+          version=${RELEASE_TAG#v}
+          apk="OmniCore-${version}-android-arm64.apk"
+          sha_file="${apk}.sha256"
+          test -f "$apk"
+          test -f "$sha_file"
           test "$(jq -r .source_commit android-build.json)" = "$EXPECTED_SHA"
-          sha256sum -c OmniCore-0.1.0-alpha-android-arm64.apk.sha256
+          test "$(jq -r .version android-build.json)" = "$version"
+          sha256sum -c "$sha_file"
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
-          gh release upload "$RELEASE_TAG" OmniCore-0.1.0-alpha-android-arm64.apk OmniCore-0.1.0-alpha-android-arm64.apk.sha256 android-build.json --clobber
+          gh release upload "$RELEASE_TAG" "$apk" "$sha_file" android-build.json --clobber
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true

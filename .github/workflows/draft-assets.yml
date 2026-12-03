@@ -1,19 +1,16 @@
 name: Attach assets to private release draft
 
 on:
-  push:
-    branches: [feature/0.1.0-alpha]
-    paths: [.github/workflows/draft-assets.yml]
   workflow_dispatch:
     inputs:
       linux_run_id:
         description: Successful Linux AppImage run whose verified artifact should be attached
-        default: '40762926217'
         required: true
+        type: string
       release_tag:
         description: Existing draft release tag (this workflow never publishes)
-        default: v0.1.0-alpha.1
         required: true
+        type: string
 
 permissions:
   contents: write
@@ -24,21 +21,38 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Verify successful source run and private draft destination
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LINUX_RUN_ID: ${{ inputs.linux_run_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$LINUX_RUN_ID" =~ ^[0-9]+$ ]]
+          test "$(gh api "repos/$GH_REPO/actions/runs/$LINUX_RUN_ID" --jq .name)" = 'Linux desktop and AppImage'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$LINUX_RUN_ID" --jq .conclusion)" = success
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
       - uses: actions/download-artifact@v4
         with:
-          name: OmniCore-0.1.0-alpha-x86_64
-          run-id: ${{ inputs.linux_run_id || '40762926217' }}
+          name: OmniCore-linux-x86_64
+          run-id: ${{ inputs.linux_run_id }}
           github-token: ${{ github.token }}
           path: package
       - name: Verify checksum and attach only to an existing draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.0-alpha.1' }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           cd package
-          sha256sum -c OmniCore-0.1.0-alpha-x86_64.AppImage.sha256
-          draft=$(gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .draft")
-          test "$draft" = true
-          gh release upload "$RELEASE_TAG" OmniCore-0.1.0-alpha-x86_64.AppImage OmniCore-0.1.0-alpha-x86_64.AppImage.sha256 --clobber
-          gh api "repos/$GH_REPO/releases" --jq '.[] | select(.draft) | {id,tag_name,draft,assets:[.assets[]|{name,size,state,digest}]}'
+          version=${RELEASE_TAG#v}
+          appimage="OmniCore-${version}-x86_64.AppImage"
+          sha_file="${appimage}.sha256"
+          test -f "$appimage"
+          test -f "$sha_file"
+          test "$(jq -r .version build-manifest.json)" = "$version"
+          sha256sum -c "$sha_file"
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" "$appimage" "$sha_file" build-manifest.json --clobber
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release view "$RELEASE_TAG" --json isDraft,assets
