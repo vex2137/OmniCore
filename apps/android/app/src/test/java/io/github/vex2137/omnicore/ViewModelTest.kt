@@ -39,6 +39,7 @@ private class FakeRepository : OmniRepository {
     var streamFailures = 0
     var offline = false
     var rejected = false
+    var forbiddenHost = false
     var throwAfterSubmit = false
     val keys = mutableListOf<String>()
     var parameters: Parameters? = null
@@ -47,6 +48,7 @@ private class FakeRepository : OmniRepository {
 
     override suspend fun health(): Health {
         if (offline) throw ApiFailure("connection_error")
+        if (forbiddenHost) throw ApiFailure("forbidden_host")
         if (rejected) throw ApiFailure("unauthorized")
         return Health("ok", "fixture")
     }
@@ -420,5 +422,29 @@ class ViewModelTest {
         runCurrent()
         assertTrue(vm.state.value.conversations.any { it.id == "shared" })
         assertEquals(0, repo.sent)
+    }
+
+    @Test
+    fun saveConnectionTrimsWhitespaceAroundPastedToken() = runVmTest {
+        runCurrent()
+        val rawToken = "a".repeat(48)
+        vm.saveConnection("http://127.0.0.1:8765", "  $rawToken\n", clearToken = false, trustedLan = true)
+        runCurrent()
+        assertEquals(rawToken, settings.readToken())
+        assertEquals("http://127.0.0.1:8765", settings.url)
+        assertTrue(vm.state.value.connected)
+        assertNull(vm.state.value.error)
+    }
+
+    @Test
+    fun forbiddenHostDoesNotMasqueradeAsTokenFailureOrRetryForever() = runVmTest {
+        repo.forbiddenHost = true
+        runCurrent()
+        advanceTimeBy(15000)
+        runCurrent()
+        assertEquals("forbidden_host", vm.state.value.error)
+        assertFalse(vm.state.value.authorizationFailed)
+        assertEquals(ConnectionStatus.Disconnected, vm.state.value.connectionStatus)
+        assertFalse(vm.state.value.reconnecting)
     }
 }

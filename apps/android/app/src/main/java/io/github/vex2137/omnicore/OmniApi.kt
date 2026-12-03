@@ -80,7 +80,24 @@ class OmniApi(private val base: String, private val token: String) : OmniReposit
         }
 
     private fun parseFailure(response: Response): ApiFailure {
-        if (response.code == 401 || response.code == 403) return ApiFailure("unauthorized")
+        if (response.code == 401) return ApiFailure("unauthorized")
+        if (response.code == 403) {
+            val code =
+                runCatching {
+                    val body = response.peekBody(65536).string()
+                    WireJson.parseToJsonElement(body)
+                        .jsonObject["error"]
+                        ?.jsonObject
+                        ?.get("code")
+                        ?.jsonPrimitive
+                        ?.content
+                }.getOrNull()
+            return if (code in setOf("forbidden_host", "forbidden_origin")) {
+                ApiFailure(code!!)
+            } else {
+                ApiFailure("unauthorized")
+            }
+        }
         return try {
             val body = response.peekBody(65536).string()
             val obj = WireJson.parseToJsonElement(body).jsonObject

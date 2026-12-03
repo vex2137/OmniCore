@@ -183,6 +183,8 @@ private fun errorMessageRes(code: String): Int =
         "not_connected" -> R.string.error_connection
         "token_for_new_host" -> R.string.error_new_host
         "unauthorized" -> R.string.error_auth
+        "forbidden_host" -> R.string.error_forbidden_host
+        "forbidden_origin" -> R.string.error_forbidden_origin
         "invalid_url" -> R.string.error_url
         "https_required" -> R.string.error_https
         "invalid_token" -> R.string.error_token

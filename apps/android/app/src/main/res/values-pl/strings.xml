@@ -89,6 +89,8 @@ Lokalny silnik llama.cpp (CPU / Vulkan) oraz klient zdalnego backendu.</string>
   <string name="dismiss">Zamknij</string>
   <string name="error_connection">Nie można połączyć się z backendem. Sprawdź adres, sieć, TLS i konfigurację serwera, a potem połącz ponownie.</string>
   <string name="error_auth">Błąd uwierzytelniania. Sprawdź token i reguły dostępu backendu.</string>
+  <string name="error_forbidden_host">Backend odrzucił ten adres hosta (403). Dodaj adres IP komputera do OMNICORE_ALLOWED_HOSTS albo połącz się przez http://127.0.0.1 z adb reverse.</string>
+  <string name="error_forbidden_origin">Backend odrzucił origin żądania (403). Sprawdź OMNICORE_ALLOWED_ORIGINS na komputerze.</string>
   <string name="error_url">Wpisz prawidłowy adres HTTP(S) backendu bez danych logowania, zapytania i fragmentu.</string>
   <string name="error_https">HTTP wymaga zgody na zaufany LAN i prywatnego adresu IPv4. Dla publicznych hostów użyj HTTPS.</string>
   <string name="error_token">Użyj tokenu API z co najmniej 32 literami lub cyframi ASCII.</string>

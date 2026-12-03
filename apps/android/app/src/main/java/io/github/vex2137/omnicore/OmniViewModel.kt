@@ -101,7 +101,9 @@ class OmniViewModel(
             it.copy(
                 error = code,
                 authorizationFailed = it.authorizationFailed || code == "unauthorized",
-                connected = it.connected && code !in setOf("connection_error", "unauthorized"),
+                connected =
+                    it.connected &&
+                        code !in setOf("connection_error", "unauthorized", "forbidden_host", "forbidden_origin"),
             )
         }
     }
@@ -270,6 +272,7 @@ class OmniViewModel(
                 mutable.value.localMode ||
                 settings.url.isBlank() ||
                 mutable.value.authorizationFailed ||
+                mutable.value.error in setOf("forbidden_host", "forbidden_origin") ||
                 recovery?.isActive == true
         )
             return
@@ -304,6 +307,7 @@ class OmniViewModel(
 
     fun saveConnection(raw: String, newToken: String, clearToken: Boolean, trustedLan: Boolean) {
         if ((mutable.value.generating && mutable.value.connected) || mutable.value.busy) return
+        val trimmedToken = newToken.trim()
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
@@ -311,17 +315,17 @@ class OmniViewModel(
                 if (
                     settings.url.isNotBlank() &&
                         !ConnectionPolicy.sameOrigin(settings.url, url) &&
-                        newToken.isEmpty() &&
+                        trimmedToken.isEmpty() &&
                         !clearToken
                 )
                     throw ApiFailure("token_for_new_host")
                 if (
-                    newToken.isNotEmpty() &&
-                        (!newToken.matches(Regex("[A-Za-z0-9]{32,}")) || newToken.length > 4096)
+                    trimmedToken.isNotEmpty() &&
+                        (!trimmedToken.matches(Regex("[A-Za-z0-9]{32,}")) || trimmedToken.length > 4096)
                 )
                     throw ApiFailure("invalid_token")
                 withContext(io) {
-                    if (newToken.isNotEmpty() || clearToken) settings.storeToken(newToken)
+                    if (trimmedToken.isNotEmpty() || clearToken) settings.storeToken(trimmedToken)
                     settings.url = url
                     settings.localMode = false
                     settings.trustedLan = trustedLan
@@ -599,7 +603,7 @@ class OmniViewModel(
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if ((e as? ApiFailure)?.code == "unauthorized") {
+                        if ((e as? ApiFailure)?.code in setOf("unauthorized", "forbidden_host", "forbidden_origin")) {
                             error(e)
                             return@launch
                         }

@@ -343,4 +343,48 @@ class ClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun forbiddenHostAndOriginAreDistinguishedFromTokenFailure() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"code":"forbidden_host","message":"This host is not allowed."}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"code":"forbidden_origin","message":"This origin is not allowed."}}""")
+        )
+        server.enqueue(MockResponse().setResponseCode(403).setBody("opaque proxy forbidden"))
+        server.start()
+        val api = OmniApi(server.url("/").toString().trimEnd('/'), "test-only-token")
+        try {
+            try {
+                api.health()
+                fail()
+            } catch (e: ApiFailure) {
+                assertEquals("forbidden_host", e.code)
+                assertNull(e.detail)
+            }
+            try {
+                api.health()
+                fail()
+            } catch (e: ApiFailure) {
+                assertEquals("forbidden_origin", e.code)
+                assertNull(e.detail)
+            }
+            try {
+                api.health()
+                fail()
+            } catch (e: ApiFailure) {
+                assertEquals("unauthorized", e.code)
+                assertNull(e.detail)
+            }
+        } finally {
+            api.close()
+            server.shutdown()
+        }
+    }
 }

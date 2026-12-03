@@ -89,6 +89,8 @@ Local llama.cpp (CPU / Vulkan) and remote backend client.</string>
   <string name="dismiss">Dismiss</string>
   <string name="error_connection">Cannot reach the backend. Check the address, network, TLS and server configuration, then reconnect.</string>
   <string name="error_auth">Authentication failed. Check the token and backend access rules.</string>
+  <string name="error_forbidden_host">Host rejected by backend (403). Add the computer LAN IP to OMNICORE_ALLOWED_HOSTS on the host, or connect via http://127.0.0.1 with adb reverse.</string>
+  <string name="error_forbidden_origin">Request origin rejected by backend (403). Check OMNICORE_ALLOWED_ORIGINS on the host.</string>
   <string name="error_url">Enter a valid backend HTTP(S) URL without credentials, query or fragment.</string>
   <string name="error_https">HTTP requires explicit trusted-LAN consent and a private IPv4 address. Use HTTPS for public hosts.</string>
   <string name="error_token">Use an ASCII alphanumeric API token with at least 32 characters.</string>
