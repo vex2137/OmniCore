@@ -7,7 +7,7 @@
   <string name="settings">Ustawienia</string>
   <string name="diagnostics">Diagnostyka</string>
   <string name="headline">Twoje AI. Twój komputer.</string>
-  <string name="home_hint">Natywny klient Android dla backendu OmniCore. Modele działają na Twoim komputerze.</string>
+  <string name="home_hint">Uruchamiaj lokalne modele GGUF offline na telefonie lub połącz się ze zdalnym backendem OmniCore.</string>
   <string name="connected">Połączono</string>
   <string name="disconnected">Rozłączono</string>
   <string name="connecting">Łączenie…</string>
@@ -34,6 +34,7 @@
   <string name="assistant">Asystent</string>
   <string name="copy">Kopiuj odpowiedź</string>
   <string name="ready">Gotowy</string>
+  <string name="loading_model">Ładowanie modelu…</string>
   <string name="running">Generowanie…</string>
   <string name="queued">W kolejce</string>
   <string name="completed">Ukończono</string>
@@ -75,9 +76,9 @@
   <string name="max_tokens">Tokeny odpowiedzi</string>
   <string name="context">Rozmiar kontekstu</string>
   <string name="system_prompt">Instrukcja systemowa</string>
-  <string name="about">OmniCore %1$s · build testowy
+  <string name="about">OmniCore %1$s
 Kotlin / Compose / Material 3
-Klient API; bez inferencji na telefonie.</string>
+Lokalny silnik llama.cpp (CPU / Vulkan) oraz klient zdalnego backendu.</string>
   <string name="diagnostics_hint">Diagnostyka połączenia i silników. Tokeny i treść rozmów nie trafiają do logów.</string>
   <string name="current_job">Bieżące zadanie</string>
   <string name="ram">RAM silnika</string>
@@ -88,6 +89,8 @@ Klient API; bez inferencji na telefonie.</string>
   <string name="dismiss">Zamknij</string>
   <string name="error_connection">Nie można połączyć się z backendem. Sprawdź adres, sieć, TLS i konfigurację serwera, a potem połącz ponownie.</string>
   <string name="error_auth">Błąd uwierzytelniania. Sprawdź token i reguły dostępu backendu.</string>
+  <string name="error_forbidden_host">Backend odrzucił ten adres hosta (403). Dodaj adres IP komputera do OMNICORE_ALLOWED_HOSTS albo połącz się przez http://127.0.0.1 z adb reverse.</string>
+  <string name="error_forbidden_origin">Backend odrzucił origin żądania (403). Sprawdź OMNICORE_ALLOWED_ORIGINS na komputerze.</string>
   <string name="error_url">Wpisz prawidłowy adres HTTP(S) backendu bez danych logowania, zapytania i fragmentu.</string>
   <string name="error_https">HTTP wymaga zgody na zaufany LAN i prywatnego adresu IPv4. Dla publicznych hostów użyj HTTPS.</string>
   <string name="error_token">Użyj tokenu API z co najmniej 32 literami lub cyframi ASCII.</string>
@@ -156,6 +159,60 @@ Pobrać ten plik na komputer backendu?</string>
   <string name="mode_auto">Auto</string>
   <string name="mode_cpu">CPU</string>
   <string name="mode_cuda">CUDA</string>
+  <string name="mode_vulkan">Vulkan</string>
+  <string name="execution_mode">Tryb inferencji</string>
+  <string name="mode_on_device">Lokalnie na telefonie (Offline)</string>
+  <string name="mode_remote">Zdalny backend</string>
+  <string name="import_local_model">Importuj GGUF z urządzenia</string>
+  <string name="local_ready">Gotowy lokalnie</string>
+  <string name="local_engine_unavailable">Silnik lokalny niedostępny</string>
+  <string name="error_invalid_gguf">Wybrany plik nie jest prawidłowym modelem GGUF.</string>
+  <string name="error_insufficient_storage">Za mało wolnego miejsca na urządzeniu, aby zaimportować ten model.</string>
+  <string name="error_model_import">Nie udało się odczytać ani skopiować wybranego pliku GGUF.</string>
+  <string name="error_model_not_found">Nie można otworzyć pliku modelu lub plik nie jest już dostępny.</string>
+  <string name="error_model_permission">Brak uprawnień do odczytu wybranego pliku modelu.</string>
+  <string name="error_model_load">Nie udało się załadować modelu lokalnie. Sprawdź rozmiar, format i dostępną pamięć RAM.</string>
+  <string name="error_unsupported_architecture">Architektura tego modelu GGUF nie jest obsługiwana przez wbudowany silnik inferencji.</string>
+  <string name="error_unsupported_quantization">Format kwantyzacji tego pliku GGUF nie jest obsługiwany przez wbudowany silnik inferencji.</string>
+  <string name="error_missing_tokenizer">W tym pliku GGUF brakuje wymaganych metadanych tokenizera.</string>
+  <string name="error_incomplete_gguf">Wybrany plik GGUF jest niekompletny lub uszkodzony.</string>
+  <string name="error_unsupported_gguf_version">Nieobsługiwana wersja pliku GGUF (wymagana v2 lub v3).</string>
+  <string name="error_multipart_gguf">Podzielone wieloczęściowe pliki GGUF nie są jeszcze obsługiwane lokalnie.</string>
+  <string name="gpu_layers_setting">Warstwy GPU (0 = tylko CPU, 99 = wszystkie)</string>
+  <string name="importing_model_progress">Importowanie %1$s (%2$d%%)</string>
+  <string name="model_loaded_badge">Załadowany</string>
+  <string name="selected_model">Wybrany</string>
+  <string name="export_diagnostics">Kopiuj raport</string>
+  <string name="diagnostics_copied">Skopiowano raport</string>
+  <string name="unified_memory_not_vram">Współdzielony RAM systemu (brak dedykowanego VRAM)</string>
+  <string name="gpu_vendor">Producent GPU</string>
   <string name="error_gpu">Backend nie mógł użyć GPU. Wybierz Auto dla fallback CPU lub sprawdź diagnostykę silnika na komputerze.</string>
-  <string name="launcher_name">OmniCore RC</string>
+  <string name="stats_details">Szczegóły</string>
+  <string name="stats_hide_details">Ukryj</string>
+  <string name="kv_cache">Kwantyzacja pamięci KV</string>
+  <string name="max_tokens_unlimited">Puste = maksimum modelu</string>
+  <string name="copy_code">Kopiuj</string>
+  <string name="copied">Skopiowano</string>
+  <string name="paste">Wklej</string>
+  <string name="show_token">Pokaż token</string>
+  <string name="hide_token">Ukryj token</string>
+  <string name="connection_section">Połączenie z backendem</string>
+  <string name="appearance_section">Wygląd i język</string>
+  <string name="mode_on_device_sub">Offline GGUF · CPU / Vulkan</string>
+  <string name="mode_remote_sub">Serwer LAN / HTTPS na komputerze</string>
+  <string name="trusted_lan_sub">Zezwól na HTTP w prywatnym LAN lub adb reverse</string>
+  <string name="clear_token_sub">Usuń zaszyfrowany token z Keystore przy zapisie</string>
+  <string name="quick_params">Parametry generowania</string>
+  <string name="model_max_chip">Max modelu</string>
+  <string name="metric_models">Modele</string>
+  <string name="metric_engine">Silnik</string>
+  <string name="metric_chats">Rozmowy</string>
+  <string name="metric_mode">Tryb</string>
+  <string name="tab_all">Wszystkie</string>
+  <string name="tab_registered">Zarejestrowane</string>
+  <string name="tab_hub">Katalog i pobrania</string>
+  <string name="open_chat">Otwórz czat</string>
+  <string name="chat_empty_hint">Rozpocznij rozmowę z lokalnym lub zdalnym modelem AI.</string>
+  <string name="about_section">O aplikacji</string>
+  <string name="launcher_name">OmniCore</string>
 </resources>

@@ -50,7 +50,7 @@ class OmniApi(private val base: String, private val token: String) : OmniReposit
                         try {
                             val value =
                                 response.use {
-                                    if (!it.isSuccessful) throw ApiFailure(errorCode(it))
+                                    if (!it.isSuccessful) throw parseFailure(it)
                                     val bytes = java.io.ByteArrayOutputStream()
                                     it.body?.byteStream()?.use { stream ->
                                         val buffer = ByteArray(8192)
@@ -79,22 +79,44 @@ class OmniApi(private val base: String, private val token: String) : OmniReposit
             )
         }
 
-    private fun errorCode(response: Response): String {
-        if (response.code == 401 || response.code == 403) return "unauthorized"
+    private fun parseFailure(response: Response): ApiFailure {
+        if (response.code == 401) return ApiFailure("unauthorized")
+        if (response.code == 403) {
+            val code =
+                runCatching {
+                    val body = response.peekBody(65536).string()
+                    WireJson.parseToJsonElement(body)
+                        .jsonObject["error"]
+                        ?.jsonObject
+                        ?.get("code")
+                        ?.jsonPrimitive
+                        ?.content
+                }.getOrNull()
+            return if (code in setOf("forbidden_host", "forbidden_origin")) {
+                ApiFailure(code!!)
+            } else {
+                ApiFailure("unauthorized")
+            }
+        }
         return try {
             val body = response.peekBody(65536).string()
-            val code =
-                WireJson.parseToJsonElement(body)
-                    .jsonObject["error"]
-                    ?.jsonObject
-                    ?.get("code")
-                    ?.jsonPrimitive
-                    ?.content ?: "api_error"
-            if (code.matches(Regex("[a-z_]{1,80}"))) code else "api_error"
+            val obj = WireJson.parseToJsonElement(body).jsonObject
+            val errObj = obj["error"]?.jsonObject
+            val rawCode = errObj?.get("code")?.jsonPrimitive?.content ?: "api_error"
+            val code = if (rawCode.matches(Regex("[a-z_]{1,80}"))) rawCode else "api_error"
+            val detail =
+                (errObj?.get("detail")?.jsonPrimitive?.content
+                    ?: obj["detail"]?.jsonPrimitive?.content)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.take(240)
+            ApiFailure(code, detail)
         } catch (_: Exception) {
-            "api_error"
+            ApiFailure("api_error")
         }
     }
+
+    private fun errorCode(response: Response): String = parseFailure(response).code
 
     override suspend fun health(): Health {
         val health = WireJson.decodeFromString<Health>(exchange("GET", "/api/v1/health"))

@@ -1,0 +1,23 @@
+{
+  "llamaCommit": "c3df4b7e22a1ac38da663552d19e649dd97ca936",
+  "llamaVersion": "c3df4b7e",
+  "abi": "arm64-v8a",
+  "minApi": 28,
+  "ndk": "29.0.14206865",
+  "vulkan": true,
+  "binarySha256": "7aad396b8ae904474e739bbd9fc38c12b972e89f8116805828c96050540a7f0f",
+  "sources": [
+    {
+      "url": "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/c3df4b7e22a1ac38da663552d19e649dd97ca936",
+      "sha256": "d82221b4491ba3879ec55786eaf0cc7cae468b05951b12e508e8c614b49f4374"
+    },
+    {
+      "url": "https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/vulkan-sdk-1.4.313.0",
+      "sha256": "f68be549d74afb61600a1e3a7d1da1e6b7437758c8e77d664909f88f302c5ac1"
+    },
+    {
+      "url": "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/vulkan-sdk-1.4.335.0",
+      "sha256": "269e95cc5138ea0a0d52fcb0ee19102add2560fedf5a43b1b5c17780c2775764"
+    }
+  ]
+}

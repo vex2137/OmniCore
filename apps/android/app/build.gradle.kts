@@ -24,7 +24,34 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     splits { abi { isEnable = true; reset(); include("arm64-v8a", "x86_64"); isUniversalApk = false } }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    val releaseKeystorePath = System.getenv("OMNICORE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val releaseKeyAlias = System.getenv("OMNICORE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val releaseKeystorePassword = System.getenv("OMNICORE_KEYSTORE_PASSWORD")
+    val releaseKeyPassword = System.getenv("OMNICORE_KEY_PASSWORD")
+    if (
+        releaseKeystorePath != null &&
+            releaseKeyAlias != null &&
+            !releaseKeystorePassword.isNullOrEmpty() &&
+            !releaseKeyPassword.isNullOrEmpty()
+    ) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+        buildTypes {
+            getByName("release") {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
     testOptions { animationsDisabled = true }
 }
 dependencies {
@@ -58,4 +85,21 @@ tasks.withType<Test>().configureEach {
         if (providers.gradleProperty("realBackend").isPresent) includeTestsMatching("*.RealBackendTest")
         else excludeTestsMatching("*.RealBackendTest")
     }
+}
+
+val verifyNativeInferenceBinary by
+    tasks.registering {
+        doLast {
+            val nativeLib = file("src/main/jniLibs/arm64-v8a/libomnicore_llama.so")
+            if (!nativeLib.isFile || nativeLib.length() < 1_000_000L) {
+                throw GradleException(
+                    "Missing native Android inference binary at ${nativeLib.absolutePath}. " +
+                        "Run: python3 scripts/build_android_native.py --sdk <ANDROID_SDK_ROOT>"
+                )
+            }
+        }
+    }
+
+tasks.matching { it.name == "packageDebug" || it.name == "packageRelease" }.configureEach {
+    dependsOn(verifyNativeInferenceBinary)
 }

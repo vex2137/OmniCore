@@ -20,6 +20,14 @@ class SecureSettings(context: Context) : ClientSettings {
             preferences.edit().putString("url", value).apply()
         }
 
+    override var localMode: Boolean
+        get() =
+            if (preferences.contains("local_mode")) preferences.getBoolean("local_mode", true)
+            else url.isBlank()
+        set(value) {
+            preferences.edit().putBoolean("local_mode", value).apply()
+        }
+
     override var trustedLan: Boolean
         get() = preferences.getBoolean("trusted_lan", false)
         set(value) {
@@ -65,14 +73,18 @@ class SecureSettings(context: Context) : ClientSettings {
         }
 
     override var parameters: Parameters
-        get() =
-            try {
+        get() {
+            if (!preferences.contains("parameters")) {
+                return if (localMode) Parameters(device = "auto", gpuLayers = 99) else Parameters()
+            }
+            return try {
                 WireJson.decodeFromString<Parameters>(
                     preferences.getString("parameters", "{}") ?: "{}"
                 )
             } catch (_: Exception) {
                 Parameters()
             }
+        }
         set(value) {
             preferences
                 .edit()

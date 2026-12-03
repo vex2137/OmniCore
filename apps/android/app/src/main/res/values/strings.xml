@@ -7,7 +7,7 @@
   <string name="settings">Settings</string>
   <string name="diagnostics">Diagnostics</string>
   <string name="headline">Your AI. Your machine.</string>
-  <string name="home_hint">Native Android client for your OmniCore backend. Models run on your computer.</string>
+  <string name="home_hint">Run local GGUF models offline on-device or connect to your OmniCore desktop backend.</string>
   <string name="connected">Connected</string>
   <string name="disconnected">Disconnected</string>
   <string name="connecting">Connecting…</string>
@@ -34,6 +34,7 @@
   <string name="assistant">Assistant</string>
   <string name="copy">Copy response</string>
   <string name="ready">Ready</string>
+  <string name="loading_model">Loading model…</string>
   <string name="running">Generating…</string>
   <string name="queued">Queued</string>
   <string name="completed">Completed</string>
@@ -75,9 +76,9 @@
   <string name="max_tokens">Output tokens</string>
   <string name="context">Context size</string>
   <string name="system_prompt">System prompt</string>
-  <string name="about">OmniCore %1$s · test build
+  <string name="about">OmniCore %1$s
 Kotlin / Compose / Material 3
-API client; no inference on the phone.</string>
+Local llama.cpp (CPU / Vulkan) and remote backend client.</string>
   <string name="diagnostics_hint">Connection and engine diagnostics. Tokens and conversation content are never logged.</string>
   <string name="current_job">Current task</string>
   <string name="ram">Engine RAM</string>
@@ -88,6 +89,8 @@ API client; no inference on the phone.</string>
   <string name="dismiss">Dismiss</string>
   <string name="error_connection">Cannot reach the backend. Check the address, network, TLS and server configuration, then reconnect.</string>
   <string name="error_auth">Authentication failed. Check the token and backend access rules.</string>
+  <string name="error_forbidden_host">Host rejected by backend (403). Add the computer LAN IP to OMNICORE_ALLOWED_HOSTS on the host, or connect via http://127.0.0.1 with adb reverse.</string>
+  <string name="error_forbidden_origin">Request origin rejected by backend (403). Check OMNICORE_ALLOWED_ORIGINS on the host.</string>
   <string name="error_url">Enter a valid backend HTTP(S) URL without credentials, query or fragment.</string>
   <string name="error_https">HTTP requires explicit trusted-LAN consent and a private IPv4 address. Use HTTPS for public hosts.</string>
   <string name="error_token">Use an ASCII alphanumeric API token with at least 32 characters.</string>
@@ -156,6 +159,60 @@ Download this file onto the backend computer?</string>
   <string name="mode_auto">Auto</string>
   <string name="mode_cpu">CPU</string>
   <string name="mode_cuda">CUDA</string>
+  <string name="mode_vulkan">Vulkan</string>
+  <string name="execution_mode">Inference mode</string>
+  <string name="mode_on_device">On-device (Offline)</string>
+  <string name="mode_remote">Remote backend</string>
+  <string name="import_local_model">Import GGUF from device</string>
+  <string name="local_ready">On-device ready</string>
+  <string name="local_engine_unavailable">Local engine unavailable</string>
+  <string name="error_invalid_gguf">Selected file is not a valid GGUF model.</string>
+  <string name="error_insufficient_storage">Not enough free storage on the device to import this model.</string>
+  <string name="error_model_import">Could not read or copy the selected GGUF file.</string>
+  <string name="error_model_not_found">Model file could not be opened or is no longer accessible.</string>
+  <string name="error_model_permission">Permission to read the selected model file was denied.</string>
+  <string name="error_model_load">Failed to load the model on-device. Check model size, format, and available RAM.</string>
+  <string name="error_unsupported_architecture">This GGUF model architecture is not supported by the bundled inference runtime.</string>
+  <string name="error_unsupported_quantization">This GGUF quantization format is not supported by the bundled inference runtime.</string>
+  <string name="error_missing_tokenizer">This GGUF file is missing required tokenizer metadata.</string>
+  <string name="error_incomplete_gguf">The selected GGUF file is incomplete or truncated.</string>
+  <string name="error_unsupported_gguf_version">Unsupported GGUF file version (expected v2 or v3).</string>
+  <string name="error_multipart_gguf">Split multi-part GGUF files are not supported on-device yet.</string>
+  <string name="gpu_layers_setting">GPU layers (0 = CPU only, 99 = all)</string>
+  <string name="importing_model_progress">Importing %1$s (%2$d%%)</string>
+  <string name="model_loaded_badge">Loaded</string>
+  <string name="selected_model">Selected</string>
+  <string name="export_diagnostics">Copy report</string>
+  <string name="diagnostics_copied">Report copied</string>
+  <string name="unified_memory_not_vram">Unified system RAM (no dedicated VRAM)</string>
+  <string name="gpu_vendor">GPU vendor</string>
   <string name="error_gpu">The backend could not use GPU. Select Auto for CPU fallback, or check engine diagnostics on the computer.</string>
-  <string name="launcher_name">OmniCore RC</string>
+  <string name="stats_details">Details</string>
+  <string name="stats_hide_details">Hide</string>
+  <string name="kv_cache">KV cache quantization</string>
+  <string name="max_tokens_unlimited">Empty = model maximum</string>
+  <string name="copy_code">Copy</string>
+  <string name="copied">Copied</string>
+  <string name="paste">Paste</string>
+  <string name="show_token">Show token</string>
+  <string name="hide_token">Hide token</string>
+  <string name="connection_section">Backend connection</string>
+  <string name="appearance_section">Appearance &amp; language</string>
+  <string name="mode_on_device_sub">Offline GGUF · CPU / Vulkan</string>
+  <string name="mode_remote_sub">LAN / HTTPS desktop server</string>
+  <string name="trusted_lan_sub">Allow plain HTTP on private LAN or adb reverse</string>
+  <string name="clear_token_sub">Remove encrypted token from Keystore on save</string>
+  <string name="quick_params">Generation parameters</string>
+  <string name="model_max_chip">Model max</string>
+  <string name="metric_models">Models</string>
+  <string name="metric_engine">Engine</string>
+  <string name="metric_chats">Chats</string>
+  <string name="metric_mode">Mode</string>
+  <string name="tab_all">All</string>
+  <string name="tab_registered">Registered</string>
+  <string name="tab_hub">Hub &amp; Downloads</string>
+  <string name="open_chat">Open chat</string>
+  <string name="chat_empty_hint">Start a conversation with your local or remote model.</string>
+  <string name="about_section">About</string>
+  <string name="launcher_name">OmniCore</string>
 </resources>

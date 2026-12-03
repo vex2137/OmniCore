@@ -8,6 +8,7 @@ val WireJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
     explicitNulls = false
+    coerceInputValues = true
 }
 
 @Serializable
@@ -28,6 +29,7 @@ data class Message(
     val statistics: GenerationStatistics? = null,
     val status: String = "completed",
     @SerialName("generation_id") val generationId: String? = null,
+    @SerialName("error_code") val errorCode: String? = null,
 )
 
 @Serializable
@@ -40,6 +42,8 @@ data class ModelInfo(
     val quantization: String? = null,
     val license: String? = null,
     val compatibility: String = "unverified",
+    val architecture: String? = null,
+    @SerialName("context_length") val contextLength: Int? = null,
 )
 
 @Serializable
@@ -58,24 +62,43 @@ data class EngineInfo(
 )
 
 @Serializable
+data class VulkanCapabilityInfo(
+    val supported: Boolean = false,
+    val apiVersion: String? = null,
+    val hardwareLevel: Int? = null,
+    val deviceName: String? = null,
+    val vendor: String? = null,
+    val reportedHeapMiB: Long? = null,
+    val unifiedMemory: Boolean = true,
+    val offloadSupported: Boolean = false,
+    val activeLayers: Int = 0,
+    val fallbackReason: String? = null,
+    val diagnosticSummary: String? = null,
+)
+
+@Serializable
 data class EngineDiagnostic(
     val info: EngineInfo,
     @SerialName("gpu_devices") val gpuDevices: List<String> = emptyList(),
+    val vulkan: VulkanCapabilityInfo? = null,
 )
 
 @Serializable
 data class Parameters(
     val temperature: Double = 0.7,
     @SerialName("top_p") val topP: Double = 0.9,
-    @SerialName("max_tokens") val maxTokens: Int = 256,
+    @SerialName("max_tokens") val maxTokens: Int? = 256,
     @SerialName("context_size") val context: Int = 2048,
     @SerialName("system_prompt") val systemPrompt: String = "",
     @SerialName("top_k") val topK: Int = 40,
     @SerialName("repeat_penalty") val repeatPenalty: Double = 1.1,
     val seed: Int = 0,
     @SerialName("gpu_layers") val gpuLayers: Int = 0,
+    @SerialName("gpu_offload_mode") val gpuOffloadMode: String? = null,
     val device: String = "cpu",
     val thinking: Boolean = false,
+    @SerialName("cache_type_k") val cacheTypeK: String = "f16",
+    @SerialName("cache_type_v") val cacheTypeV: String = "f16",
 )
 
 @Serializable
@@ -221,12 +244,18 @@ data class DiagnosticJob(
 @Serializable
 data class Diagnostics(@SerialName("generations") val jobs: List<DiagnosticJob> = emptyList())
 
+private val VALID_KV_CACHE_TYPES = setOf("f16", "q8_0", "q4_0")
+private val VALID_GPU_OFFLOAD_MODES = setOf("auto", "max", "manual", "cpu")
+
 fun Parameters.valid(): Boolean =
     temperature.isFinite() &&
         temperature in 0.0..2.0 &&
         topP.isFinite() &&
         topP > 0 &&
         topP <= 1 &&
-        maxTokens in 1..32768 &&
-        context in 128..131072 &&
-        systemPrompt.length <= 16384
+        (maxTokens == null || maxTokens == -1 || maxTokens in 1..1_048_576) &&
+        context in 128..1_048_576 &&
+        systemPrompt.length <= 16384 &&
+        cacheTypeK in VALID_KV_CACHE_TYPES &&
+        cacheTypeV in VALID_KV_CACHE_TYPES &&
+        (gpuOffloadMode == null || gpuOffloadMode in VALID_GPU_OFFLOAD_MODES)

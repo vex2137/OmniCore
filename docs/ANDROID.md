@@ -1,42 +1,44 @@
-# OmniCore Android — natywny klient API
+# OmniCore Android — lokalna inferencja i natywny klient API
 
-Kotlin + Jetpack Compose + Material 3, bez WebView. Aplikacja korzysta z istniejącego
-FastAPI REST/SSE. SQLite, inferencja, kolejka i modele pozostają na komputerze.
-**Nie ma lokalnej inferencji GGUF na telefonie ani wymaganego komponentu Rust.**
+Kotlin + Jetpack Compose + Material 3, bez WebView. Aplikacja obsługuje **dwa tryby pracy**:
+1. **Lokalny tryb offline na urządzeniu** — uruchamia przypiętą binarkę `llama-server` (`libomnicore_llama.so`, CPU + Vulkan) wyłącznie na `127.0.0.1` z efemerycznym tokenem sesji, importując lokalne pliki GGUF przez SAF.
+2. **Tryb zdalnego backendu** — łączy się z serwerem FastAPI REST/SSE na komputerze. SQLite, kolejka i modele zdalne pozostają na komputerze.
 
-Identyfikator RC: `io.github.vex2137.omnicore.rc`. Wersja: `0.1.0-rc.1`, versionCode 4.
-Minimalny Android 8.0/API 26, target/compile SDK 36. Dystrybucyjny plik:
-`OmniCore-0.1.0-rc.1-android-arm64.apk`, ABI arm64-v8a. Jest to build **debug/test**,
+Identyfikator pakietu: `io.github.vex2137.omnicore.rc`. Wersja: `1.1.0`, versionCode 13.
+Minimalny Android 8.0/API 26 (lokalna inferencja natywna od API 28+), target/compile SDK 36.
+Dystrybucyjny plik: `OmniCore-1.1.0-android-arm64.apk`, ABI arm64-v8a. Jest to build **debug/test**,
 podpisany kluczem testowym, nie oficjalnym kluczem produkcyjnym. W APK nie ma
 adresu prywatnego serwera, tokenów użytkownika ani wag modeli.
 
 Wersjonowanie APK, AppImage i aplikacji pochodzi z
-`backend/src/omnicore/distribution.json`. Publiczna Alpha.2 zachowuje poprzednie
-pliki i versionCode 2; nowe artefakty Alpha.3 są odrębne.
+`backend/src/omnicore/distribution.json`.
 
 ## Funkcje
 
-- Ekran główny, ostatnie rozmowy i tworzenie nowej rozmowy.
+- Ekran główny, przełączanie trybu lokalnego/zdalnego, ostatnie rozmowy i tworzenie nowej rozmowy.
 - Czat, historia, zmiana nazwy/usunięcie po potwierdzeniu, wybór modelu,
-  streaming pełnych snapshotów SSE, anulowanie i kopiowanie odpowiedzi.
+  płynny streaming SSE z konflacją (bez przerywania przy szybkim generowaniu),
+  rozdzielanie bloków `<think>...</think>`, stan ładowania modelu, podgląd tok/s,
+  anulowanie i kopiowanie odpowiedzi.
 - Katalog modeli, metadane/licencja/status kompatybilności, dostępność silników;
-  load GGUF w backendzie, unload, usunięcie wpisu oraz import ścieżki GGUF
-  **na komputerze backendu**, w już dozwolonym katalogu. Bez wysyłania wag z telefonu.
-- Hugging Face przez backend: wyszukiwanie lub owner/repo, lista GGUF, potwierdzenie
+  lokalny import GGUF przez SAF (z walidacją struktury GGUF) oraz w trybie zdalnym
+  load/unload, usunięcie wpisu i import ścieżki GGUF na komputerze backendu.
+- Hugging Face przez zdalny backend: wyszukiwanie lub owner/repo, lista GGUF, potwierdzenie
   rozmiaru/licencji, pobranie, postęp, wstrzymanie/wznowienie i import gotowego pliku.
   SHA-256 sprawdza backend, jeśli źródło podało sumę. Tło telefonu nie przerywa transferu.
-- Parametry rozmowy (temperatura, top-p, kontekst, limit tokenów, system prompt),
-  trwały zapis na backendzie i zachowanie pól GPU/top-k/seed/repeat penalty.
+- Parametry rozmowy w parytecie z backendem v1.1 (temperatura, top-p, kontekst do `1_048_576`,
+  limit tokenów opcjonalny / maksimum modelu, kwantyzacja KV cache `f16`/`q8_0`/`q4_0`,
+  warstwy GPU / tryb offloadu, system prompt, przełącznik myślenia).
 - Pierwszy start: wykrycie języka systemowego PL/EN i zapis wyboru; ręczny wybór
   ma pierwszeństwo po restarcie. Onboarding wskazuje adres komputera, nie localhost telefonu.
 - Statusy connected/connecting/disconnected/auth, reconnect po utracie sieci,
   ręczne odświeżenie i ponowienie wiadomości bez automatycznego dublowania promptu.
 - Nazwa modelu/statystyki zapisane przy wiadomości, oddzielnie zwijane rozumowanie;
   brak finalnej odpowiedzi ma czytelny komunikat, limit kontekstu nie rośnie sam.
-- Ustawienia połączenia, token, light/dark/system, PL/EN i diagnostyka połączenia,
-  wersji silników, GPU zgłoszonego przez silnik i jego pamięci RAM/VRAM.
+- Ustawienia połączenia, token, light/dark/system, PL/EN oraz diagnostyka połączenia,
+  wersji silników, GPU/Vulkan zgłoszonego przez silnik i pamięci RAM/VRAM (z eksportem zanonimizowanym).
 - Natywna nawigacja dolna na telefonie, rail na dużym ekranie, przewijane widoki
-  i dotykowe kontrolki Material 3. Brak atrap Image AI lub inferencji telefonu.
+  i dotykowe kontrolki Material 3.
 
 Modele w katalogu nie są automatycznie uznawane za kompatybilne. Ollama pozostaje
 opcjonalna i ładuje model na pierwsze żądanie; Load w katalogu dotyczy llama.cpp.
@@ -116,8 +118,8 @@ cd apps/android
 ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest
 cd ../..
 python3 scripts/package_android.py
-sha256sum -c dist/OmniCore-0.1.0-rc.1-android-arm64.apk.sha256
-adb install dist/OmniCore-0.1.0-rc.1-android-arm64.apk
+sha256sum -c dist/OmniCore-1.1.0-android-arm64.apk.sha256
+adb install dist/OmniCore-1.1.0-android-arm64.apk
 ```
 
 Budowanie tworzy oddzielne APK arm64-v8a i x86_64 do emulatora. Skrypt pakowania

@@ -7,6 +7,18 @@
           "title": "Code",
           "type": "string"
         },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
         "message": {
           "title": "Message",
           "type": "string"
@@ -119,7 +131,9 @@
         "settings.updated",
         "pong",
         "error",
-        "generation.updated"
+        "generation.updated",
+        "image.updated",
+        "vram.updated"
       ],
       "title": "Type",
       "type": "string"

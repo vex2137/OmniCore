@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 
 // All durable chat/model data belongs to the backend. This is a transient API projection.
 data class UiState(
+    val localMode: Boolean = false,
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val authorizationFailed: Boolean = false,
@@ -41,6 +42,9 @@ data class UiState(
     val health: Health? = null,
     val diagnostics: Diagnostics = Diagnostics(),
     val reconnecting: Boolean = false,
+    val loadedModelId: String? = null,
+    val importProgress: Float? = null,
+    val importingModelName: String? = null,
 ) {
     val connectionStatus: ConnectionStatus
         get() =
@@ -59,10 +63,12 @@ class OmniViewModel(
     private val settings: ClientSettings,
     private val repository: (String, String) -> OmniRepository = ::OmniApi,
     private val io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+    private val localRepository: (() -> OmniRepository)? = null,
 ) : ViewModel() {
     private val mutable =
         MutableStateFlow(
             UiState(
+                localMode = settings.localMode && localRepository != null,
                 url = settings.url,
                 trustedLan = settings.trustedLan,
                 theme = settings.theme,
@@ -80,9 +86,12 @@ class OmniViewModel(
     private var recovery: Job? = null
     private var pending: GenerationRequest? = null
     private var pendingConversation: String? = null
+    private var pendingImport: String? = null
+    private var importProgressJob: Job? = null
 
     init {
-        if (settings.url.isNotBlank()) connect()
+        if (settings.localMode && localRepository != null) connectLocal()
+        else if (settings.url.isNotBlank()) connect()
     }
 
     private fun error(exception: Exception) {
@@ -92,7 +101,9 @@ class OmniViewModel(
             it.copy(
                 error = code,
                 authorizationFailed = it.authorizationFailed || code == "unauthorized",
-                connected = it.connected && code !in setOf("connection_error", "unauthorized"),
+                connected =
+                    it.connected &&
+                        code !in setOf("connection_error", "unauthorized", "forbidden_host", "forbidden_origin"),
             )
         }
     }
@@ -102,16 +113,27 @@ class OmniViewModel(
     }
 
     private fun action(block: suspend (OmniRepository) -> Unit) {
-        val service =
-            api
-                ?: run {
-                    mutable.update { it.copy(error = "not_connected") }
-                    return
-                }
+        val existing = api
+        val localFactory = localRepository
+        if (existing == null && !(mutable.value.localMode && localFactory != null)) {
+            mutable.update { it.copy(error = "not_connected") }
+            return
+        }
         if (mutable.value.busy) return
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
+                val service =
+                    existing
+                        ?: withContext(io) {
+                            localFactory!!().also { created ->
+                                api = created
+                            }
+                        }
+                if (existing == null) {
+                    val health = withContext(io) { service.health() }
+                    mutable.update { it.copy(connected = true, health = health, reconnecting = false) }
+                }
                 block(service)
             } catch (e: Exception) {
                 error(e)
@@ -127,12 +149,73 @@ class OmniViewModel(
         events?.cancel()
         events = null
         downloadUpdates?.cancel()
+        importProgressJob?.cancel()
         recovery?.cancel()
         api?.close()
         api = null
     }
 
+    fun setLocalMode(enabled: Boolean) {
+        if (mutable.value.busy || mutable.value.generating) return
+        val canLocal = enabled && localRepository != null
+        settings.localMode = canLocal
+        mutable.update { it.copy(localMode = canLocal, error = null) }
+        if (canLocal) {
+            connectLocal()
+        } else {
+            closeTransport()
+            mutable.update { it.copy(connected = false, conversations = emptyList(), models = emptyList(), messages = emptyList(), engines = emptyList(), generation = null) }
+            if (settings.url.isNotBlank()) connect()
+        }
+    }
+
+    fun connectLocal() {
+        val factory = localRepository ?: return
+        if (mutable.value.busy) return
+        closeTransport()
+        mutable.update {
+            it.copy(
+                localMode = true,
+                busy = true,
+                connecting = true,
+                authorizationFailed = false,
+                connected = false,
+                error = null,
+                reconnecting = false,
+            )
+        }
+        viewModelScope.launch {
+            var candidate: OmniRepository? = null
+            try {
+                val service = withContext(io) { factory() }
+                candidate = service
+                val health = withContext(io) { service.health() }
+                api = service
+                candidate = null
+                observeLocalImportProgress(service)
+                mutable.update { it.copy(connected = true, health = health, reconnecting = false) }
+                refresh(service)
+            } catch (e: Exception) {
+                candidate?.close()
+                closeTransport()
+                mutable.update { it.copy(connected = false) }
+                error(e)
+            } finally {
+                mutable.update { it.copy(busy = false, connecting = false) }
+                val queuedImport = pendingImport
+                if (queuedImport != null && mutable.value.connected) {
+                    pendingImport = null
+                    importModel(queuedImport)
+                }
+            }
+        }
+    }
+
     fun connect() {
+        if (mutable.value.localMode && localRepository != null) {
+            connectLocal()
+            return
+        }
         if (mutable.value.busy) return
         closeTransport()
         mutable.update {
@@ -186,8 +269,10 @@ class OmniViewModel(
     private fun scheduleReconnect() {
         if (
             paused ||
+                mutable.value.localMode ||
                 settings.url.isBlank() ||
                 mutable.value.authorizationFailed ||
+                mutable.value.error in setOf("forbidden_host", "forbidden_origin") ||
                 recovery?.isActive == true
         )
             return
@@ -222,6 +307,7 @@ class OmniViewModel(
 
     fun saveConnection(raw: String, newToken: String, clearToken: Boolean, trustedLan: Boolean) {
         if ((mutable.value.generating && mutable.value.connected) || mutable.value.busy) return
+        val trimmedToken = newToken.trim()
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
@@ -229,18 +315,19 @@ class OmniViewModel(
                 if (
                     settings.url.isNotBlank() &&
                         !ConnectionPolicy.sameOrigin(settings.url, url) &&
-                        newToken.isEmpty() &&
+                        trimmedToken.isEmpty() &&
                         !clearToken
                 )
                     throw ApiFailure("token_for_new_host")
                 if (
-                    newToken.isNotEmpty() &&
-                        (!newToken.matches(Regex("[A-Za-z0-9]{32,}")) || newToken.length > 4096)
+                    trimmedToken.isNotEmpty() &&
+                        (!trimmedToken.matches(Regex("[A-Za-z0-9]{32,}")) || trimmedToken.length > 4096)
                 )
                     throw ApiFailure("invalid_token")
                 withContext(io) {
-                    if (newToken.isNotEmpty() || clearToken) settings.storeToken(newToken)
+                    if (trimmedToken.isNotEmpty() || clearToken) settings.storeToken(trimmedToken)
                     settings.url = url
+                    settings.localMode = false
                     settings.trustedLan = trustedLan
                 }
                 if (url != mutable.value.url) {
@@ -250,13 +337,14 @@ class OmniViewModel(
                     pendingConversation = null
                     mutable.update {
                         UiState(
+                            localMode = false,
                             url = url,
                             trustedLan = trustedLan,
                             theme = it.theme,
                             language = it.language,
                         )
                     }
-                } else mutable.update { it.copy(url = url, trustedLan = trustedLan, busy = false) }
+                } else mutable.update { it.copy(localMode = false, url = url, trustedLan = trustedLan, busy = false) }
                 connect()
             } catch (e: Exception) {
                 mutable.update { it.copy(busy = false) }
@@ -307,9 +395,11 @@ class OmniViewModel(
         else
             action { service ->
                 service.selectModel(conversation, id)
+                val loadedId = (service as? LocalOmniRepository)?.loadedModelId()
                 mutable.update { previous ->
                     previous.copy(
                         selectedModel = id,
+                        loadedModelId = loadedId,
                         conversations =
                             previous.conversations.map {
                                 if (it.id == conversation) it.copy(modelId = id) else it
@@ -336,6 +426,7 @@ class OmniViewModel(
         val engines = service.engines()
         val downloads = service.downloads()
         val diagnostics = service.diagnostics()
+        val loadedId = (service as? LocalOmniRepository)?.loadedModelId()
         mutable.update { previous ->
             previous.copy(
                 conversations = conversations,
@@ -343,6 +434,7 @@ class OmniViewModel(
                 engines = engines,
                 downloads = downloads,
                 diagnostics = diagnostics,
+                loadedModelId = loadedId,
                 selectedModel =
                     previous.selectedModel?.takeIf { id -> models.any { it.id == id } }
                         ?: models.firstOrNull()?.id,
@@ -506,15 +598,12 @@ class OmniViewModel(
                     try {
                         service.snapshots(record.id).collect { snapshot ->
                             if (epoch == current && snapshot.id == record.id) {
-                                mutable.update {
-                                    it.copy(connected = true, reconnecting = false, error = null)
-                                }
-                                accept(snapshot)
+                                accept(snapshot, markConnected = true)
                             }
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if ((e as? ApiFailure)?.code == "unauthorized") {
+                        if ((e as? ApiFailure)?.code in setOf("unauthorized", "forbidden_host", "forbidden_origin")) {
                             error(e)
                             return@launch
                         }
@@ -534,10 +623,30 @@ class OmniViewModel(
             }
     }
 
-    private fun accept(record: Generation) {
+    private fun accept(record: Generation, markConnected: Boolean = false) {
         val previous = mutable.value.generation
-        if (previous?.id != record.id || !acceptSnapshot(previous, record)) return
-        mutable.update { it.copy(generation = record) }
+        val accepted = previous?.id == record.id && acceptSnapshot(previous, record)
+        if (!accepted) {
+            if (markConnected) {
+                mutable.update {
+                    if (it.connected && !it.reconnecting && it.error == null) it
+                    else it.copy(connected = true, reconnecting = false, error = null)
+                }
+            }
+            return
+        }
+        mutable.update {
+            if (markConnected) {
+                it.copy(
+                    connected = true,
+                    reconnecting = false,
+                    error = null,
+                    generation = record,
+                )
+            } else {
+                it.copy(generation = record)
+            }
+        }
         settings.generationId = if (record.terminal) null else record.id
         if (record.terminal) {
             epoch++
@@ -548,6 +657,20 @@ class OmniViewModel(
                 viewModelScope.launch {
                     try {
                         loadMessages(service, record.conversationId)
+                        if (mutable.value.localMode) {
+                            val models = service.models()
+                            val engines = service.engines()
+                            val diagnostics = service.diagnostics()
+                            val loadedId = (service as? LocalOmniRepository)?.loadedModelId()
+                            mutable.update {
+                                it.copy(
+                                    models = models,
+                                    engines = engines,
+                                    diagnostics = diagnostics,
+                                    loadedModelId = loadedId,
+                                )
+                            }
+                        }
                     } catch (e: Exception) {
                         error(e)
                     }
@@ -575,12 +698,25 @@ class OmniViewModel(
         epoch++
         events?.cancel()
         events = null
+        if (mutable.value.localMode && mutable.value.generating) {
+            val activeId = mutable.value.generation?.id
+            val service = api
+            if (activeId != null && service != null) {
+                viewModelScope.launch(io) { runCatching { service.cancel(activeId) } }
+            }
+        }
     }
 
     fun resume() {
         val wasPaused = paused
         paused = false
-        if (wasPaused && settings.url.isNotBlank()) connect()
+        if (wasPaused) {
+            if (mutable.value.localMode && localRepository != null) {
+                if (api == null) connectLocal()
+            } else if (settings.url.isNotBlank()) {
+                connect()
+            }
+        }
     }
 
     private fun pollDownloads(service: OmniRepository) {
@@ -646,15 +782,75 @@ class OmniViewModel(
         refresh(service)
     }
 
-    fun importModel(path: String) = action { service ->
-        service.importModel(path)
-        refresh(service)
+    fun importModel(path: String) {
+        if (mutable.value.busy && mutable.value.localMode) {
+            pendingImport = path
+            return
+        }
+        action { service ->
+            service.importModel(path)
+            refresh(service)
+        }
+    }
+
+    private fun observeLocalImportProgress(service: OmniRepository) {
+        importProgressJob?.cancel()
+        val local = service as? LocalOmniRepository ?: return
+        importProgressJob =
+            viewModelScope.launch {
+                local.importProgress.collect { pair ->
+                    mutable.update {
+                        it.copy(importProgress = pair?.first, importingModelName = pair?.second)
+                    }
+                }
+            }
+    }
+
+    /** Export redacted diagnostic metadata (never includes prompts, responses, or file paths). */
+    fun diagnosticReportText(): String {
+        val s = mutable.value
+        return buildString {
+            appendLine("OmniCore ${BuildConfig.VERSION_NAME} Diagnostics")
+            appendLine("Mode: ${if (s.localMode) "on-device" else "remote"}")
+            appendLine("Status: ${s.connectionStatus}")
+            s.engines.forEach { diag ->
+                appendLine(
+                    "Engine: ${diag.info.id} (${diag.info.version ?: "unknown"}), " +
+                        "available=${diag.info.available}, caps=${diag.info.capabilities.joinToString()}"
+                )
+                diag.vulkan?.let { vk ->
+                    appendLine(
+                        "Vulkan: supported=${vk.supported}, api=${vk.apiVersion ?: "n/a"}, " +
+                            "level=${vk.hardwareLevel ?: "n/a"}, device=${vk.deviceName ?: "none"}, " +
+                            "vendor=${vk.vendor ?: "n/a"}, heapMiB=${vk.reportedHeapMiB ?: "n/a"}, " +
+                            "unifiedMemory=${vk.unifiedMemory}, activeLayers=${vk.activeLayers}, " +
+                            "fallback=${vk.fallbackReason ?: "none"}"
+                    )
+                    vk.diagnosticSummary?.let { appendLine("VulkanStartup: $it") }
+                }
+            }
+            val model = s.models.firstOrNull { it.id == (s.loadedModelId ?: s.selectedModel) }
+            model?.let {
+                appendLine(
+                    "ActiveModel: ${it.name} arch=${it.architecture ?: "unknown"} " +
+                        "quant=${it.quantization ?: "unknown"} ctx=${it.contextLength ?: "n/a"} compat=${it.compatibility}"
+                )
+            }
+            s.generation?.let { g ->
+                appendLine(
+                    "LastGeneration: state=${g.state}, err=${g.errorCode ?: "none"}, " +
+                        "device=${g.executionDevice ?: "n/a"}, layers=${g.gpuOffloadedLayers ?: 0}, " +
+                        "tok/s=${g.tokensPerSecond ?: "n/a"}, ttft=${g.ttftSeconds ?: "n/a"}"
+                )
+            }
+        }
     }
 
     override fun onCleared() {
         epoch++
         events?.cancel()
         downloadUpdates?.cancel()
+        importProgressJob?.cancel()
         recovery?.cancel()
         api?.close()
     }

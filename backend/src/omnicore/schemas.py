@@ -79,6 +79,7 @@ class Health(WireModel):
 class ErrorDetail(WireModel):
     code: str
     message: str
+    detail: str | None = None
 
 
 class ErrorResponse(WireModel):
@@ -87,7 +88,15 @@ class ErrorResponse(WireModel):
 
 class ServerEvent(WireModel):
     schema_version: Literal[1] = 1
-    type: Literal["hello", "settings.updated", "pong", "error", "generation.updated"]
+    type: Literal[
+        "hello",
+        "settings.updated",
+        "pong",
+        "error",
+        "generation.updated",
+        "image.updated",
+        "vram.updated",
+    ]
     settings: Preferences | None = None
     error: ErrorDetail | None = None
     task: dict[str, object] | None = None

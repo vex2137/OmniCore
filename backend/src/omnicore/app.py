@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import socket
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 import anyio
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
@@ -17,9 +19,11 @@ from starlette.websockets import WebSocketDisconnect
 
 from omnicore import __version__
 from omnicore.adapters import AdapterRegistry
-from omnicore.config import RuntimeConfig
+from omnicore.agents.api import routes as agent_routes
+from omnicore.config import RuntimeConfig, is_loopback
 from omnicore.database import Database
 from omnicore.events import EventHub
+from omnicore.image.api import ImageService, image_routes, vram_routes
 from omnicore.localization import catalog, message
 from omnicore.schemas import (
     BackendInfo,
@@ -31,10 +35,112 @@ from omnicore.schemas import (
     LocaleCatalog,
     Preferences,
     ServerEvent,
+    WireModel,
 )
 from omnicore.security import SecurityBoundary, error_response
 from omnicore.text.api import GenerationWatch, TextService, routes
 from omnicore.text.types import TextError
+from omnicore.vram import VRAMOrchestrator
+from omnicore.web.routes import web_routes
+
+
+def _detect_lan_ipv4() -> str | None:
+    """Detect primary non-loopback LAN IPv4 without sending network traffic."""
+    with suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("192.0.2.1", 80))
+        ip = sock.getsockname()[0]
+        if ip and not is_loopback(ip):
+            return ip
+    return None
+
+
+def _startup_urls(config: RuntimeConfig) -> list[str]:
+    urls: list[str] = []
+    if config.host in {"0.0.0.0", "::"}:  # noqa: S104 — display formatting, not binding.
+        urls.append(f"http://127.0.0.1:{config.port}")
+        lan_ip = _detect_lan_ipv4()
+        if lan_ip:
+            urls.append(f"http://{lan_ip}:{config.port}")
+    else:
+        host = f"[{config.host}]" if ":" in config.host else config.host
+        urls.append(f"http://{host}:{config.port}")
+        if not is_loopback(config.host):
+            local = f"http://127.0.0.1:{config.port}"
+            if local not in urls:
+                urls.insert(0, local)
+    return urls
+
+
+class FolderEntry(WireModel):
+    name: str
+    path: str
+
+
+class FolderBrowseResponse(WireModel):
+    current: str
+    parent: str | None = None
+    home: str
+    entries: list[FolderEntry]
+
+
+def _allowed_browse_roots(config: RuntimeConfig) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    for candidate in (Path.home(), config.data_dir, *config.model_roots):
+        with suppress(OSError):
+            resolved = candidate.expanduser().resolve()
+            if resolved.is_dir() and resolved not in roots:
+                roots.append(resolved)
+    return tuple(roots)
+
+
+def _browse_directory(
+    config: RuntimeConfig, raw_path: str | None, *, show_hidden: bool = False
+) -> FolderBrowseResponse:
+    roots = _allowed_browse_roots(config)
+    home = Path.home().expanduser().resolve()
+    if raw_path is None or not raw_path.strip():
+        target = home
+    else:
+        candidate = Path(raw_path.strip()).expanduser()
+        if not candidate.is_absolute() or ".." in candidate.parts or candidate.is_symlink():
+            raise TextError("invalid_path", 403)
+        try:
+            target = candidate.resolve(strict=True)
+        except OSError:
+            raise TextError("not_found", 404) from None
+        if not target.is_dir():
+            raise TextError("invalid_path", 403)
+    if not any(target == root or target.is_relative_to(root) for root in roots):
+        raise TextError("invalid_path", 403)
+
+    parent: str | None = None
+    cand_parent = target.parent
+    if cand_parent != target and any(
+        cand_parent == root or cand_parent.is_relative_to(root) for root in roots
+    ):
+        parent = str(cand_parent)
+
+    entries: list[FolderEntry] = []
+    try:
+        children = sorted(target.iterdir(), key=lambda p: p.name.casefold())
+    except OSError:
+        raise TextError("invalid_path", 403) from None
+    for child in children:
+        if not show_hidden and child.name.startswith("."):
+            continue
+        if child.is_symlink():
+            continue
+        with suppress(OSError):
+            if child.is_dir():
+                entries.append(FolderEntry(name=child.name, path=str(child)))
+                if len(entries) >= 250:
+                    break
+    return FolderBrowseResponse(
+        current=str(target),
+        parent=parent,
+        home=str(home),
+        entries=entries,
+    )
 
 
 def create_app(config: RuntimeConfig | None = None) -> FastAPI:
@@ -43,16 +149,27 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     hub = EventHub()
     registry = AdapterRegistry()
     settings_lock = asyncio.Lock()
-    text = TextService(db, config, hub)
+    vram = VRAMOrchestrator(hub, idle_unload_seconds=config.image_idle_unload_seconds)
+    text = TextService(db, config, hub, orchestrator=vram)
+    image = ImageService(db, config, hub, vram)
+    text.image_stats_provider = image.generations.stats
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await run_in_threadpool(db.initialize)
         try:
             await run_in_threadpool(text.initialize)
+            await run_in_threadpool(image.initialize)
+            urls = _startup_urls(config)
+            print("\n  OmniCore Web UI ready:", flush=True)
+            for url in urls:
+                print(f"    {url}", flush=True)
+            print("", flush=True)
             yield
         finally:
+            await image.close()
             await text.close()
+            await vram.close()
 
     errors = {
         code: {"model": ErrorResponse}
@@ -61,7 +178,9 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app = FastAPI(
         title="OmniCore",
         version=__version__,
-        description="Local Text AI backend with optional llama.cpp and Ollama. No GUI or Image AI.",
+        description=(
+            "Local Text & Image AI backend with llama.cpp, Ollama, and stable-diffusion.cpp."
+        ),
         lifespan=lifespan,
         responses=errors,
         docs_url=None,
@@ -70,8 +189,14 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app.state.db = db
     app.state.registry = registry
     app.state.hub = hub
+    app.state.vram = vram
     app.state.text = text
+    app.state.image = image
     app.include_router(routes(text))
+    app.include_router(agent_routes(text))
+    app.include_router(image_routes(image))
+    app.include_router(vram_routes(vram))
+    app.include_router(web_routes())
 
     def openapi():
         if app.openapi_schema is None:
@@ -102,8 +227,16 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
-        # Do not echo inputs: future requests may contain sensitive user data.
-        return error_response("validation_error", 422, request.headers.get("accept-language"))
+        # Never echo rejected user input values; report only schema field paths and constraint text.
+        parts: list[str] = []
+        for err in exc.errors()[:4]:
+            loc = ".".join(str(p) for p in err.get("loc", ()) if p != "body")
+            err_msg = str(err.get("msg") or err.get("type") or "invalid")
+            parts.append(f"{loc}: {err_msg}" if loc else err_msg)
+        detail = "; ".join(parts) if parts else None
+        return error_response(
+            "validation_error", 422, request.headers.get("accept-language"), detail=detail
+        )
 
     @app.exception_handler(TextError)
     async def text_error(request: Request, exc: TextError):
@@ -145,6 +278,17 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     def get_locale(locale: Locale):
         return LocaleCatalog(locale=locale, messages=catalog(locale))
 
+    @app.get(
+        "/api/v1/files/browse",
+        response_model=FolderBrowseResponse,
+        operation_id="browseDirectories",
+    )
+    async def browse_directories(
+        path: str | None = Query(default=None, max_length=4096),
+        show_hidden: bool = False,
+    ):
+        return await run_in_threadpool(_browse_directory, config, path, show_hidden=show_hidden)
+
     @app.get("/api/v1/backends", response_model=list[BackendInfo], operation_id="listBackends")
     async def list_backends():
         records = await registry.discover()
@@ -152,6 +296,9 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
             info = await engine.probe()
             if info.available:
                 records.append(info)
+        image_info = await image.engine.probe()
+        if image_info.available:
+            records.append(image_info)
         return records
 
     @app.websocket("/api/v1/events")

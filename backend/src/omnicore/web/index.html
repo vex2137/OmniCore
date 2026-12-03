@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0b0e14" />
+  <title>OmniCore — Local AI Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='256' height='256' viewBox='0 0 256 256'%3E%3Crect x='8' y='8' width='240' height='240' rx='56' fill='%23161e2b'/%3E%3Cpath d='M128 40 216 128 128 216 40 128Z' fill='none' stroke='%238b80f9' stroke-width='14' stroke-linejoin='round'/%3E%3Cpath d='M128 82 174 128 128 174 82 128Z' fill='%238b80f9'/%3E%3Ccircle cx='128' cy='128' r='14' fill='%23161e2b'/%3E%3C/svg%3E" />
+  <link rel="shortcut icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='256' height='256' viewBox='0 0 256 256'%3E%3Crect x='8' y='8' width='240' height='240' rx='56' fill='%23161e2b'/%3E%3Cpath d='M128 40 216 128 128 216 40 128Z' fill='none' stroke='%238b80f9' stroke-width='14' stroke-linejoin='round'/%3E%3Cpath d='M128 82 174 128 128 174 82 128Z' fill='%238b80f9'/%3E%3Ccircle cx='128' cy='128' r='14' fill='%23161e2b'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Mobile Drawer Backdrop -->
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <!-- Left Navigation Sidebar (Desktop collapsible / Mobile slide-over drawer) -->
+    <aside id="sidebar" class="sidebar" aria-label="Main navigation">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 256 256">
+              <rect x="8" y="8" width="240" height="240" rx="56" fill="#161e2b"/>
+              <path d="M128 40 216 128 128 216 40 128Z" fill="none" stroke="#8b80f9" stroke-width="14" stroke-linejoin="round"/>
+              <path d="M128 82 174 128 128 174 82 128Z" fill="#8b80f9"/>
+              <circle cx="128" cy="128" r="14" fill="#161e2b"/>
+            </svg>
+          </span>
+          <div class="brand-text">
+            <span class="brand-name">OmniCore</span>
+            <span id="app-version" class="brand-version">v1.1.0</span>
+          </div>
+        </div>
+        <button id="btn-collapse-sidebar" class="icon-btn desktop-only" type="button" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <button id="btn-close-drawer" class="icon-btn mobile-only" type="button" aria-label="Close menu">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <nav class="nav-list" role="tablist" aria-label="Workspace sections">
+        <button class="nav-item active" data-view="chat" role="tab" aria-selected="true" title="Alt+1">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span class="nav-label" data-i18n="nav.chat">Chat</span>
+        </button>
+        <button class="nav-item" data-view="images" role="tab" aria-selected="false" title="Alt+2">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          <span class="nav-label" data-i18n="nav.images">Images</span>
+        </button>
+        <button class="nav-item" data-view="models" role="tab" aria-selected="false" title="Alt+3">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          <span class="nav-label" data-i18n="nav.models">Models</span>
+        </button>
+        <button class="nav-item" data-view="agents" role="tab" aria-selected="false" title="Alt+4">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+          <span class="nav-label" data-i18n="nav.agents">Agents</span>
+        </button>
+        <button class="nav-item" data-view="hardware" role="tab" aria-selected="false" title="Alt+5">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          <span class="nav-label" data-i18n="nav.hardware">Hardware</span>
+        </button>
+        <button class="nav-item" data-view="settings" role="tab" aria-selected="false" title="Alt+6">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="nav-label" data-i18n="nav.settings">Settings</span>
+        </button>
+      </nav>
+
+      <!-- Conversation List inside Sidebar -->
+      <div class="sidebar-section">
+        <div class="sidebar-section-header">
+          <span class="section-kicker" data-i18n="sidebar.conversations">Conversations</span>
+          <button id="btn-new-chat" class="btn btn-sm btn-primary btn-new-chat" type="button" data-i18n-title="sidebar.new_chat" title="New chat (Ctrl+K)" aria-label="New chat">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <input id="conv-search" class="input input-sm" type="search" data-i18n-placeholder="sidebar.filter_placeholder" placeholder="Filter chats…" aria-label="Filter conversations" />
+        <div id="conversation-list" class="conversation-list"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div id="ws-indicator" class="ws-pill" title="Real-time event stream">
+          <span class="dot"></span>
+          <span class="nav-label" id="ws-status-text" data-i18n="ws.live">Live</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-column">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-open-drawer" class="icon-btn mobile-only" type="button" aria-label="Open navigation">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+          </button>
+          <h1 id="view-title" class="view-title" data-i18n="nav.chat">Chat</h1>
+        </div>
+        <div class="topbar-right">
+          <button id="vram-pill" class="vram-pill" type="button" title="GPU VRAM Orchestrator status">
+            <span id="vram-owner-dot" class="dot dot-idle"></span>
+            <span id="vram-pill-text" data-i18n="vram.gpu_idle">GPU: Idle</span>
+          </button>
+          <button id="btn-quick-unload" class="btn btn-sm btn-ghost" type="button" data-i18n-title="vram.free">
+            <span data-i18n="vram.free">Free VRAM</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Views Container -->
+      <main class="workspace">
+        <!-- 1. CHAT VIEW -->
+        <section id="view-chat" class="view view-chat active" aria-label="Chat workspace">
+          <div class="chat-header-wrap">
+            <div class="chat-toolbar">
+              <div class="toolbar-group chat-toolbar-main">
+                <!-- Hidden backing select kept for programmatic compatibility -->
+                <select id="chat-model-select" class="sr-only" tabindex="-1" aria-hidden="true"></select>
+                <button id="btn-model-drawer" class="model-pill-btn" type="button" aria-expanded="false" aria-controls="chat-model-drawer">
+                  <svg class="pill-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+                  <span id="model-pill-name" class="model-pill-name" data-i18n="chat.select_model_pill">Select Model</span>
+                  <span id="model-pill-quant" class="badge badge-quant" hidden></span>
+                  <span id="model-pill-meta" class="mono-tag model-pill-meta"></span>
+                  <svg class="pill-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+                <button id="btn-instructions-drawer" class="btn btn-sm btn-ghost instructions-pill-btn" type="button" aria-expanded="false" aria-controls="chat-instructions-drawer">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                  <span data-i18n="chat.instructions_btn">Custom Instructions</span>
+                  <span id="instructions-active-dot" class="dot dot-text" hidden></span>
+                </button>
+                <select id="chat-mode-select" class="select select-compact" aria-label="Chat or Agent mode">
+                  <option value="chat" data-i18n="chat.mode_chat">Chat</option>
+                  <option value="agent" data-i18n="chat.mode_agent">Agent</option>
+                </select>
+              </div>
+              <div class="toolbar-group">
+                <button id="btn-chat-export" class="btn btn-sm btn-ghost" type="button" data-i18n="chat.export">Export</button>
+                <button id="btn-chat-delete" class="btn btn-sm btn-ghost btn-danger-text" type="button" data-i18n="chat.delete">Delete</button>
+              </div>
+            </div>
+
+            <!-- Collapsible Model, Quantization & Runtime / KV Cache Drawer -->
+            <div id="chat-model-drawer" class="chat-drawer" hidden>
+              <div class="chat-drawer-grid">
+                <div class="drawer-col">
+                  <div class="field-row-between">
+                    <span class="section-kicker" data-i18n="chat.drawer_models_title">Local Models & Quantization</span>
+                    <button id="btn-drawer-scan-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                  </div>
+                  <input id="drawer-model-search" class="input input-sm" type="search" data-i18n-placeholder="chat.drawer_models_filter" placeholder="Filter local models…" />
+                  <div id="drawer-model-list" class="drawer-model-list"></div>
+                </div>
+                <div class="drawer-col">
+                  <div class="field-row-between">
+                    <span class="section-kicker" data-i18n="chat.drawer_runtime_title">Runtime & KV Cache</span>
+                    <span id="rt-vram-estimate" class="badge vram-est-badge vram-est-ok" title="">~0.0 / 8.0 GB VRAM</span>
+                  </div>
+                  <form id="chat-runtime-form" class="drawer-runtime-form">
+                    <!-- GPU Layers & Offload Mode -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-gpu-layers" class="runtime-label">
+                          <span data-i18n="chat.runtime_gpu_layers">GPU Layers</span>
+                          <span id="rt-gpu-layers-val" class="mono-pill">All (32)</span>
+                        </label>
+                        <select id="rt-gpu-mode" class="select select-compact input-xs" aria-label="Offload Mode">
+                          <option value="auto" data-i18n="models.gpu_auto">GPU Auto</option>
+                          <option value="max" data-i18n="models.gpu_max">GPU Max</option>
+                          <option value="manual">Manual</option>
+                          <option value="cpu" data-i18n="models.gpu_cpu">CPU Only</option>
+                        </select>
+                      </div>
+                      <input id="rt-gpu-layers" class="range" type="range" min="0" max="64" step="1" value="64" />
+                    </div>
+
+                    <!-- Context Size (n_ctx) Slider + Quick Presets -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-ctx" class="runtime-label">
+                          <span data-i18n="chat.runtime_ctx">Context Length (n_ctx)</span>
+                        </label>
+                        <span id="rt-ctx-val" class="mono-pill">4096</span>
+                      </div>
+                      <input id="rt-ctx" class="range" type="range" min="2048" max="32768" step="512" value="4096" />
+                      <div class="runtime-presets" id="rt-ctx-presets">
+                        <button type="button" class="pill-preset" data-ctx-preset="2048">2048</button>
+                        <button type="button" class="pill-preset active" data-ctx-preset="4096">4096</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="8192">8192</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="16384">16384</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="32768">32768</button>
+                        <button type="button" id="btn-ctx-model-max" class="pill-preset" data-ctx-preset="max" data-i18n="chat.runtime_auto_badge">Model Max</button>
+                      </div>
+                    </div>
+
+                    <!-- KV Cache K / V Quantization -->
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="rt-kv-k" data-i18n="chat.runtime_kv_k">KV Cache K</label>
+                        <select id="rt-kv-k" class="select input-sm">
+                          <option value="f16">f16</option>
+                          <option value="q8_0">q8_0</option>
+                          <option value="q4_0">q4_0</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="rt-kv-v" data-i18n="chat.runtime_kv_v">KV Cache V</label>
+                        <select id="rt-kv-v" class="select input-sm">
+                          <option value="f16">f16</option>
+                          <option value="q8_0">q8_0</option>
+                          <option value="q4_0">q4_0</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <!-- Temperature Slider + Quick Presets -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-temp" class="runtime-label">
+                          <span data-i18n="chat.runtime_temp">Temperature</span>
+                        </label>
+                        <span id="rt-temp-val" class="mono-pill">0.70</span>
+                      </div>
+                      <input id="rt-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                      <div class="runtime-presets" id="rt-temp-presets">
+                        <button type="button" class="pill-preset" data-temp-preset="0.2">0.2 · <span data-i18n="chat.runtime_temp_precise">Precise</span></button>
+                        <button type="button" class="pill-preset active" data-temp-preset="0.7">0.7 · <span data-i18n="chat.runtime_temp_balanced">Balanced</span></button>
+                        <button type="button" class="pill-preset" data-temp-preset="1.1">1.1 · <span data-i18n="chat.runtime_temp_creative">Creative</span></button>
+                      </div>
+                    </div>
+
+                    <!-- Max Tokens Slider + Unlimited / Auto Toggle -->
+                    <div class="runtime-slider-group">
+                      <div class="field-row-between">
+                        <label for="rt-max-tokens" class="runtime-label">
+                          <span data-i18n="chat.runtime_max_tokens">Max Tokens</span>
+                          <span id="rt-max-tokens-val" class="mono-pill">1024</span>
+                        </label>
+                        <label class="checkbox-label checkbox-compact">
+                          <input id="rt-max-tokens-auto" type="checkbox" />
+                          <span data-i18n="chat.runtime_max_auto">Auto / Model Max</span>
+                        </label>
+                      </div>
+                      <input id="rt-max-tokens" class="range" type="range" min="128" max="4096" step="128" value="1024" />
+                    </div>
+
+                    <button id="btn-runtime-apply" class="btn btn-sm btn-primary btn-block" type="submit" data-i18n="chat.runtime_apply">Apply & Reload Model</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            <!-- Collapsible Custom Instructions Drawer -->
+            <div id="chat-instructions-drawer" class="chat-drawer" hidden>
+              <div class="instructions-drawer-inner">
+                <div class="field-row-between">
+                  <span class="section-kicker" data-i18n="chat.instructions_title">Custom Instructions (System Prompt)</span>
+                  <div class="toolbar-group">
+                    <select id="instructions-scope" class="select select-compact input-sm" aria-label="Instruction scope">
+                      <option value="chat" data-i18n="chat.instructions_scope_chat">This chat</option>
+                      <option value="global" data-i18n="chat.instructions_scope_global">Global default</option>
+                    </select>
+                    <button id="btn-instructions-clear" class="btn btn-xs btn-ghost" type="button" data-i18n="chat.instructions_clear">Clear</button>
+                  </div>
+                </div>
+                <div class="preset-chips" id="instructions-presets">
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="default" data-i18n="settings.preset_default">Default (None)</button>
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="dev" data-i18n="settings.preset_dev">Senior Developer</button>
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="pl" data-i18n="settings.preset_pl">Polish Assistant</button>
+                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="reviewer" data-i18n="chat.preset_reviewer">Critical Reviewer</button>
+                </div>
+                <textarea id="chat-system-prompt" class="textarea" rows="3" data-i18n-placeholder="chat.instructions_placeholder" placeholder="Enter system instructions for the assistant…"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div id="chat-messages" class="chat-messages" role="log" aria-live="polite">
+            <div class="empty-state">
+              <h2 data-i18n="chat.empty_title">OmniCore Local Chat</h2>
+              <p data-i18n="chat.empty_desc">Select a local GGUF or Ollama model above and start chatting. Switching from Image Generation automatically frees GPU VRAM.</p>
+            </div>
+          </div>
+
+          <form id="chat-form" class="chat-composer">
+            <div class="chat-composer-inner">
+              <textarea
+                id="chat-input"
+                class="composer-input"
+                rows="1"
+                data-i18n-placeholder="chat.placeholder"
+                placeholder="Message OmniCore… (Enter to send, Shift+Enter for newline)"
+                aria-label="Chat message"
+              ></textarea>
+              <div class="composer-actions">
+                <button id="btn-chat-cancel" class="btn btn-danger" type="button" hidden data-i18n="chat.stop">Stop</button>
+                <button id="btn-chat-send" class="btn btn-primary" type="submit" data-i18n="chat.send">Send</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <!-- 2. IMAGE GENERATION VIEW -->
+        <section id="view-images" class="view view-images" aria-label="Image Generation studio" hidden>
+          <div class="image-studio-grid">
+            <!-- Left Controls Panel -->
+            <div class="card image-controls-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="images.title">Image Generation</h2>
+                  <p id="sd-engine-subtitle" class="muted-text" data-i18n="images.checking_engine">Checking stable-diffusion.cpp engine…</p>
+                </div>
+                <span id="vram-switch-badge" class="badge badge-idle" data-i18n="vram.badge_idle">GPU Idle</span>
+              </div>
+
+              <form id="image-form" class="image-form">
+                <div class="image-form-scroll">
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label for="img-model-select" data-i18n="images.model_label">Image Model</label>
+                      <div class="toolbar-group">
+                        <button id="btn-img-manage-dirs" class="btn btn-xs btn-ghost" type="button" data-i18n="images.manage_dirs_btn">Add Folder / Import Model</button>
+                        <button id="btn-scan-img-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                      </div>
+                    </div>
+                    <select id="img-model-select" class="select"></select>
+                    <div id="img-scan-dirs-bar" class="img-dirs-bar"></div>
+                    <div id="img-model-comp-badges" class="img-comp-badges" hidden></div>
+                  </div>
+
+                  <div class="field">
+                    <label for="img-prompt" data-i18n="images.prompt_label">Prompt</label>
+                    <textarea id="img-prompt" class="textarea textarea-prompt" rows="2" data-i18n-placeholder="images.prompt_placeholder" placeholder="Describe the image you want to generate… (Ctrl+Enter to generate)" required></textarea>
+                  </div>
+
+                  <div class="field">
+                    <label for="img-negative" data-i18n="images.negative_label">Negative Prompt</label>
+                    <textarea id="img-negative" class="textarea textarea-negative" rows="1" data-i18n-placeholder="images.negative_placeholder" placeholder="blurry, low quality, deformed, watermark…"></textarea>
+                  </div>
+
+                  <!-- Hardware-Aware Resolution Presets (4x2 Symmetrical Grid) -->
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label id="img-presets-label" data-i18n="images.presets_label">Resolution Presets</label>
+                      <span id="img-res-readout" class="res-badge">Selected resolution: 512 × 512</span>
+                    </div>
+                    <div id="img-presets" class="preset-grid"></div>
+                  </div>
+
+                  <!-- Collapsible Advanced Controls (Collapsed on mobile, open on desktop) -->
+                  <details id="img-advanced-details" class="accordion">
+                    <summary class="accordion-summary" data-i18n="images.advanced_summary">Advanced Parameters (Steps, CFG, Seed, Sampler, VRAM)</summary>
+                    <div class="accordion-body">
+                      <div class="form-grid-2">
+                        <div class="field">
+                          <label for="img-width" data-i18n="images.width">Width</label>
+                          <input id="img-width" class="input" type="number" min="64" max="2048" step="8" value="512" />
+                        </div>
+                        <div class="field">
+                          <label for="img-height" data-i18n="images.height">Height</label>
+                          <input id="img-height" class="input" type="number" min="64" max="2048" step="8" value="512" />
+                        </div>
+                        <div class="field">
+                          <label for="img-steps"><span data-i18n="images.steps">Steps</span> (<span id="img-steps-val">20</span>)</label>
+                          <input id="img-steps" class="range" type="range" min="1" max="80" value="20" />
+                        </div>
+                        <div class="field">
+                          <label for="img-cfg"><span data-i18n="images.cfg">CFG Scale</span> (<span id="img-cfg-val">7.0</span>)</label>
+                          <input id="img-cfg" class="range" type="range" min="1" max="20" step="0.5" value="7.0" />
+                        </div>
+                        <div class="field">
+                          <label for="img-sampler" data-i18n="images.sampler">Sampler</label>
+                          <select id="img-sampler" class="select"></select>
+                        </div>
+                        <div class="field">
+                          <label for="img-seed" data-i18n="images.seed">Seed (-1 = random)</label>
+                          <div class="input-with-btn">
+                            <input id="img-seed" class="input" type="number" min="-1" max="2147483647" value="-1" />
+                            <button id="btn-rand-seed" class="btn btn-sm btn-ghost" type="button" title="Random seed">🎲</button>
+                          </div>
+                        </div>
+                        <div class="field">
+                          <label for="img-device" data-i18n="images.device">Device</label>
+                          <select id="img-device" class="select">
+                            <option value="auto" data-i18n="images.device_auto">Auto (CUDA)</option>
+                            <option value="cuda" data-i18n="images.device_cuda">CUDA Only</option>
+                            <option value="cpu" data-i18n="images.device_cpu">CPU</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div class="toggle-row">
+                        <label class="checkbox-label"><input id="img-vae-tiling" type="checkbox" checked /> <span data-i18n="images.vae_tiling">VAE Tiling (low VRAM)</span></label>
+                        <label class="checkbox-label"><input id="img-clip-cpu" type="checkbox" /> <span data-i18n="images.clip_cpu">CLIP on CPU</span></label>
+                        <label class="checkbox-label"><input id="img-offload-cpu" type="checkbox" /> <span data-i18n="images.offload_cpu">Offload to CPU</span></label>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                <!-- Live Generation Progress Panel + Pinned Generate CTA -->
+                <div class="image-form-footer">
+                  <div id="img-progress-card" class="progress-card" hidden>
+                    <div class="progress-header">
+                      <span id="img-progress-status" class="progress-status" data-i18n="images.state_queued">Queued…</span>
+                      <span id="img-progress-metrics" class="mono-tag">Step 0/20 · 0% · 0.0s</span>
+                    </div>
+                    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="img-progress-aria">
+                      <div id="img-progress-bar" class="progress-fill"></div>
+                    </div>
+                    <div class="progress-footer">
+                      <div class="toolbar-group">
+                        <span id="img-progress-eta" class="mono-tag"></span>
+                        <span id="img-progress-vram" class="muted-text">VRAM: —</span>
+                      </div>
+                      <button id="btn-img-cancel" class="btn btn-sm btn-danger" type="button" data-i18n="images.cancel">Cancel Generation</button>
+                    </div>
+                  </div>
+
+                  <div class="action-row">
+                    <button id="btn-img-generate" class="btn btn-primary btn-lg btn-block" type="submit" data-i18n="images.generate">Generate Image</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <!-- Right Gallery Panel -->
+            <div class="card gallery-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="gallery.title">Gallery</h2>
+                  <p id="gallery-count" class="muted-text" data-i18n="gallery.count_zero">0 generated images</p>
+                </div>
+                <input id="gallery-search" class="input input-sm gallery-search" type="search" data-i18n-placeholder="gallery.search_placeholder" placeholder="Search prompts or seed…" aria-label="Search gallery" />
+              </div>
+              <div id="gallery-grid" class="gallery-grid">
+                <div class="empty-state">
+                  <p data-i18n="gallery.empty">Generated images will appear here with full metadata and PNG download.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. MODELS VIEW -->
+        <section id="view-models" class="view view-scroll" aria-label="Model Management" hidden>
+          <div class="stack-lg">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="models.llm_title">Local LLM Models (GGUF / Ollama)</h2>
+                  <p class="muted-text" data-i18n="models.llm_desc">Manage weights, GPU layer offload, context limits, and active runtime.</p>
+                </div>
+                <div class="toolbar-group">
+                  <button id="btn-scan-llm" class="btn btn-sm btn-ghost" type="button" data-i18n="models.scan_folders">Scan Folders</button>
+                  <button id="btn-sync-ollama" class="btn btn-sm btn-ghost" type="button" data-i18n="models.sync_ollama">Sync Ollama</button>
+                </div>
+              </div>
+              <div id="llm-models-list" class="card-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="models.img_title">Local Image Models (.safetensors / .gguf / .ckpt)</h2>
+                  <p class="muted-text" data-i18n="models.img_desc">Place checkpoints in ~/.local/share/omnicore/image_models/ or import by path.</p>
+                </div>
+                <button id="btn-scan-img-models-tab" class="btn btn-sm btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+              </div>
+              <form id="img-import-form" class="inline-form">
+                <input id="img-import-path" class="input" type="text" data-i18n-placeholder="models.img_import_placeholder" placeholder="/path/to/model.safetensors or .gguf" required />
+                <button class="btn btn-primary" type="submit" data-i18n="models.import">Import</button>
+              </form>
+              <div id="img-models-list" class="card-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="models.hf_title">Hugging Face GGUF Browser</h2>
+                  <p class="muted-text" data-i18n="models.hf_desc">Search and download verified GGUF models directly to OmniCore.</p>
+                </div>
+              </div>
+              <form id="hf-search-form" class="inline-form">
+                <input id="hf-query" class="input" type="search" data-i18n-placeholder="models.hf_placeholder" placeholder="Search GGUF models (e.g. Qwen2.5, Llama-3.2)…" />
+                <select id="hf-sort" class="select select-compact" aria-label="Sort results">
+                  <option value="downloads" data-i18n="models.hf_sort_downloads">Most Popular</option>
+                  <option value="likes" data-i18n="models.hf_sort_likes">Most Liked</option>
+                  <option value="lastModified" data-i18n="models.hf_sort_recent">Recently Updated</option>
+                </select>
+                <select id="hf-file-filter" class="select select-compact" aria-label="Filter GGUF files">
+                  <option value="all" data-i18n="models.hf_filter_all">All GGUF</option>
+                  <option value="q4_k_m" data-i18n="models.hf_filter_q4">Q4_K_M Only</option>
+                  <option value="q8_0" data-i18n="models.hf_filter_q8">Q8_0 Only</option>
+                  <option value="smallest" data-i18n="models.hf_filter_smallest">Smallest First</option>
+                  <option value="fits" data-i18n="models.hf_filter_fits">Fits in GPU VRAM</option>
+                </select>
+                <button class="btn btn-primary" type="submit" data-i18n="models.search">Search</button>
+              </form>
+              <div id="hf-results" class="card-list"></div>
+              <div class="downloads-header">
+                <h3 data-i18n="models.hf_downloads_title">Downloads</h3>
+                <button id="btn-clear-downloads" class="btn btn-xs btn-ghost" type="button" data-i18n="models.hf_clear_done">Clear finished</button>
+              </div>
+              <div id="downloads-list" class="card-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. AGENTS VIEW -->
+        <section id="view-agents" class="view view-scroll" aria-label="Local Agents" hidden>
+          <div class="stack-lg">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="agents.title">Agent Controls</h2>
+                  <p class="muted-text" data-i18n="agents.desc">Configure tool mode, folder permissions, and web consent for the active conversation.</p>
+                </div>
+              </div>
+              <form id="agent-settings-form" class="form-grid-2">
+                <div class="field">
+                  <label for="agent-mode" data-i18n="agents.mode">Mode</label>
+                  <select id="agent-mode" class="select">
+                    <option value="chat" data-i18n="agents.mode_chat">Standard Chat</option>
+                    <option value="agent" data-i18n="agents.mode_agent">Autonomous Agent</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="agent-max-steps" data-i18n="agents.max_steps">Max Tool Steps</label>
+                  <input id="agent-max-steps" class="input" type="number" min="1" max="32" value="8" />
+                </div>
+                <div class="field">
+                  <label for="agent-protocol" data-i18n="agents.protocol">Tool Protocol</label>
+                  <select id="agent-protocol" class="select">
+                    <option value="auto" data-i18n="agents.protocol_auto">Auto</option>
+                    <option value="structured" data-i18n="agents.protocol_structured">Structured JSON</option>
+                  </select>
+                </div>
+                <div class="field field-align-end">
+                  <label class="checkbox-label"><input id="agent-web-access" type="checkbox" /> <span data-i18n="agents.web_consent">Allow public web search/fetch</span></label>
+                </div>
+                <div class="field-span-2">
+                  <button class="btn btn-primary" type="submit" data-i18n="agents.save">Save Agent Settings</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="agents.folders_title">Authorized Workspace Folders</h2>
+                  <p class="muted-text" data-i18n="agents.folders_desc">Explicitly grant folder access for local file tools.</p>
+                </div>
+              </div>
+              <form id="agent-folder-form" class="inline-form">
+                <input id="agent-folder-path" class="input" type="text" placeholder="/home/user/project" required />
+                <button id="btn-browse-folder" class="btn btn-ghost" type="button" data-i18n="agents.browse">Browse…</button>
+                <button class="btn btn-primary" type="submit" data-i18n="agents.grant">Grant Access</button>
+              </form>
+              <div id="agent-folders-list" class="card-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2 data-i18n="agents.runs_title">Recent Agent Runs</h2>
+                <button id="btn-refresh-agents" class="btn btn-sm btn-ghost" type="button" data-i18n="agents.refresh">Refresh</button>
+              </div>
+              <div id="agent-runs-list" class="card-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. HARDWARE & VRAM TELEMETRY VIEW -->
+        <section id="view-hardware" class="view view-scroll" aria-label="Hardware and VRAM Stats" hidden>
+          <div class="stack-lg">
+            <div class="stats-grid" id="hw-kpi-grid"></div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="hardware.vram_title">VRAM Orchestrator (Exclusive GPU Mode)</h2>
+                  <p class="muted-text" data-i18n="hardware.vram_desc">Prevents LLM and Image engine CUDA OOM collisions on discrete GPUs.</p>
+                </div>
+                <button id="btn-vram-unload-all" class="btn btn-sm btn-danger" type="button" data-i18n="hardware.unload_all">Unload All VRAM</button>
+              </div>
+              <div id="vram-detail-panel" class="stack-md"></div>
+              <form id="vram-config-form" class="form-grid-2 vram-config-form">
+                <div class="field">
+                  <label for="vram-idle-select" data-i18n="hardware.idle_label">Image Model Idle Auto-Unload</label>
+                  <select id="vram-idle-select" class="select">
+                    <option value="0" data-i18n="hardware.idle_0">Immediate (0 min)</option>
+                    <option value="60" data-i18n="hardware.idle_60">1 minute</option>
+                    <option value="300" selected data-i18n="hardware.idle_300">5 minutes (Default)</option>
+                    <option value="900" data-i18n="hardware.idle_900">15 minutes</option>
+                    <option value="1800" data-i18n="hardware.idle_1800">30 minutes</option>
+                  </select>
+                </div>
+                <div class="field field-align-end">
+                  <label class="checkbox-label">
+                    <input id="vram-unload-on-text" type="checkbox" checked />
+                    <span data-i18n="hardware.unload_on_text">Unload image model immediately when returning to LLM chat</span>
+                  </label>
+                </div>
+                <div class="field-span-2">
+                  <button class="btn btn-primary" type="submit" data-i18n="hardware.update_policy">Update VRAM Policy</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2 data-i18n="hardware.engines_title">Inference Engines & Diagnostics</h2>
+                <button id="btn-refresh-hw" class="btn btn-sm btn-ghost" type="button" data-i18n="agents.refresh">Refresh</button>
+              </div>
+              <div id="engines-diagnostic-list" class="card-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. SETTINGS VIEW -->
+        <section id="view-settings" class="view view-scroll" aria-label="Settings" hidden>
+          <div class="stack-lg settings-wrap">
+            <div class="card">
+              <div class="card-header">
+                <h2 data-i18n="nav.settings">Settings</h2>
+              </div>
+              <form id="settings-form" class="stack-md">
+                <div class="field">
+                  <label for="set-locale" data-i18n="settings.language">Language</label>
+                  <select id="set-locale" class="select">
+                    <option value="en-US">English (en-US)</option>
+                    <option value="pl-PL">Polski (pl-PL)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-theme" data-i18n="settings.theme">Theme</label>
+                  <select id="set-theme" class="select">
+                    <option value="dark" data-i18n="settings.theme_dark">Dark</option>
+                    <option value="light" data-i18n="settings.theme_light">Light</option>
+                    <option value="system" data-i18n="settings.theme_system">System</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-mode" data-i18n="settings.mode">Interface mode</label>
+                  <select id="set-mode" class="select">
+                    <option value="simple" data-i18n="settings.mode_simple">Simple</option>
+                    <option value="advanced" data-i18n="settings.mode_advanced">Advanced</option>
+                  </select>
+                </div>
+                <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2 data-i18n="settings.behavior_title">Behavior & Appearance</h2>
+              </div>
+              <form id="local-prefs-form" class="stack-md">
+                <label class="checkbox-label">
+                  <input id="set-auto-title" type="checkbox" checked />
+                  <span data-i18n="settings.auto_title">Automatically name new chats from first prompt</span>
+                </label>
+                <div class="field">
+                  <label for="set-density" data-i18n="settings.density">UI Density</label>
+                  <select id="set-density" class="select">
+                    <option value="comfortable" data-i18n="settings.density_comfortable">Comfortable</option>
+                    <option value="compact" data-i18n="settings.density_compact">Compact</option>
+                  </select>
+                </div>
+                <label class="checkbox-label">
+                  <input id="set-notify-complete" type="checkbox" checked />
+                  <span data-i18n="settings.notify_complete">Play subtle sound & toast on generation complete</span>
+                </label>
+
+                <h3 class="section-kicker" data-i18n="settings.llm_defaults_title">Default LLM Generation Parameters</h3>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="set-llm-temp"><span data-i18n="settings.llm_temp">Default Temperature</span> (<span id="set-llm-temp-val">0.7</span>)</label>
+                    <input id="set-llm-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                  </div>
+                  <div class="field">
+                    <label for="set-llm-max-tokens" data-i18n="settings.llm_max_tokens">Default Max Tokens</label>
+                    <input id="set-llm-max-tokens" class="input" type="number" min="64" max="8192" step="64" value="1024" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="set-llm-preset" data-i18n="settings.llm_preset">System Prompt Preset</label>
+                  <select id="set-llm-preset" class="select">
+                    <option value="default" data-i18n="settings.preset_default">Default (None)</option>
+                    <option value="concise" data-i18n="settings.preset_concise">Concise Assistant</option>
+                    <option value="dev" data-i18n="settings.preset_dev">Senior Developer</option>
+                    <option value="pl" data-i18n="settings.preset_pl">Polish Assistant</option>
+                    <option value="custom" data-i18n="settings.preset_custom">Custom</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-llm-system" data-i18n="settings.llm_system_prompt">System Prompt</label>
+                  <textarea id="set-llm-system" class="textarea" rows="2" data-i18n-placeholder="settings.llm_system_placeholder" placeholder="Optional default system instructions for new messages…"></textarea>
+                </div>
+
+                <h3 class="section-kicker" data-i18n="settings.img_defaults_title">Default Image Studio Parameters</h3>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="set-img-steps" data-i18n="settings.img_default_steps">Default Steps</label>
+                    <input id="set-img-steps" class="input" type="number" min="1" max="80" value="20" />
+                  </div>
+                  <div class="field">
+                    <label for="set-img-cfg" data-i18n="settings.img_default_cfg">Default CFG Scale</label>
+                    <input id="set-img-cfg" class="input" type="number" min="1" max="20" step="0.5" value="7.0" />
+                  </div>
+                </div>
+                <div class="field-row-between">
+                  <span id="set-vram-idle-info" class="muted-text"></span>
+                  <button id="btn-open-hw-vram" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_idle_edit">Configure in Hardware</button>
+                </div>
+
+                <div class="field">
+                  <div class="field-row-between">
+                    <span class="section-kicker" data-i18n="settings.img_dirs_title">Image Model Scan Directories</span>
+                    <button id="btn-set-manage-img-dirs" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_dirs_manage">Manage Directories</button>
+                  </div>
+                  <div id="set-img-dirs-list" class="img-dirs-bar"></div>
+                </div>
+
+                <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="settings.shortcuts_title">Keyboard Shortcuts (Customizable)</h2>
+                  <p class="muted-text" data-i18n="settings.shortcuts_desc">Click any key binding to record a new shortcut. Press Esc to cancel.</p>
+                </div>
+                <button id="btn-shortcuts-reset" class="btn btn-sm btn-ghost" type="button" data-i18n="settings.shortcuts_reset">Reset to Defaults</button>
+              </div>
+              <div id="shortcuts-editor-list" class="shortcuts-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="settings.token_title">Remote LAN Access Token</h2>
+                  <p class="muted-text" data-i18n="settings.token_desc">Required only when connecting over LAN with OMNICORE_API_TOKEN enabled.</p>
+                </div>
+              </div>
+              <form id="token-form" class="inline-form">
+                <input id="api-token-input" class="input" type="password" data-i18n-placeholder="settings.token_placeholder" placeholder="Paste OMNICORE_API_TOKEN…" autocomplete="off" />
+                <button class="btn btn-primary" type="submit" data-i18n="settings.token_apply">Apply Token</button>
+                <button id="btn-clear-token" class="btn btn-ghost" type="button" data-i18n="settings.token_clear">Clear</button>
+              </form>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mobile Compact Bottom Navigation Bar (< 768px) -->
+      <nav class="mobile-bottom-nav mobile-only" aria-label="Mobile quick navigation">
+        <button class="bottom-nav-item active" data-view="chat" type="button">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span data-i18n="nav.chat">Chat</span>
+        </button>
+        <button class="bottom-nav-item" data-view="images" type="button">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          <span data-i18n="nav.images">Images</span>
+        </button>
+        <button class="bottom-nav-item" data-view="models" type="button">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          <span data-i18n="nav.models">Models</span>
+        </button>
+        <button class="bottom-nav-item" data-view="hardware" type="button">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>
+          <span data-i18n="nav.stats">Stats</span>
+        </button>
+        <button class="bottom-nav-item" data-view="settings" type="button">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3"/></svg>
+          <span data-i18n="nav.settings">Settings</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Global Toast Banner (direct body child so no ancestor overflow can clip fixed toasts) -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Image Lightbox & Metadata Modal -->
+  <div id="lightbox" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Image preview">
+    <div class="lightbox-dialog">
+      <div class="lightbox-header">
+        <h3 id="lightbox-title" data-i18n="lightbox.title">Generated Image</h3>
+        <button id="btn-close-lightbox" class="icon-btn" type="button" aria-label="Close preview">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="lightbox-body">
+        <div class="lightbox-stage">
+          <img id="lightbox-img" alt="Generated preview" />
+        </div>
+        <div class="lightbox-meta">
+          <div class="field">
+            <span class="meta-label" data-i18n="lightbox.prompt">Prompt</span>
+            <p id="lightbox-prompt" class="meta-text"></p>
+          </div>
+          <div class="field" id="lightbox-neg-wrap">
+            <span class="meta-label" data-i18n="lightbox.negative">Negative Prompt</span>
+            <p id="lightbox-neg" class="meta-text muted-text"></p>
+          </div>
+          <dl id="lightbox-specs" class="meta-specs"></dl>
+          <div class="lightbox-actions">
+            <button id="btn-lightbox-reuse" class="btn btn-ghost" type="button" data-i18n="lightbox.reuse">Reuse Params</button>
+            <a id="btn-lightbox-download" class="btn btn-primary" download data-i18n="lightbox.download">Download PNG</a>
+            <button id="btn-lightbox-delete" class="btn btn-danger" type="button" data-i18n="lightbox.delete">Delete</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Model Directories & Multi-Component Config Modal -->
+  <div id="img-model-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Image Models and Scan Directories">
+    <div class="card img-modal-dialog">
+      <div class="card-header">
+        <h2 data-i18n="images.modal_title">Image Models & Scan Directories</h2>
+        <button id="btn-close-img-modal" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="img-modal-body">
+        <div class="stack-sm">
+          <span class="section-kicker" data-i18n="images.dirs_section">Scan Directories</span>
+          <p class="muted-text" data-i18n="images.dirs_desc">OmniCore scans these directories and 1-level subfolders (auto-pairing FLUX.1 / FLUX.2-klein / Z-Image encoders & VAE).</p>
+          <div id="img-modal-dirs-list" class="card-list"></div>
+          <form id="img-add-dir-form" class="inline-form">
+            <input id="img-add-dir-path" class="input input-sm" type="text" data-i18n-placeholder="images.add_dir_placeholder" placeholder="/home/user/models/image_models" required />
+            <button id="btn-img-browse-dir" class="btn btn-sm btn-ghost" type="button" data-i18n="agents.browse">Browse…</button>
+            <button class="btn btn-sm btn-primary" type="submit" data-i18n="images.add_dir_btn">Add Folder & Scan</button>
+          </form>
+        </div>
+
+        <hr class="modal-divider" />
+
+        <div class="stack-sm">
+          <span class="section-kicker" data-i18n="images.components_section">Import or Configure Multi-Component Model</span>
+          <p class="muted-text" data-i18n="images.components_desc">Single-file SDXL/SD1.5 checkpoints work directly. For FLUX.2-klein, FLUX.1, or Z-Image, set companion --llm / --t5xxl / --clip_l / --vae paths.</p>
+          <form id="img-components-form" class="stack-sm">
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="img-comp-path" data-i18n="images.comp_model_path">Diffusion Model / Checkpoint Path</label>
+                <input id="img-comp-path" class="input input-sm" type="text" placeholder="/path/to/flux2-klein.gguf" required />
+              </div>
+              <div class="field">
+                <label for="img-comp-arch" data-i18n="images.comp_arch">Architecture</label>
+                <select id="img-comp-arch" class="select input-sm">
+                  <option value="">Auto</option>
+                  <option value="sdxl">SDXL</option>
+                  <option value="sd15">SD 1.5</option>
+                  <option value="sd3">SD 3 / 3.5</option>
+                  <option value="flux">FLUX.1</option>
+                  <option value="flux2">FLUX.2-klein</option>
+                  <option value="z-image">Z-Image</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="img-comp-llm" data-i18n="images.comp_llm">LLM Text Encoder (--llm, FLUX.2 / Z-Image)</label>
+                <input id="img-comp-llm" class="input input-sm" type="text" placeholder="/path/to/qwen3-4b.gguf" />
+              </div>
+              <div class="field">
+                <label for="img-comp-vae" data-i18n="images.comp_vae">VAE Path (--vae)</label>
+                <input id="img-comp-vae" class="input input-sm" type="text" placeholder="/path/to/ae.safetensors" />
+              </div>
+              <div class="field">
+                <label for="img-comp-t5xxl" data-i18n="images.comp_t5xxl">T5-XXL Encoder (--t5xxl, FLUX.1 / SD3)</label>
+                <input id="img-comp-t5xxl" class="input input-sm" type="text" placeholder="/path/to/t5xxl.safetensors" />
+              </div>
+              <div class="field">
+                <label for="img-comp-clip-l" data-i18n="images.comp_clip_l">CLIP-L Encoder (--clip_l, FLUX.1 / SD3)</label>
+                <input id="img-comp-clip-l" class="input input-sm" type="text" placeholder="/path/to/clip_l.safetensors" />
+              </div>
+            </div>
+            <label class="checkbox-label checkbox-compact">
+              <input id="img-comp-split" type="checkbox" />
+              <span data-i18n="images.comp_split_mode">Use --diffusion-model flag (split weights: FLUX / Z-Image / SD3 GGUF)</span>
+            </label>
+            <div class="toolbar-group">
+              <button id="btn-img-comp-save" class="btn btn-sm btn-primary" type="submit" data-i18n="images.comp_save">Save Components for Selected Model</button>
+              <button id="btn-img-comp-import" class="btn btn-sm btn-ghost" type="button" data-i18n="images.comp_import_btn">Import New Model</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Server-Side Visual Folder Picker Modal -->
+  <div id="folder-picker-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Choose Folder">
+    <div class="card folder-picker-dialog">
+      <div class="card-header">
+        <h2 data-i18n="folder.picker_title">Choose Folder</h2>
+        <button id="btn-close-folder-picker" class="icon-btn" type="button" aria-label="Close folder picker">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="folder-picker-bar">
+        <button id="btn-folder-home" class="btn btn-sm btn-ghost" type="button" data-i18n="folder.home">Home</button>
+        <button id="btn-folder-up" class="btn btn-sm btn-ghost" type="button" data-i18n="folder.up">Up (..)</button>
+        <span id="folder-picker-current" class="mono-tag folder-picker-path"></span>
+      </div>
+      <div id="folder-picker-list" class="folder-picker-list"></div>
+      <div class="folder-picker-footer">
+        <button id="btn-folder-select" class="btn btn-primary" type="button" data-i18n="folder.select_current">Select This Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Help Modal (Ctrl+/ or ?) -->
+  <div id="shortcuts-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
+    <div class="card shortcuts-modal-dialog">
+      <div class="card-header">
+        <h2 data-i18n="shortcuts.modal_title">Keyboard Shortcuts</h2>
+        <button id="btn-close-shortcuts" class="icon-btn" type="button" aria-label="Close shortcuts">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="shortcuts-modal-list" class="shortcuts-list"></div>
+    </div>
+  </div>
+
+  <!-- Auth Token Prompt Modal (shown on 401 when remote token is required) -->
+  <div id="auth-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="API Authentication">
+    <div class="auth-dialog card">
+      <h2 data-i18n="auth.title">Authentication Required</h2>
+      <p class="muted-text" data-i18n="auth.desc">This OmniCore instance requires your OMNICORE_API_TOKEN for API access.</p>
+      <form id="auth-modal-form" class="stack-md">
+        <input id="auth-modal-input" class="input" type="password" data-i18n-placeholder="auth.placeholder" placeholder="Enter Bearer token…" required />
+        <button class="btn btn-primary btn-block" type="submit" data-i18n="auth.connect">Connect</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/ui/app.js"></script>
+</body>
+</html>

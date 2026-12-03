@@ -3,9 +3,29 @@
     "GenerationParameters": {
       "additionalProperties": false,
       "properties": {
+        "cache_type_k": {
+          "default": "f16",
+          "enum": [
+            "f16",
+            "q8_0",
+            "q4_0"
+          ],
+          "title": "Cache Type K",
+          "type": "string"
+        },
+        "cache_type_v": {
+          "default": "f16",
+          "enum": [
+            "f16",
+            "q8_0",
+            "q4_0"
+          ],
+          "title": "Cache Type V",
+          "type": "string"
+        },
         "context_size": {
           "default": 2048,
-          "maximum": 131072,
+          "maximum": 1048576,
           "minimum": 128,
           "title": "Context Size",
           "type": "integer"
@@ -23,12 +43,37 @@
           "title": "Gpu Layers",
           "type": "integer"
         },
+        "gpu_offload_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "max",
+                "manual",
+                "cpu"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Offload Mode"
+        },
         "max_tokens": {
+          "anyOf": [
+            {
+              "maximum": 1048576,
+              "minimum": -1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": 256,
-          "maximum": 32768,
-          "minimum": 1,
-          "title": "Max Tokens",
-          "type": "integer"
+          "title": "Max Tokens"
         },
         "repeat_penalty": {
           "default": 1.1,
