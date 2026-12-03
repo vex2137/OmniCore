@@ -182,8 +182,8 @@ Download this file onto the backend computer?</string>
   <string name="importing_model_progress">Importing %1$s (%2$d%%)</string>
   <string name="model_loaded_badge">Loaded</string>
   <string name="selected_model">Selected</string>
-  <string name="export_diagnostics">Copy diagnostics</string>
-  <string name="diagnostics_copied">Diagnostics copied</string>
+  <string name="export_diagnostics">Copy report</string>
+  <string name="diagnostics_copied">Report copied</string>
   <string name="unified_memory_not_vram">Unified system RAM (no dedicated VRAM)</string>
   <string name="gpu_vendor">GPU vendor</string>
   <string name="error_gpu">The backend could not use GPU. Select Auto for CPU fallback, or check engine diagnostics on the computer.</string>
@@ -191,5 +191,28 @@ Download this file onto the backend computer?</string>
   <string name="stats_hide_details">Hide</string>
   <string name="kv_cache">KV cache quantization</string>
   <string name="max_tokens_unlimited">Empty = model maximum</string>
+  <string name="copy_code">Copy</string>
+  <string name="copied">Copied</string>
+  <string name="paste">Paste</string>
+  <string name="show_token">Show token</string>
+  <string name="hide_token">Hide token</string>
+  <string name="connection_section">Backend connection</string>
+  <string name="appearance_section">Appearance &amp; language</string>
+  <string name="mode_on_device_sub">Offline GGUF · CPU / Vulkan</string>
+  <string name="mode_remote_sub">LAN / HTTPS desktop server</string>
+  <string name="trusted_lan_sub">Allow plain HTTP on private LAN or adb reverse</string>
+  <string name="clear_token_sub">Remove encrypted token from Keystore on save</string>
+  <string name="quick_params">Generation parameters</string>
+  <string name="model_max_chip">Model max</string>
+  <string name="metric_models">Models</string>
+  <string name="metric_engine">Engine</string>
+  <string name="metric_chats">Chats</string>
+  <string name="metric_mode">Mode</string>
+  <string name="tab_all">All</string>
+  <string name="tab_registered">Registered</string>
+  <string name="tab_hub">Hub &amp; Downloads</string>
+  <string name="open_chat">Open chat</string>
+  <string name="chat_empty_hint">Start a conversation with your local or remote model.</string>
+  <string name="about_section">About</string>
   <string name="launcher_name">OmniCore</string>
 </resources>

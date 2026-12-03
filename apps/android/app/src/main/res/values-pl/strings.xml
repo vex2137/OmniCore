@@ -182,8 +182,8 @@ Pobrać ten plik na komputer backendu?</string>
   <string name="importing_model_progress">Importowanie %1$s (%2$d%%)</string>
   <string name="model_loaded_badge">Załadowany</string>
   <string name="selected_model">Wybrany</string>
-  <string name="export_diagnostics">Kopiuj diagnostykę</string>
-  <string name="diagnostics_copied">Skopiowano diagnostykę</string>
+  <string name="export_diagnostics">Kopiuj raport</string>
+  <string name="diagnostics_copied">Skopiowano raport</string>
   <string name="unified_memory_not_vram">Współdzielony RAM systemu (brak dedykowanego VRAM)</string>
   <string name="gpu_vendor">Producent GPU</string>
   <string name="error_gpu">Backend nie mógł użyć GPU. Wybierz Auto dla fallback CPU lub sprawdź diagnostykę silnika na komputerze.</string>
@@ -191,5 +191,28 @@ Pobrać ten plik na komputer backendu?</string>
   <string name="stats_hide_details">Ukryj</string>
   <string name="kv_cache">Kwantyzacja pamięci KV</string>
   <string name="max_tokens_unlimited">Puste = maksimum modelu</string>
+  <string name="copy_code">Kopiuj</string>
+  <string name="copied">Skopiowano</string>
+  <string name="paste">Wklej</string>
+  <string name="show_token">Pokaż token</string>
+  <string name="hide_token">Ukryj token</string>
+  <string name="connection_section">Połączenie z backendem</string>
+  <string name="appearance_section">Wygląd i język</string>
+  <string name="mode_on_device_sub">Offline GGUF · CPU / Vulkan</string>
+  <string name="mode_remote_sub">Serwer LAN / HTTPS na komputerze</string>
+  <string name="trusted_lan_sub">Zezwól na HTTP w prywatnym LAN lub adb reverse</string>
+  <string name="clear_token_sub">Usuń zaszyfrowany token z Keystore przy zapisie</string>
+  <string name="quick_params">Parametry generowania</string>
+  <string name="model_max_chip">Max modelu</string>
+  <string name="metric_models">Modele</string>
+  <string name="metric_engine">Silnik</string>
+  <string name="metric_chats">Rozmowy</string>
+  <string name="metric_mode">Tryb</string>
+  <string name="tab_all">Wszystkie</string>
+  <string name="tab_registered">Zarejestrowane</string>
+  <string name="tab_hub">Katalog i pobrania</string>
+  <string name="open_chat">Otwórz czat</string>
+  <string name="chat_empty_hint">Rozpocznij rozmowę z lokalnym lub zdalnym modelem AI.</string>
+  <string name="about_section">O aplikacji</string>
   <string name="launcher_name">OmniCore</string>
 </resources>

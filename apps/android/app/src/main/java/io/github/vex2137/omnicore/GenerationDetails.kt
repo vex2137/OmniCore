@@ -36,6 +36,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.vex2137.omnicore.ui.theme.LocalOmniPalette
+import io.github.vex2137.omnicore.ui.theme.tabular
 
 internal data class StatEntry(val label: String, val value: String)
 
@@ -150,35 +152,47 @@ fun GenerationDetails(s: GenerationStatistics, isStreaming: Boolean = false) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val detailsLabel = stringResource(R.string.stats_details)
     val hideLabel = stringResource(R.string.stats_hide_details)
+    val palette = LocalOmniPalette.current
 
     Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-        Spacer(Modifier.height(2.dp))
+        HorizontalDivider(color = palette.border)
+        Spacer(Modifier.height(6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = compactParts.joinToString(" · "),
-                modifier = Modifier.weight(1f).testTag("stats_compact"),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = palette.surfaceInput,
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.weight(1f, fill = false),
+            ) {
+                Text(
+                    text = compactParts.joinToString(" · "),
+                    modifier =
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("stats_compact"),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = palette.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.weight(1f))
             if (entries.isNotEmpty()) {
                 TextButton(
                     onClick = { expanded = !expanded },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     modifier =
-                        Modifier.testTag("stats_toggle").semantics {
+                        Modifier.height(30.dp).testTag("stats_toggle").semantics {
                             stateDescription = if (expanded) hideLabel else detailsLabel
                         },
                 ) {
                     Text(
                         text = if (expanded) hideLabel else detailsLabel,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
                     )
                     Spacer(Modifier.width(2.dp))
                     Icon(
@@ -186,6 +200,7 @@ fun GenerationDetails(s: GenerationStatistics, isStreaming: Boolean = false) {
                             if (expanded) Icons.Default.KeyboardArrowUp
                             else Icons.Default.KeyboardArrowDown,
                         contentDescription = null,
+                        tint = palette.accent,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -193,14 +208,14 @@ fun GenerationDetails(s: GenerationStatistics, isStreaming: Boolean = false) {
         }
         AnimatedVisibility(visible = expanded && entries.isNotEmpty()) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("stats_expanded_panel"),
+                shape = RoundedCornerShape(12.dp),
+                color = palette.surfaceInput,
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("stats_expanded_panel"),
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     entries.forEach { entry ->
                         Row(
@@ -211,13 +226,13 @@ fun GenerationDetails(s: GenerationStatistics, isStreaming: Boolean = false) {
                             Text(
                                 text = entry.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = palette.textMuted,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
                                 text = entry.value,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = palette.textPrimary,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
