@@ -316,9 +316,14 @@
                   <div class="field">
                     <div class="field-row-between">
                       <label for="img-model-select" data-i18n="images.model_label">Image Model</label>
-                      <button id="btn-scan-img-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                      <div class="toolbar-group">
+                        <button id="btn-img-manage-dirs" class="btn btn-xs btn-ghost" type="button" data-i18n="images.manage_dirs_btn">Add Folder / Import Model</button>
+                        <button id="btn-scan-img-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                      </div>
                     </div>
                     <select id="img-model-select" class="select"></select>
+                    <div id="img-scan-dirs-bar" class="img-dirs-bar"></div>
+                    <div id="img-model-comp-badges" class="img-comp-badges" hidden></div>
                   </div>
 
                   <div class="field">
@@ -706,6 +711,14 @@
                   <button id="btn-open-hw-vram" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_idle_edit">Configure in Hardware</button>
                 </div>
 
+                <div class="field">
+                  <div class="field-row-between">
+                    <span class="section-kicker" data-i18n="settings.img_dirs_title">Image Model Scan Directories</span>
+                    <button id="btn-set-manage-img-dirs" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_dirs_manage">Manage Directories</button>
+                  </div>
+                  <div id="set-img-dirs-list" class="img-dirs-bar"></div>
+                </div>
+
                 <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
               </form>
             </div>
@@ -795,6 +808,81 @@
             <a id="btn-lightbox-download" class="btn btn-primary" download data-i18n="lightbox.download">Download PNG</a>
             <button id="btn-lightbox-delete" class="btn btn-danger" type="button" data-i18n="lightbox.delete">Delete</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Model Directories & Multi-Component Config Modal -->
+  <div id="img-model-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-label="Image Models and Scan Directories">
+    <div class="card img-modal-dialog">
+      <div class="card-header">
+        <h2 data-i18n="images.modal_title">Image Models & Scan Directories</h2>
+        <button id="btn-close-img-modal" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="img-modal-body">
+        <div class="stack-sm">
+          <span class="section-kicker" data-i18n="images.dirs_section">Scan Directories</span>
+          <p class="muted-text" data-i18n="images.dirs_desc">OmniCore scans these directories and 1-level subfolders (auto-pairing FLUX.1 / FLUX.2-klein / Z-Image encoders & VAE).</p>
+          <div id="img-modal-dirs-list" class="card-list"></div>
+          <form id="img-add-dir-form" class="inline-form">
+            <input id="img-add-dir-path" class="input input-sm" type="text" data-i18n-placeholder="images.add_dir_placeholder" placeholder="/home/user/models/image_models" required />
+            <button id="btn-img-browse-dir" class="btn btn-sm btn-ghost" type="button" data-i18n="agents.browse">Browse…</button>
+            <button class="btn btn-sm btn-primary" type="submit" data-i18n="images.add_dir_btn">Add Folder & Scan</button>
+          </form>
+        </div>
+
+        <hr class="modal-divider" />
+
+        <div class="stack-sm">
+          <span class="section-kicker" data-i18n="images.components_section">Import or Configure Multi-Component Model</span>
+          <p class="muted-text" data-i18n="images.components_desc">Single-file SDXL/SD1.5 checkpoints work directly. For FLUX.2-klein, FLUX.1, or Z-Image, set companion --llm / --t5xxl / --clip_l / --vae paths.</p>
+          <form id="img-components-form" class="stack-sm">
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="img-comp-path" data-i18n="images.comp_model_path">Diffusion Model / Checkpoint Path</label>
+                <input id="img-comp-path" class="input input-sm" type="text" placeholder="/path/to/flux2-klein.gguf" required />
+              </div>
+              <div class="field">
+                <label for="img-comp-arch" data-i18n="images.comp_arch">Architecture</label>
+                <select id="img-comp-arch" class="select input-sm">
+                  <option value="">Auto</option>
+                  <option value="sdxl">SDXL</option>
+                  <option value="sd15">SD 1.5</option>
+                  <option value="sd3">SD 3 / 3.5</option>
+                  <option value="flux">FLUX.1</option>
+                  <option value="flux2">FLUX.2-klein</option>
+                  <option value="z-image">Z-Image</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="img-comp-llm" data-i18n="images.comp_llm">LLM Text Encoder (--llm, FLUX.2 / Z-Image)</label>
+                <input id="img-comp-llm" class="input input-sm" type="text" placeholder="/path/to/qwen3-4b.gguf" />
+              </div>
+              <div class="field">
+                <label for="img-comp-vae" data-i18n="images.comp_vae">VAE Path (--vae)</label>
+                <input id="img-comp-vae" class="input input-sm" type="text" placeholder="/path/to/ae.safetensors" />
+              </div>
+              <div class="field">
+                <label for="img-comp-t5xxl" data-i18n="images.comp_t5xxl">T5-XXL Encoder (--t5xxl, FLUX.1 / SD3)</label>
+                <input id="img-comp-t5xxl" class="input input-sm" type="text" placeholder="/path/to/t5xxl.safetensors" />
+              </div>
+              <div class="field">
+                <label for="img-comp-clip-l" data-i18n="images.comp_clip_l">CLIP-L Encoder (--clip_l, FLUX.1 / SD3)</label>
+                <input id="img-comp-clip-l" class="input input-sm" type="text" placeholder="/path/to/clip_l.safetensors" />
+              </div>
+            </div>
+            <label class="checkbox-label checkbox-compact">
+              <input id="img-comp-split" type="checkbox" />
+              <span data-i18n="images.comp_split_mode">Use --diffusion-model flag (split weights: FLUX / Z-Image / SD3 GGUF)</span>
+            </label>
+            <div class="toolbar-group">
+              <button id="btn-img-comp-save" class="btn btn-sm btn-primary" type="submit" data-i18n="images.comp_save">Save Components for Selected Model</button>
+              <button id="btn-img-comp-import" class="btn btn-sm btn-ghost" type="button" data-i18n="images.comp_import_btn">Import New Model</button>
+            </div>
+          </form>
         </div>
       </div>
     </div>

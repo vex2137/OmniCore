@@ -132,6 +132,10 @@ class ImageModelRecord(WireModel):
     size_bytes: int = Field(ge=0)
     location: str = Field(min_length=1, max_length=4096)
     vae_path: str | None = Field(default=None, max_length=4096)
+    llm_path: str | None = Field(default=None, max_length=4096)
+    t5xxl_path: str | None = Field(default=None, max_length=4096)
+    clip_l_path: str | None = Field(default=None, max_length=4096)
+    use_diffusion_model: bool = False
     metadata: dict = Field(default_factory=dict)
     created_at: str
 
@@ -140,7 +144,32 @@ class ImageModelImport(WireModel):
     path: str = Field(min_length=1, max_length=4096)
     name: str | None = Field(default=None, max_length=256)
     architecture: str | None = Field(default=None, max_length=64)
+    vae_path: str | None = Field(default=None, max_length=4096)
+    llm_path: str | None = Field(default=None, max_length=4096)
+    t5xxl_path: str | None = Field(default=None, max_length=4096)
+    clip_l_path: str | None = Field(default=None, max_length=4096)
+    use_diffusion_model: bool | None = None
     refresh_existing: bool = False
+
+
+class ImageModelUpdate(WireModel):
+    name: str | None = Field(default=None, min_length=1, max_length=256)
+    architecture: str | None = Field(default=None, min_length=1, max_length=64)
+    vae_path: str | None = Field(default=None, max_length=4096)
+    llm_path: str | None = Field(default=None, max_length=4096)
+    t5xxl_path: str | None = Field(default=None, max_length=4096)
+    clip_l_path: str | None = Field(default=None, max_length=4096)
+    use_diffusion_model: bool | None = None
+
+
+class ImageDirectoryRequest(WireModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class ImageDirectoriesResponse(WireModel):
+    directories: list[str]
+    default_directory: str
+    removable: list[str]
 
 
 class ImageParameters(WireModel):

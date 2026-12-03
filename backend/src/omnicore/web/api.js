@@ -188,10 +188,10 @@ export class OmniClient {
   listAgentFolders(convId) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/folders`);
   }
-  grantAgentFolder(convId, path) {
+  grantAgentFolder(convId, path, allowWrite = true) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/folders`, {
       method: "POST",
-      body: { path, confirmed: true, allow_write: true, subfolders: true, persistent: true },
+      body: { path, confirmed: true, allow_write: Boolean(allowWrite), subfolders: true, persistent: true },
     });
   }
   revokeAgentFolder(convId, grantId) {
@@ -204,6 +204,12 @@ export class OmniClient {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/runs`, {
       method: "POST",
       body,
+    });
+  }
+  retryAgentRun(runId, parameters = null) {
+    return this.request(`/api/v1/agents/runs/${encodeURIComponent(runId)}/retry`, {
+      method: "POST",
+      body: parameters ? { parameters } : {},
     });
   }
   listAgentRuns(convId) {
@@ -230,10 +236,21 @@ export class OmniClient {
 
   // Image Generation
   imageEngines() { return this.request("/api/v1/images/engines"); }
+  listImageDirectories() { return this.request("/api/v1/images/directories"); }
+  addImageDirectory(path) {
+    return this.request("/api/v1/images/directories", { method: "POST", body: { path } });
+  }
+  removeImageDirectory(path) {
+    return this.request(`/api/v1/images/directories?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+  }
   listImageModels() { return this.request("/api/v1/images/models"); }
   scanImageModels() { return this.request("/api/v1/images/models/scan", { method: "POST" }); }
-  importImageModel(path) {
-    return this.request("/api/v1/images/models/import", { method: "POST", body: { path } });
+  importImageModel(pathOrPayload) {
+    const body = typeof pathOrPayload === "string" ? { path: pathOrPayload } : pathOrPayload;
+    return this.request("/api/v1/images/models/import", { method: "POST", body });
+  }
+  updateImageModel(id, body) {
+    return this.request(`/api/v1/images/models/${encodeURIComponent(id)}`, { method: "PUT", body });
   }
   deleteImageModel(id) {
     return this.request(`/api/v1/images/models/${encodeURIComponent(id)}`, { method: "DELETE" });

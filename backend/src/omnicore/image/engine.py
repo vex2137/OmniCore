@@ -258,13 +258,27 @@ class StableDiffusionEngine:
         output_path: Path,
     ) -> list[str]:
         args: list[str] = []
-        # Flux / SD3 GGUF files use --diffusion-model, monolithic checkpoints use -m
-        if model.format == "gguf" and model.architecture in {"flux", "sd3"}:
+        # Multi-component models (FLUX.1/FLUX.2-klein/Z-Image/SD3 GGUF) use --diffusion-model
+        use_split = bool(
+            model.use_diffusion_model
+            or model.llm_path
+            or model.t5xxl_path
+            or model.clip_l_path
+            or model.architecture in {"flux2", "z-image"}
+            or (model.format == "gguf" and model.architecture in {"flux", "sd3"})
+        )
+        if use_split:
             args += ["--diffusion-model", str(model_path)]
         else:
             args += ["-m", str(model_path)]
         if model.vae_path:
             args += ["--vae", model.vae_path]
+        if model.llm_path:
+            args += ["--llm", model.llm_path]
+        if model.t5xxl_path:
+            args += ["--t5xxl", model.t5xxl_path]
+        if model.clip_l_path:
+            args += ["--clip_l", model.clip_l_path]
         args += [
             "-p",
             params.prompt,

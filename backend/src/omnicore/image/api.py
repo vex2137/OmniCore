@@ -20,12 +20,15 @@ from omnicore.image.models import ImageModelManager
 from omnicore.image.store import ImageStore
 from omnicore.image.types import (
     IMAGE_TERMINAL,
+    ImageDirectoriesResponse,
+    ImageDirectoryRequest,
     ImageEngineDiagnostic,
     ImageError,
     ImageGenerationRecord,
     ImageGenerationRequest,
     ImageModelImport,
     ImageModelRecord,
+    ImageModelUpdate,
     ImageRecord,
     ImageStats,
 )
@@ -93,6 +96,24 @@ def image_routes(service: ImageService) -> APIRouter:
             candidates=service.engine.candidates,
         )
 
+    @router.get("/directories", response_model=ImageDirectoriesResponse)
+    def list_directories():
+        return ImageDirectoriesResponse.model_validate(service.models.scan_directories())
+
+    @router.post("/directories", response_model=ImageDirectoriesResponse, status_code=201)
+    async def add_directory(body: ImageDirectoryRequest):
+        def _add_and_scan():
+            dirs = service.models.add_scan_directory(Path(body.path))
+            service.models.scan(import_all_roots=True)
+            return dirs
+
+        return ImageDirectoriesResponse.model_validate(await run_in_threadpool(_add_and_scan))
+
+    @router.delete("/directories", response_model=ImageDirectoriesResponse)
+    async def remove_directory(path: str = Query(min_length=1, max_length=4096)):
+        dirs = await run_in_threadpool(service.models.remove_scan_directory, Path(path))
+        return ImageDirectoriesResponse.model_validate(dirs)
+
     @router.get("/models", response_model=list[ImageModelRecord])
     def list_models(query: str = Query(default="", max_length=256)):
         service.models.scan(import_all_roots=False)
@@ -109,7 +130,29 @@ def image_routes(service: ImageService) -> APIRouter:
             Path(body.path),
             name=body.name,
             architecture=body.architecture,
+            vae_path=body.vae_path,
+            llm_path=body.llm_path,
+            t5xxl_path=body.t5xxl_path,
+            clip_l_path=body.clip_l_path,
+            use_diffusion_model=body.use_diffusion_model,
             refresh_existing=body.refresh_existing,
+        )
+
+    @router.put("/models/{model_id}", response_model=ImageModelRecord)
+    async def update_model(model_id: str, body: ImageModelUpdate):
+        if service.generations.active_for(model_id=model_id):
+            raise ImageError("conversation_busy", 409)
+        return await run_in_threadpool(
+            service.models.update_model,
+            model_id,
+            name=body.name,
+            architecture=body.architecture,
+            vae_path=body.vae_path,
+            llm_path=body.llm_path,
+            t5xxl_path=body.t5xxl_path,
+            clip_l_path=body.clip_l_path,
+            use_diffusion_model=body.use_diffusion_model,
+            fields_set=set(body.model_fields_set),
         )
 
     @router.delete("/models/{model_id}", response_model=dict[str, str])

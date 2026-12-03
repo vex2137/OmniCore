@@ -35,6 +35,12 @@ IMAGE_MIGRATIONS = (
     );
     CREATE INDEX IF NOT EXISTS image_gallery_created ON image_gallery(created_at DESC);
     """,
+    """
+    CREATE TABLE IF NOT EXISTS image_model_dirs (
+        path TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL
+    );
+    """,
 )
 
 
@@ -135,6 +141,25 @@ class ImageStore:
             cursor = connection.execute("DELETE FROM image_models WHERE id=?", (model_id,))
             if cursor.rowcount == 0:
                 raise ImageError("not_found", 404)
+
+    def scan_dirs(self) -> list[str]:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                "SELECT path FROM image_model_dirs ORDER BY created_at ASC, path ASC"
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def add_scan_dir(self, path: str, created_at: str) -> None:
+        with self.db.connect() as connection, connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO image_model_dirs(path, created_at) VALUES(?, ?)",
+                (path, created_at),
+            )
+
+    def remove_scan_dir(self, path: str) -> bool:
+        with self.db.connect() as connection, connection:
+            cursor = connection.execute("DELETE FROM image_model_dirs WHERE path=?", (path,))
+        return cursor.rowcount > 0
 
     def save_job(self, record: ImageGenerationRecord) -> None:
         with self.db.connect() as connection, connection:

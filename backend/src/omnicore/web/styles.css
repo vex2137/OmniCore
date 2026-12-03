@@ -1052,21 +1052,23 @@ body {
   flex-shrink: 0;
 }
 
-/* Image Studio — viewport-fitted dual-scroll layout on Desktop (>= 1024px) */
+/* Image Studio — viewport-fitted dual-scroll layout on Desktop (>= 1181px) */
 .view-images {
   height: calc(100dvh - var(--topbar-h));
   width: 100%;
   min-width: 0;
   max-width: 100%;
+  box-sizing: border-box;
   padding: 12px 16px;
   overflow: hidden;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
 
 .image-studio-grid {
   display: grid;
-  grid-template-columns: minmax(420px, 1.45fr) minmax(280px, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 14px;
   align-items: stretch;
   max-width: 100%;
@@ -1075,6 +1077,107 @@ body {
   min-width: 0;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+.gallery-card .card-header {
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.img-dirs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.img-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.img-comp-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.img-modal-dialog {
+  width: min(740px, 100%);
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.img-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
+}
+
+.modal-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 2px 0;
+}
+
+.stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#folder-picker-modal {
+  z-index: 110;
+}
+
+/* Inline Agent Folder Permission Request Card in Chat */
+.agent-folder-request-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  background: var(--bg-input);
+}
+
+.agent-folder-request-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.agent-folder-request-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .image-controls-card,
@@ -2280,8 +2383,8 @@ kbd {
   font-weight: 600;
 }
 
-/* Tablet breakpoint */
-@media (max-width: 1023px) {
+/* Tablet & narrow desktop breakpoint (prevents Gallery clipping when sidebar is open) */
+@media (max-width: 1180px) {
   .view-images {
     height: auto;
     flex: 1 1 auto;
@@ -2311,6 +2414,9 @@ kbd {
     overflow-y: visible;
     padding-right: 0;
   }
+}
+
+@media (max-width: 1023px) {
   .lightbox-body {
     grid-template-columns: minmax(0, 1fr);
   }

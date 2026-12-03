@@ -154,10 +154,12 @@ const state = {
   folderPickerCurrent: "",
   folderPickerParent: null,
   folderPickerHome: "",
+  folderPickerOnSelect: null,
   conversations: [],
   activeConvId: null,
   textModels: [],
   imageModels: [],
+  imageDirectories: { directories: [], default_directory: "", removable: [] },
   imageEngine: null,
   gallery: [],
   vram: null,
@@ -743,6 +745,7 @@ function setupKeyboardShortcuts() {
 
     if (e.key === "Escape") {
       if (!$("folder-picker-modal").hidden) closeFolderPicker();
+      else if (!$("img-model-modal").hidden) closeImageModelModal();
       else if (!$("shortcuts-modal").hidden) closeShortcutsModal();
       else if (!$("lightbox").hidden) closeLightbox();
       else if (!$("chat-model-drawer").hidden || !$("chat-instructions-drawer").hidden) {
@@ -1393,14 +1396,20 @@ async function loadFolderPicker(path = "") {
   }
 }
 
-function openFolderPicker() {
+function openFolderPicker(options = {}) {
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  state.folderPickerOnSelect = typeof opts.onSelect === "function" ? opts.onSelect : null;
   $("folder-picker-modal").hidden = false;
-  const initial = $("agent-folder-path").value.trim();
+  const initial =
+    typeof opts.initialPath === "string"
+      ? opts.initialPath.trim()
+      : ($("agent-folder-path")?.value || "").trim();
   loadFolderPicker(initial);
 }
 
 function closeFolderPicker() {
   $("folder-picker-modal").hidden = true;
+  state.folderPickerOnSelect = null;
 }
 
 function flushStreamFrame() {
@@ -1493,7 +1502,89 @@ function buildAgentStepRows(runId, steps, allowApprovalButtons) {
   return list;
 }
 
-function trackAgentRunInline(convId, runId, assistantEl) {
+function buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams) {
+  const defaultPath = snap.requested_folder_path || "";
+  const pathInput = el("input", {
+    type: "text",
+    class: "input input-sm",
+    value: defaultPath,
+    placeholder: "/home/user/project",
+  });
+  const writeCheck = el("input", { type: "checkbox" });
+  writeCheck.checked = true;
+
+  const grantBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    text: i18n.t("agents.folder_req_grant_resume"),
+  });
+  const browseBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-ghost",
+    text: i18n.t("agents.browse"),
+    onclick: () => {
+      openFolderPicker({
+        initialPath: pathInput.value.trim(),
+        onSelect: (chosen) => {
+          pathInput.value = chosen;
+        },
+      });
+    },
+  });
+  const dismissBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-ghost",
+    text: i18n.t("agents.folder_req_dismiss"),
+    onclick: () => card.remove(),
+  });
+
+  grantBtn.addEventListener("click", async () => {
+    const chosen = pathInput.value.trim();
+    if (!chosen) {
+      openFolderPicker({
+        initialPath: "",
+        onSelect: (picked) => {
+          pathInput.value = picked;
+        },
+      });
+      return;
+    }
+    grantBtn.disabled = true;
+    try {
+      await api.grantAgentFolder(convId, chosen, writeCheck.checked);
+      toast(i18n.t("agents.folder_req_resuming"), "success");
+      const resumed = await api.retryAgentRun(runId, sharedParams || null);
+      card.remove();
+      trackAgentRunInline(convId, resumed.id, assistantEl, sharedParams);
+    } catch (err) {
+      grantBtn.disabled = false;
+      toast(err.message, "error");
+    }
+  });
+
+  const card = el("div", { class: "agent-folder-request-card" }, [
+    el("div", { class: "agent-folder-request-title" }, [
+      svgIcon(["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"], 16),
+      el("span", { text: i18n.t("agents.folder_req_title") }),
+    ]),
+    el("p", { class: "muted-text", text: i18n.t("agents.folder_req_desc") }),
+    snap.suggested_folder_name
+      ? el("span", {
+          class: "mono-tag",
+          text: i18n.t("agents.folder_req_suggested", { name: snap.suggested_folder_name }),
+        })
+      : null,
+    el("div", { class: "inline-form" }, [pathInput, browseBtn]),
+    el("label", { class: "checkbox-label checkbox-compact" }, [
+      writeCheck,
+      el("span", { text: i18n.t("agents.folder_req_allow_write") }),
+    ]),
+    el("div", { class: "agent-folder-request-actions" }, [grantBtn, dismissBtn]),
+  ]);
+  return card;
+}
+
+function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null) {
   stopAgentPolling();
   state.activeAgentRunId = runId;
   $("btn-chat-send").disabled = true;
@@ -1553,6 +1644,13 @@ function trackAgentRunInline(convId, runId, assistantEl) {
         assistantEl.insertBefore(details, bubble);
       }
 
+      const folderPermCodes = ["agent_folder_not_granted", "agent_permission_denied", "agent_invalid_grant"];
+      const needsFolderCard = Boolean(
+        snap.needs_folder_grant ||
+          folderPermCodes.includes(snap.error_code) ||
+          steps.some((s) => folderPermCodes.includes(s.error_code))
+      );
+
       if (snap.state === "completed") {
         let finalMsg = null;
         try {
@@ -1567,8 +1665,12 @@ function trackAgentRunInline(convId, runId, assistantEl) {
           // Fallback to empty check below
         }
         bubble.textContent = finalMsg?.content || i18n.t("agents.run_completed_empty");
-        if (snap.needs_folder_grant) {
-          bubble.textContent += `\n\n${i18n.t("agents.needs_folder_hint")}`;
+        if (needsFolderCard) {
+          bubble.append(
+            el("div", { style: "margin-top: 10px" }, [
+              buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams),
+            ])
+          );
         }
         if (meta) {
           updateMessageMeta(
@@ -1580,10 +1682,13 @@ function trackAgentRunInline(convId, runId, assistantEl) {
         playCompletionChime();
       } else if (snap.state === "cancelled") {
         bubble.textContent = i18n.t("agents.run_cancelled");
+      } else if (needsFolderCard) {
+        bubble.textContent = "";
+        bubble.append(buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams));
+        if (meta) updateMessageMeta(meta, snap.statistics || {}, "");
       } else {
         const code = snap.error_code || snap.state;
-        const hint = snap.needs_folder_grant ? `\n\n${i18n.t("agents.needs_folder_hint")}` : "";
-        bubble.textContent = `${i18n.t("agents.run_failed", { code })}${hint}`;
+        bubble.textContent = i18n.t("agents.run_failed", { code });
         if (meta) updateMessageMeta(meta, { ...(snap.statistics || {}), error_code: code }, "");
         toast(i18n.t("agents.run_failed", { code }), "error");
       }
@@ -1737,7 +1842,7 @@ async function handleChatSubmit(e) {
       });
       box.append(assistantEl);
       box.scrollTop = box.scrollHeight;
-      trackAgentRunInline(state.activeConvId, run.id, assistantEl);
+      trackAgentRunInline(state.activeConvId, run.id, assistantEl, sharedParams);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -2164,11 +2269,118 @@ function closeLightbox() {
   state.lightboxImage = null;
 }
 
+function renderImageDirectories() {
+  const dirs = state.imageDirectories?.directories || [];
+  const defaultDir = state.imageDirectories?.default_directory || "";
+  const removable = new Set(state.imageDirectories?.removable || []);
+
+  for (const barId of ["img-scan-dirs-bar", "set-img-dirs-list"]) {
+    const bar = $(barId);
+    if (!bar) continue;
+    bar.textContent = "";
+    if (!dirs.length) continue;
+    if (barId === "img-scan-dirs-bar") {
+      bar.append(el("span", { text: i18n.t("images.scan_dirs_label") }));
+    }
+    for (const d of dirs) {
+      bar.append(el("span", { class: "img-dir-chip", title: d, text: d }));
+    }
+  }
+
+  const modalList = $("img-modal-dirs-list");
+  if (modalList) {
+    modalList.textContent = "";
+    for (const d of dirs) {
+      const isDefault = d === defaultDir;
+      const canRemove = removable.has(d);
+      modalList.append(
+        el("div", { class: "list-row" }, [
+          el("div", { class: "list-row-main" }, [
+            el("span", { class: "list-row-title mono-tag", text: d }),
+            isDefault
+              ? el("span", { class: "list-row-sub", text: i18n.t("images.dir_default_badge") })
+              : null,
+          ]),
+          canRemove
+            ? el("button", {
+                type: "button",
+                class: "btn btn-xs btn-ghost btn-danger-text",
+                text: i18n.t("models.remove"),
+                onclick: async () => {
+                  try {
+                    state.imageDirectories = await api.removeImageDirectory(d);
+                    renderImageDirectories();
+                    toast(i18n.t("images.dir_removed"));
+                  } catch (err) {
+                    toast(err.message, "error");
+                  }
+                },
+              })
+            : null,
+        ])
+      );
+    }
+  }
+}
+
+function renderSelectedImageModelComponents() {
+  const box = $("img-model-comp-badges");
+  if (!box) return;
+  box.textContent = "";
+  const selId = $("img-model-select")?.value || "";
+  const m = state.imageModels.find((item) => item.id === selId);
+  if (!m) {
+    box.hidden = true;
+    return;
+  }
+  const hasAny = Boolean(m.use_diffusion_model || m.vae_path || m.llm_path || m.t5xxl_path || m.clip_l_path);
+  if (!hasAny) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  if (m.use_diffusion_model) {
+    box.append(el("span", { class: "badge badge-quant", text: "--diffusion-model" }));
+  }
+  const baseName = (p) => String(p || "").split("/").pop();
+  if (m.llm_path) box.append(el("span", { class: "mono-tag", title: m.llm_path, text: `LLM: ${baseName(m.llm_path)}` }));
+  if (m.t5xxl_path) box.append(el("span", { class: "mono-tag", title: m.t5xxl_path, text: `T5: ${baseName(m.t5xxl_path)}` }));
+  if (m.clip_l_path) box.append(el("span", { class: "mono-tag", title: m.clip_l_path, text: `CLIP-L: ${baseName(m.clip_l_path)}` }));
+  if (m.vae_path) box.append(el("span", { class: "mono-tag", title: m.vae_path, text: `VAE: ${baseName(m.vae_path)}` }));
+}
+
+function openImageModelModal() {
+  renderImageDirectories();
+  const selId = $("img-model-select")?.value || "";
+  const m = state.imageModels.find((item) => item.id === selId) || null;
+  $("img-comp-path").value = m?.location || "";
+  $("img-comp-arch").value = m?.architecture && ["sdxl", "sd15", "sd3", "flux", "flux2", "z-image"].includes(m.architecture)
+    ? m.architecture
+    : "";
+  $("img-comp-llm").value = m?.llm_path || "";
+  $("img-comp-vae").value = m?.vae_path || "";
+  $("img-comp-t5xxl").value = m?.t5xxl_path || "";
+  $("img-comp-clip-l").value = m?.clip_l_path || "";
+  $("img-comp-split").checked = Boolean(m?.use_diffusion_model);
+  $("btn-img-comp-save").disabled = !m;
+  $("img-model-modal").hidden = false;
+}
+
+function closeImageModelModal() {
+  $("img-model-modal").hidden = true;
+}
+
 async function refreshImagesView() {
   try {
-    const [engine, models] = await Promise.all([api.imageEngines(), api.listImageModels()]);
+    const [engine, models, dirs] = await Promise.all([
+      api.imageEngines(),
+      api.listImageModels(),
+      api.listImageDirectories().catch(() => state.imageDirectories),
+    ]);
     state.imageEngine = engine;
     state.imageModels = models;
+    if (dirs) state.imageDirectories = dirs;
+    renderImageDirectories();
 
     const sub = $("sd-engine-subtitle");
     if (engine.info.available) {
@@ -2195,16 +2407,18 @@ async function refreshImagesView() {
       modelSel.append(el("option", { value: "", text: i18n.t("images.no_models") }));
     } else {
       for (const m of models) {
+        const compTag = m.use_diffusion_model || m.llm_path || m.t5xxl_path ? " · split" : "";
         modelSel.append(
           el("option", {
             value: m.id,
-            text: `${m.name} (${m.format.toUpperCase()} · ${formatBytes(m.size_bytes)})`,
+            text: `${m.name} (${m.architecture.toUpperCase()} · ${m.format.toUpperCase()} · ${formatBytes(m.size_bytes)}${compTag})`,
           })
         );
       }
       if (prevModel && models.some((m) => m.id === prevModel)) modelSel.value = prevModel;
     }
 
+    renderSelectedImageModelComponents();
     renderImagePresets(engine.presets);
 
     await Promise.all([loadGallery(), refreshVramStatus()]);
@@ -2747,6 +2961,7 @@ async function applySettingsState(prefs) {
   updateModelPill();
   updateRuntimeVramEstimate(false);
   updateImagePresetsHeader();
+  renderImageDirectories();
   if (!$("chat-model-drawer").hidden) renderDrawerModelList();
   renderShortcutsLists();
   updateResolutionReadout();
@@ -2999,8 +3214,85 @@ function bindEvents() {
   $("img-cfg").addEventListener("input", (e) => ($("img-cfg-val").textContent = Number(e.target.value).toFixed(1)));
   $("img-width").addEventListener("input", updateResolutionReadout);
   $("img-height").addEventListener("input", updateResolutionReadout);
-  $("img-model-select").addEventListener("change", () => renderImagePresets(state.imageEngine?.presets));
+  $("img-model-select").addEventListener("change", () => {
+    renderSelectedImageModelComponents();
+    renderImagePresets(state.imageEngine?.presets);
+  });
   $("img-vae-tiling").addEventListener("change", () => renderImagePresets(state.imageEngine?.presets));
+  $("btn-img-manage-dirs").addEventListener("click", openImageModelModal);
+  $("btn-set-manage-img-dirs").addEventListener("click", openImageModelModal);
+  $("btn-close-img-modal").addEventListener("click", closeImageModelModal);
+  $("img-model-modal").addEventListener("click", (e) => {
+    if (e.target === $("img-model-modal")) closeImageModelModal();
+  });
+  $("btn-img-browse-dir").addEventListener("click", () => {
+    openFolderPicker({
+      initialPath: $("img-add-dir-path").value.trim(),
+      onSelect: (chosen) => {
+        $("img-add-dir-path").value = chosen;
+      },
+    });
+  });
+  $("img-add-dir-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const dirPath = $("img-add-dir-path").value.trim();
+    if (!dirPath) return;
+    try {
+      state.imageDirectories = await api.addImageDirectory(dirPath);
+      $("img-add-dir-path").value = "";
+      renderImageDirectories();
+      await refreshImagesView();
+      toast(i18n.t("images.dir_added"), "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  $("img-components-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const selId = $("img-model-select")?.value || "";
+    if (!selId) {
+      toast(i18n.t("images.select_model_error"), "error");
+      return;
+    }
+    const payload = {
+      architecture: $("img-comp-arch").value || undefined,
+      llm_path: $("img-comp-llm").value.trim(),
+      vae_path: $("img-comp-vae").value.trim(),
+      t5xxl_path: $("img-comp-t5xxl").value.trim(),
+      clip_l_path: $("img-comp-clip-l").value.trim(),
+      use_diffusion_model: $("img-comp-split").checked,
+    };
+    try {
+      await api.updateImageModel(selId, payload);
+      await refreshImagesView();
+      closeImageModelModal();
+      toast(i18n.t("images.comp_saved"), "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  $("btn-img-comp-import").addEventListener("click", async () => {
+    const modelPath = $("img-comp-path").value.trim();
+    if (!modelPath) return;
+    const payload = {
+      path: modelPath,
+      architecture: $("img-comp-arch").value || null,
+      llm_path: $("img-comp-llm").value.trim() || null,
+      vae_path: $("img-comp-vae").value.trim() || null,
+      t5xxl_path: $("img-comp-t5xxl").value.trim() || null,
+      clip_l_path: $("img-comp-clip-l").value.trim() || null,
+      use_diffusion_model: $("img-comp-split").checked,
+      refresh_existing: true,
+    };
+    try {
+      await api.importImageModel(payload);
+      await refreshImagesView();
+      closeImageModelModal();
+      toast(i18n.t("images.comp_imported"), "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
   $("btn-rand-seed").addEventListener("click", () => {
     $("img-seed").value = String(Math.floor(Math.random() * 2147483647) + 1);
   });
@@ -3265,10 +3557,13 @@ function bindEvents() {
     if (state.folderPickerParent) loadFolderPicker(state.folderPickerParent);
   });
   $("btn-folder-select").addEventListener("click", () => {
-    if (state.folderPickerCurrent) {
-      $("agent-folder-path").value = state.folderPickerCurrent;
-    }
+    const chosen = state.folderPickerCurrent;
+    const cb = state.folderPickerOnSelect;
     closeFolderPicker();
+    if (chosen) {
+      if (cb) cb(chosen);
+      else $("agent-folder-path").value = chosen;
+    }
   });
 
   // Hardware / VRAM Policy
@@ -3371,13 +3666,18 @@ function bindEvents() {
 
 async function boot() {
   try {
-    const [health, prefs, models, conversations, vram] = await Promise.all([
+    const [health, prefs, models, conversations, vram, imgDirs] = await Promise.all([
       api.health(),
       api.getSettings(),
       api.listTextModels(),
       api.listConversations(),
       api.vramStatus(),
+      api.listImageDirectories().catch(() => state.imageDirectories),
     ]);
+    if (imgDirs) {
+      state.imageDirectories = imgDirs;
+      renderImageDirectories();
+    }
     $("app-version").textContent = "v1.1.0";
     $("app-version").title = `Backend API v${health.version}`;
     await applySettingsState(prefs);
