@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.1.0-rc.1
+## 1.1.0
+
+### Android Native Client (UI/UX Overhaul, Streaming & v1.1 Parity)
+- Overhauled the Jetpack Compose UI with a cohesive obsidian/slate dark & light design system (`OmniTheme`), tabular numerals (`tnum`), top-bar status pill, 2×2 dashboard metrics, sleek Chat header with quick generation parameters bottom sheet, right-aligned user bubbles, native streaming-safe Markdown & syntax-styled code block cards with Copy buttons, Material 3 `Switch` settings rows, human-readable download progress (`MB`/`GB`), and structured hardware telemetry cards.
+- Fixed local on-device GGUF streaming stalls and spurious disconnects by switching `OmniRepository.snapshots()` to `.conflate()`, migrating `LocalLlamaEngine` to OkHttp SSE with 40 ms coalesced deltas and instant `Call.cancel()`, adding a streaming `<think>...</think>` tag splitter (`reasoning_format: "deepseek"`, `reasoning_effort: "none"`), bounding server log memory, and surfacing a `"loading"` state while `llama-server` initializes.
+- Aligned Android `Parameters` and settings with v1.1 (`max_tokens: null` / `-1` for model maximum, `1_048_576` context/token ceiling, KV cache `f16`/`q8_0`/`q4_0`, `gpu_offload_mode`), surfaced HTTP `403 forbidden_host`/`forbidden_origin` clearly instead of masking them as token errors, trimmed pasted API tokens, and bumped Android `versionCode` to `13`.
 
 ### Local Image Generation & VRAM Orchestrator
 - Added centralized Exclusive GPU Mode (`VRAMOrchestrator`) coordinating `llama.cpp` LLM inference and `stable-diffusion.cpp` image generation with verified VRAM release, configurable idle auto-unload, and CUDA OOM prevention.
@@ -14,8 +19,8 @@
 - Added live inline Agent run tracking, step summaries, tool write approvals, and an interactive inline folder-permission request card (`Grant Access & Resume`) directly inside Chat, plus a safe server-side visual Folder Browser modal (`GET /api/v1/files/browse`).
 - Built gap-free 4×2 desktop / 2×4 mobile Image Studio resolution presets with dynamic GPU VRAM detection, live generation step ETA, and responsive Gallery wrapping.
 
-### Provenance & Validation
-- Bumped canonical version to `1.1.0-rc.1` (PEP 440 `1.1.0rc1`, channel `rc`), re-exported `contracts/`, and surfaced safe field-level validation error details without echoing rejected user input values.
+### Provenance, CLI & Validation
+- Promoted canonical version to stable `1.1.0` (channel `stable`), re-exported `contracts/`, surfaced safe field-level validation error details without echoing rejected user input values, and added a startup warning in `omnicore` CLI when listening on `0.0.0.0`/`::` with loopback-only `OMNICORE_ALLOWED_HOSTS`.
 
 ## 1.0.0
 

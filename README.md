@@ -1,11 +1,12 @@
 # OmniCore
 OmniCore is an open-source local AI platform. It provides native Linux and Android clients plus a built-in responsive Desktop & Mobile Web UI for local text and image models.
 
-## OmniCore 1.1.0-rc.1
+## OmniCore 1.1.0
 
-Wydanie kandydujące `1.1.0-rc.1` (Desktop + Backend + wbudowany Web UI):
+Wydanie stabilne `1.1.0` (Linux Desktop + Backend + wbudowany Web UI + natywny Android):
 - **Lokalne Generowanie Obrazów (`stable-diffusion.cpp`) i Orkiestrator VRAM:** tryb wyłączności GPU (`Exclusive GPU Mode`) zapobiegający kolizjom CUDA OOM między LLM i generowaniem obrazów, obsługa modeli wielokomponentowych (`FLUX.2-klein`, `FLUX.1`, `Z-Image` z `--diffusion-model`, `--llm`, `--t5xxl`, `--clip_l`, `--vae`) oraz zarządzanie katalogami skanowania z poziomu interfejsu.
-- **Responsywny Web UI (Desktop & Mobile, PL/EN):** pełnowymiarowy Czat z pigułkami metryk SVG, wysuwanym panelem Model/Runtime/KV Cache (`f16`/`q8_0`/`q4_0`), dokładnym estymatorem VRAM dla modeli hybrydowych/SSM (`LFM2`/`LFM3`, GQA) i limitem kontekstu `n_ctx`/`max_tokens` do `1 048 576` (`Max modelu`), dynamicznymi presetami rozdzielczości 4×2 oraz interaktywnym śledzeniem Agenta z kartą udostępniania folderu w czacie. Szczegóły: [RELEASE_NOTES_1.1.0-rc.1.md](docs/RELEASE_NOTES_1.1.0-rc.1.md).
+- **Responsywny Web UI (Desktop & Mobile, PL/EN):** pełnowymiarowy Czat z pigułkami metryk SVG, wysuwanym panelem Model/Runtime/KV Cache (`f16`/`q8_0`/`q4_0`), dokładnym estymatorem VRAM dla modeli hybrydowych/SSM (`LFM2`/`LFM3`, GQA) i limitem kontekstu `n_ctx`/`max_tokens` do `1 048 576` (`Max modelu`), dynamicznymi presetami rozdzielczości 4×2 oraz interaktywnym śledzeniem Agenta z kartą udostępniania folderu w czacie.
+- **Android (`1.1.0`, `versionCode 13`):** odświeżony ciemny/jasny interfejs Compose spójny z Web UI, natywny renderer Markdown z blokami kodu i kopiowaniem, płynny streaming lokalny GGUF (OkHttp SSE + konflacja bez rozłączania + parsowanie `<think>`), parytet parametrów v1.1 (`max_tokens: null`, KV cache, kontekst do `1 048 576`) oraz czytelna diagnostyka `403 forbidden_host`. Szczegóły: [RELEASE_NOTES_1.1.0.md](docs/RELEASE_NOTES_1.1.0.md).
 
 ## OmniCore 1.0.0
 

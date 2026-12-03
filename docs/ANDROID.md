@@ -4,9 +4,9 @@ Kotlin + Jetpack Compose + Material 3, bez WebView. Aplikacja obsługuje **dwa t
 1. **Lokalny tryb offline na urządzeniu** — uruchamia przypiętą binarkę `llama-server` (`libomnicore_llama.so`, CPU + Vulkan) wyłącznie na `127.0.0.1` z efemerycznym tokenem sesji, importując lokalne pliki GGUF przez SAF.
 2. **Tryb zdalnego backendu** — łączy się z serwerem FastAPI REST/SSE na komputerze. SQLite, kolejka i modele zdalne pozostają na komputerze.
 
-Identyfikator RC: `io.github.vex2137.omnicore.rc`. Wersja: `1.1.0-rc.1`, versionCode 12.
+Identyfikator pakietu: `io.github.vex2137.omnicore.rc`. Wersja: `1.1.0`, versionCode 13.
 Minimalny Android 8.0/API 26 (lokalna inferencja natywna od API 28+), target/compile SDK 36.
-Dystrybucyjny plik: `OmniCore-1.1.0-rc.1-android-arm64.apk`, ABI arm64-v8a. Jest to build **debug/test**,
+Dystrybucyjny plik: `OmniCore-1.1.0-android-arm64.apk`, ABI arm64-v8a. Jest to build **debug/test**,
 podpisany kluczem testowym, nie oficjalnym kluczem produkcyjnym. W APK nie ma
 adresu prywatnego serwera, tokenów użytkownika ani wag modeli.
 
@@ -118,8 +118,8 @@ cd apps/android
 ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest
 cd ../..
 python3 scripts/package_android.py
-sha256sum -c dist/OmniCore-1.1.0-rc.1-android-arm64.apk.sha256
-adb install dist/OmniCore-1.1.0-rc.1-android-arm64.apk
+sha256sum -c dist/OmniCore-1.1.0-android-arm64.apk.sha256
+adb install dist/OmniCore-1.1.0-android-arm64.apk
 ```
 
 Budowanie tworzy oddzielne APK arm64-v8a i x86_64 do emulatora. Skrypt pakowania
