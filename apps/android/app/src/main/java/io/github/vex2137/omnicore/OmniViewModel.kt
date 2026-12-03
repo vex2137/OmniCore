@@ -594,10 +594,7 @@ class OmniViewModel(
                     try {
                         service.snapshots(record.id).collect { snapshot ->
                             if (epoch == current && snapshot.id == record.id) {
-                                mutable.update {
-                                    it.copy(connected = true, reconnecting = false, error = null)
-                                }
-                                accept(snapshot)
+                                accept(snapshot, markConnected = true)
                             }
                         }
                     } catch (e: Exception) {
@@ -622,10 +619,30 @@ class OmniViewModel(
             }
     }
 
-    private fun accept(record: Generation) {
+    private fun accept(record: Generation, markConnected: Boolean = false) {
         val previous = mutable.value.generation
-        if (previous?.id != record.id || !acceptSnapshot(previous, record)) return
-        mutable.update { it.copy(generation = record) }
+        val accepted = previous?.id == record.id && acceptSnapshot(previous, record)
+        if (!accepted) {
+            if (markConnected) {
+                mutable.update {
+                    if (it.connected && !it.reconnecting && it.error == null) it
+                    else it.copy(connected = true, reconnecting = false, error = null)
+                }
+            }
+            return
+        }
+        mutable.update {
+            if (markConnected) {
+                it.copy(
+                    connected = true,
+                    reconnecting = false,
+                    error = null,
+                    generation = record,
+                )
+            } else {
+                it.copy(generation = record)
+            }
+        }
         settings.generationId = if (record.terminal) null else record.id
         if (record.terminal) {
             epoch++

@@ -34,6 +34,7 @@
   <string name="assistant">Assistant</string>
   <string name="copy">Copy response</string>
   <string name="ready">Ready</string>
+  <string name="loading_model">Loading model…</string>
   <string name="running">Generating…</string>
   <string name="queued">Queued</string>
   <string name="completed">Completed</string>
@@ -186,5 +187,7 @@ Download this file onto the backend computer?</string>
   <string name="error_gpu">The backend could not use GPU. Select Auto for CPU fallback, or check engine diagnostics on the computer.</string>
   <string name="stats_details">Details</string>
   <string name="stats_hide_details">Hide</string>
+  <string name="kv_cache">KV cache quantization</string>
+  <string name="max_tokens_unlimited">Empty = model maximum</string>
   <string name="launcher_name">OmniCore</string>
 </resources>

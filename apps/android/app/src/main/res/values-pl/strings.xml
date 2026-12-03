@@ -34,6 +34,7 @@
   <string name="assistant">Asystent</string>
   <string name="copy">Kopiuj odpowiedź</string>
   <string name="ready">Gotowy</string>
+  <string name="loading_model">Ładowanie modelu…</string>
   <string name="running">Generowanie…</string>
   <string name="queued">W kolejce</string>
   <string name="completed">Ukończono</string>
@@ -186,5 +187,7 @@ Pobrać ten plik na komputer backendu?</string>
   <string name="error_gpu">Backend nie mógł użyć GPU. Wybierz Auto dla fallback CPU lub sprawdź diagnostykę silnika na komputerze.</string>
   <string name="stats_details">Szczegóły</string>
   <string name="stats_hide_details">Ukryj</string>
+  <string name="kv_cache">Kwantyzacja pamięci KV</string>
+  <string name="max_tokens_unlimited">Puste = maksimum modelu</string>
   <string name="launcher_name">OmniCore</string>
 </resources>

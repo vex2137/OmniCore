@@ -17,7 +17,11 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel) {
         rememberSaveable(s.parameters) { mutableStateOf(s.parameters.temperature.toString()) }
     var topP by rememberSaveable(s.parameters) { mutableStateOf(s.parameters.topP.toString()) }
     var tokens by
-        rememberSaveable(s.parameters) { mutableStateOf(s.parameters.maxTokens.toString()) }
+        rememberSaveable(s.parameters) {
+            mutableStateOf(
+                s.parameters.maxTokens?.takeIf { it > 0 }?.toString().orEmpty()
+            )
+        }
     var context by
         rememberSaveable(s.parameters) { mutableStateOf(s.parameters.context.toString()) }
     var device by rememberSaveable(s.parameters) { mutableStateOf(s.parameters.device) }
@@ -28,15 +32,23 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel) {
                 else (s.parameters.gpuLayers.takeIf { it > 0 } ?: 99).toString()
             )
         }
+    var kvCache by
+        rememberSaveable(s.parameters) { mutableStateOf(s.parameters.cacheTypeK) }
     val llama = s.models.firstOrNull { it.id == s.selectedModel }?.backend != "ollama"
     var thinking by rememberSaveable(s.parameters) { mutableStateOf(s.parameters.thinking) }
     var prompt by rememberSaveable(s.parameters) { mutableStateOf(s.parameters.systemPrompt) }
     val parsedLayers = gpuLayersText.toIntOrNull()?.coerceIn(0, 999) ?: 0
+    val trimmedTokens = tokens.trim()
+    val parsedMaxTokens =
+        when {
+            trimmedTokens.isEmpty() -> null
+            else -> trimmedTokens.toIntOrNull() ?: 0
+        }
     val parameters =
         s.parameters.copy(
             temperature = temperature.toDoubleOrNull() ?: Double.NaN,
             topP = topP.toDoubleOrNull() ?: Double.NaN,
-            maxTokens = tokens.toIntOrNull() ?: 0,
+            maxTokens = parsedMaxTokens,
             context = context.toIntOrNull() ?: 0,
             systemPrompt = prompt,
             thinking = thinking,
@@ -44,6 +56,15 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel) {
             gpuLayers =
                 if (!llama) s.parameters.gpuLayers
                 else if (device == "cpu") 0 else parsedLayers.takeIf { it > 0 } ?: 99,
+            gpuOffloadMode =
+                if (!llama) s.parameters.gpuOffloadMode
+                else when (device) {
+                    "cpu" -> "cpu"
+                    "auto" -> "auto"
+                    else -> if (parsedLayers >= 99) "max" else "manual"
+                },
+            cacheTypeK = if (llama) kvCache else s.parameters.cacheTypeK,
+            cacheTypeV = if (llama) kvCache else s.parameters.cacheTypeV,
         )
     Text(stringResource(R.string.generation), style = MaterialTheme.typography.titleMedium)
     Text(
@@ -88,6 +109,16 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel) {
                 modifier = Modifier.fillMaxWidth().testTag("parameter_gpu_layers"),
             )
         }
+        Text(stringResource(R.string.kv_cache))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("f16", "q8_0", "q4_0").forEach { mode ->
+                FilterChip(
+                    selected = kvCache == mode,
+                    onClick = { kvCache = mode },
+                    label = { Text(mode.uppercase()) },
+                )
+            }
+        }
     }
     listOf(
             Triple(R.string.temperature, temperature, { value: String -> temperature = value }),
@@ -100,6 +131,10 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel) {
                 value,
                 { update(it.take(16)) },
                 label = { Text(stringResource(label)) },
+                placeholder =
+                    if (label == R.string.max_tokens) {
+                        { Text(stringResource(R.string.max_tokens_unlimited)) }
+                    } else null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth().testTag("parameter_$label"),

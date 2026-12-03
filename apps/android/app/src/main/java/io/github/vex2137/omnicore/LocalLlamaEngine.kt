@@ -5,11 +5,8 @@ import android.os.Build
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.URL
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.Locale
@@ -27,6 +24,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 data class VulkanDeviceInfo(
     val id: String,
@@ -75,6 +77,84 @@ data class LocalGenerationResult(
 class CancelledGenerationFailure(val partial: LocalGenerationResult) : ApiFailure("cancelled")
 
 /**
+ * Splits inline `<think>...</think>` blocks emitted inside `delta.content` across arbitrary
+ * streaming chunk boundaries so reasoning models never leak raw tags into the answer stream.
+ */
+internal class StreamingThinkSplitter {
+    private val pending = StringBuilder()
+    private var inThink = false
+
+    fun push(delta: String): Pair<String, String> {
+        if (delta.isEmpty()) return "" to ""
+        pending.append(delta)
+        val contentOut = StringBuilder()
+        val reasoningOut = StringBuilder()
+        while (pending.isNotEmpty()) {
+            if (!inThink) {
+                val idx = pending.indexOf(OPEN_TAG)
+                if (idx >= 0) {
+                    if (idx > 0) contentOut.append(pending, 0, idx)
+                    pending.delete(0, idx + OPEN_TAG.length)
+                    inThink = true
+                } else {
+                    val hold = partialSuffixLength(pending, OPEN_TAG)
+                    val safeLen = pending.length - hold
+                    if (safeLen > 0) {
+                        contentOut.append(pending, 0, safeLen)
+                        pending.delete(0, safeLen)
+                    }
+                    break
+                }
+            } else {
+                val idx = pending.indexOf(CLOSE_TAG)
+                if (idx >= 0) {
+                    if (idx > 0) reasoningOut.append(pending, 0, idx)
+                    pending.delete(0, idx + CLOSE_TAG.length)
+                    inThink = false
+                } else {
+                    val hold = partialSuffixLength(pending, CLOSE_TAG)
+                    val safeLen = pending.length - hold
+                    if (safeLen > 0) {
+                        reasoningOut.append(pending, 0, safeLen)
+                        pending.delete(0, safeLen)
+                    }
+                    break
+                }
+            }
+        }
+        return contentOut.toString() to reasoningOut.toString()
+    }
+
+    fun flush(): Pair<String, String> {
+        if (pending.isEmpty()) return "" to ""
+        val rest = pending.toString()
+        pending.setLength(0)
+        return if (inThink) "" to rest else rest to ""
+    }
+
+    private fun partialSuffixLength(buf: CharSequence, tag: String): Int {
+        val maxLen = minOf(buf.length, tag.length - 1)
+        for (len in maxLen downTo 1) {
+            var matched = true
+            val start = buf.length - len
+            for (i in 0 until len) {
+                if (buf[start + i] != tag[i]) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) return len
+        }
+        return 0
+    }
+
+    companion object {
+        private const val OPEN_TAG = "<think>"
+        private const val CLOSE_TAG = "</think>"
+    }
+}
+
+/**
  * Manages the pinned on-device llama-server binary (arm64 CPU + Vulkan).
  * Bound strictly to 127.0.0.1 with an ephemeral per-launch API key.
  */
@@ -96,16 +176,28 @@ class LocalLlamaEngine(
 
     private val epoch = AtomicLong(0)
     private val lock = Any()
+    private val logLock = Any()
+
+    private val httpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
 
     @Volatile private var process: Process? = null
     @Volatile private var probeProcess: Process? = null
-    @Volatile private var activeConnection: HttpURLConnection? = null
+    @Volatile private var activeCall: Call? = null
 
     private var loadedModelId: String? = null
     private var loadedModelPath: String? = null
     private var loadedModelName: String? = null
     private var loadedContext: Int = 2048
     private var loadedLayerTarget: Int = 0
+    private var loadedCacheTypeK: String = "f16"
+    private var loadedCacheTypeV: String = "f16"
     private var apiKey: String = ""
     private var endpoint: String = ""
     private var gpuMode: Boolean = false
@@ -116,7 +208,8 @@ class LocalLlamaEngine(
     private var reportedHeapMiB: Long? = null
     private var fallbackReason: String? = null
     private var loadSeconds: Double? = null
-    private var lastLog: String = ""
+    private val logBuffer = ArrayDeque<String>()
+    private var logChars: Int = 0
     private var gpuDiagnostics: GpuDiagnostics? = null
     private var probedDevices: List<VulkanDeviceInfo> = emptyList()
 
@@ -164,6 +257,9 @@ class LocalLlamaEngine(
         contextSize: Int,
         devicePreference: String,
         gpuLayers: Int,
+        cacheTypeK: String = "f16",
+        cacheTypeV: String = "f16",
+        onLoading: (() -> Unit)? = null,
     ) {
         synchronized(lock) {
             val version = epoch.get()
@@ -177,12 +273,15 @@ class LocalLlamaEngine(
                     loadedModelPath == modelFile.absolutePath &&
                     loadedContext == contextSize &&
                     loadedLayerTarget == targetGpuLayers &&
+                    loadedCacheTypeK == cacheTypeK &&
+                    loadedCacheTypeV == cacheTypeV &&
                     ((normalizedMode == "cpu" && !gpuMode) || (normalizedMode != "cpu" && gpuMode))
             ) {
                 return
             }
             if (!isBinaryAvailable()) throw ApiFailure("engine_unavailable")
             if (!modelFile.isFile) throw ApiFailure("model_not_found")
+            onLoading?.invoke()
             fallbackReason = null
 
             if (normalizedMode != "cpu") {
@@ -207,6 +306,8 @@ class LocalLlamaEngine(
                             contextSize = contextSize,
                             vulkanDevice = chosen.id,
                             gpuLayers = targetGpuLayers,
+                            cacheTypeK = cacheTypeK,
+                            cacheTypeV = cacheTypeV,
                             version = version,
                             diag = diag,
                         )
@@ -243,6 +344,8 @@ class LocalLlamaEngine(
                 contextSize = contextSize,
                 vulkanDevice = null,
                 gpuLayers = 0,
+                cacheTypeK = cacheTypeK,
+                cacheTypeV = cacheTypeV,
                 version = version,
                 diag = null,
             )
@@ -255,7 +358,8 @@ class LocalLlamaEngine(
         modelFile: File,
         messages: List<Pair<String, String>>,
         parameters: Parameters,
-        onDelta: (content: String, reasoning: String) -> Unit,
+        onState: (String) -> Unit = {},
+        onDelta: (content: String, reasoning: String, tokensPerSecond: Double?) -> Unit,
     ): LocalGenerationResult {
         val version = epoch.get()
         prepare(
@@ -265,8 +369,12 @@ class LocalLlamaEngine(
             contextSize = parameters.context,
             devicePreference = parameters.device,
             gpuLayers = parameters.gpuLayers,
+            cacheTypeK = parameters.cacheTypeK,
+            cacheTypeV = parameters.cacheTypeV,
+            onLoading = { onState("loading") },
         )
         checkEpoch(version)
+        onState("running")
         return try {
             executeChatStream(messages, parameters, version, onDelta)
         } catch (e: Exception) {
@@ -278,6 +386,7 @@ class LocalLlamaEngine(
                 throw e
             }
             // Safe GPU-to-CPU fallback when Vulkan inference fails before completing.
+            onState("loading")
             synchronized(lock) {
                 gpuDiagnostics?.recordStage("inference")
                 gpuDiagnostics?.fail(
@@ -293,28 +402,33 @@ class LocalLlamaEngine(
                     contextSize = parameters.context,
                     vulkanDevice = null,
                     gpuLayers = 0,
+                    cacheTypeK = parameters.cacheTypeK,
+                    cacheTypeV = parameters.cacheTypeV,
                     version = version,
                     diag = null,
                 )
             }
+            onState("running")
             executeChatStream(messages, parameters, version, onDelta)
         }
     }
 
     fun cancelGeneration() {
         epoch.incrementAndGet()
-        activeConnection?.disconnect()
+        activeCall?.cancel()
     }
 
     fun unload() {
         epoch.incrementAndGet()
-        activeConnection?.disconnect()
+        activeCall?.cancel()
         synchronized(lock) { stopProcess() }
     }
 
     fun close() {
         epoch.incrementAndGet()
-        activeConnection?.disconnect()
+        activeCall?.cancel()
+        httpClient.dispatcher.cancelAll()
+        httpClient.connectionPool.evictAll()
         probeProcess?.destroy()
         synchronized(lock) { stopProcess() }
     }
@@ -323,7 +437,7 @@ class LocalLlamaEngine(
         messages: List<Pair<String, String>>,
         parameters: Parameters,
         version: Long,
-        onDelta: (content: String, reasoning: String) -> Unit,
+        onDelta: (content: String, reasoning: String, tokensPerSecond: Double?) -> Unit,
     ): LocalGenerationResult {
         val payload =
             buildJsonObject {
@@ -340,7 +454,7 @@ class LocalLlamaEngine(
                             }
                         },
                     )
-                    put("max_tokens", parameters.maxTokens)
+                    parameters.maxTokens?.takeIf { it > 0 }?.let { put("max_tokens", it) }
                     put("temperature", parameters.temperature)
                     put("top_p", parameters.topP)
                     put("top_k", parameters.topK)
@@ -352,28 +466,47 @@ class LocalLlamaEngine(
                         "chat_template_kwargs",
                         buildJsonObject { put("enable_thinking", parameters.thinking) },
                     )
+                    put("reasoning_format", "deepseek")
+                    if (!parameters.thinking) put("reasoning_effort", "none")
                 }
                 .toString()
 
-        val conn =
-            (URL("$endpoint/v1/chat/completions").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2000
-                readTimeout = 180_000
-                requestMethod = "POST"
-                doOutput = true
-                setRequestProperty("Authorization", "Bearer $apiKey")
-                setRequestProperty("Content-Type", "application/json")
-            }
-        activeConnection = conn
+        val request =
+            Request.Builder()
+                .url("$endpoint/v1/chat/completions")
+                .header("Authorization", "Bearer $apiKey")
+                .header("Accept", "text/event-stream")
+                .header("Cache-Control", "no-cache")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        val call = httpClient.newCall(request)
+        activeCall = call
+
         val startedNs = System.nanoTime()
+        var lastEmitNs = 0L
+        var emittedAnswer = false
+        var dirty = false
         var ttftSeconds: Double? = null
         var firstAnswerSeconds: Double? = null
         val contentBuf = StringBuilder()
         val reasoningBuf = StringBuilder()
+        val thinkSplitter = StreamingThinkSplitter()
         var streamedChunks = 0
         var finishReason = "stop"
         var usageObj: JsonObject? = null
         var timingsObj: JsonObject? = null
+
+        fun flushSplitter() {
+            val (tailContent, tailReasoning) = thinkSplitter.flush()
+            if (tailContent.isNotEmpty()) {
+                contentBuf.append(tailContent)
+                dirty = true
+            }
+            if (tailReasoning.isNotEmpty()) {
+                reasoningBuf.append(tailReasoning)
+                dirty = true
+            }
+        }
 
         fun snapshotResult(finalFinishReason: String): LocalGenerationResult {
             val totalSeconds = ((System.nanoTime() - startedNs) / 1e9).coerceAtLeast(0.001)
@@ -414,21 +547,19 @@ class LocalLlamaEngine(
         }
 
         try {
-            conn.outputStream.use { it.write(payload.toByteArray(StandardCharsets.UTF_8)) }
-            if (conn.responseCode != 200) {
-                val errText =
-                    runCatching { conn.errorStream?.bufferedReader()?.readText().orEmpty() }
-                        .getOrDefault("")
-                throw ApiFailure(classifyHttpError(errText))
-            }
-            BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use {
-                reader ->
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errText = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                    throw ApiFailure(classifyHttpError(errText))
+                }
+                val source = response.body?.source() ?: throw ApiFailure("empty_response")
                 while (true) {
-                    val line = reader.readLine() ?: break
+                    val line = source.readUtf8Line() ?: break
                     checkEpoch(version)
                     if (!line.startsWith("data:")) continue
                     val raw = line.substring(5).trim()
-                    if (raw == "[DONE]" || raw.isEmpty()) continue
+                    if (raw == "[DONE]") break
+                    if (raw.isEmpty()) continue
                     val chunk = WireJson.parseToJsonElement(raw).jsonObject
                     val choices = chunk["choices"]?.jsonArray
                     if (choices != null && choices.isNotEmpty()) {
@@ -437,17 +568,38 @@ class LocalLlamaEngine(
                         if (delta != null) {
                             val rDelta =
                                 delta["reasoning_content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val cDelta = delta["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (rDelta.isNotEmpty() || cDelta.isNotEmpty()) {
+                            val rawCDelta =
+                                delta["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val (cDelta, inlineRDelta) = thinkSplitter.push(rawCDelta)
+                            val totalRDelta =
+                                if (inlineRDelta.isEmpty()) rDelta
+                                else if (rDelta.isEmpty()) inlineRDelta
+                                else rDelta + inlineRDelta
+                            if (totalRDelta.isNotEmpty() || cDelta.isNotEmpty()) {
                                 streamedChunks++
-                                val elapsed = (System.nanoTime() - startedNs) / 1e9
+                                val nowNs = System.nanoTime()
+                                val elapsed = (nowNs - startedNs) / 1e9
                                 if (ttftSeconds == null) ttftSeconds = elapsed
                                 if (cDelta.isNotEmpty() && firstAnswerSeconds == null) {
                                     firstAnswerSeconds = elapsed
                                 }
-                                reasoningBuf.append(rDelta)
-                                contentBuf.append(cDelta)
-                                onDelta(contentBuf.toString(), reasoningBuf.toString())
+                                if (totalRDelta.isNotEmpty()) reasoningBuf.append(totalRDelta)
+                                if (cDelta.isNotEmpty()) contentBuf.append(cDelta)
+                                dirty = true
+
+                                val firstVisible = lastEmitNs == 0L
+                                val firstAnswerToken = cDelta.isNotEmpty() && !emittedAnswer
+                                val intervalReached = (nowNs - lastEmitNs) >= STREAM_EMIT_INTERVAL_NS
+                                if (firstVisible || firstAnswerToken || intervalReached) {
+                                    if (cDelta.isNotEmpty()) emittedAnswer = true
+                                    lastEmitNs = nowNs
+                                    dirty = false
+                                    val liveTps =
+                                        if (streamedChunks >= 2 && elapsed >= 0.05) {
+                                            streamedChunks / elapsed
+                                        } else null
+                                    onDelta(contentBuf.toString(), reasoningBuf.toString(), liveTps)
+                                }
                             }
                         }
                         choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let {
@@ -458,6 +610,12 @@ class LocalLlamaEngine(
                     chunk["timings"]?.let { if (it is JsonObject) timingsObj = it }
                 }
             }
+            flushSplitter()
+            if (dirty) {
+                val elapsed = ((System.nanoTime() - startedNs) / 1e9).coerceAtLeast(0.001)
+                val liveTps = if (streamedChunks >= 2) streamedChunks / elapsed else null
+                onDelta(contentBuf.toString(), reasoningBuf.toString(), liveTps)
+            }
             if (contentBuf.isEmpty()) {
                 if (reasoningBuf.isNotEmpty() && finishReason == "length") {
                     throw ApiFailure("reasoning_limit_reached")
@@ -466,13 +624,33 @@ class LocalLlamaEngine(
             }
             return snapshotResult(finishReason)
         } catch (e: Exception) {
+            flushSplitter()
             if (epoch.get() != version || (e is ApiFailure && e.code == "cancelled")) {
                 throw CancelledGenerationFailure(snapshotResult("cancelled"))
             }
             throw e
         } finally {
-            conn.disconnect()
-            if (activeConnection === conn) activeConnection = null
+            if (activeCall === call) activeCall = null
+        }
+    }
+
+    private fun appendLogLine(line: String) {
+        synchronized(logLock) {
+            logBuffer.addLast(line)
+            logChars += line.length + 1
+            while (logChars > MAX_LOG_CHARS && logBuffer.isNotEmpty()) {
+                logChars -= logBuffer.removeFirst().length + 1
+            }
+        }
+    }
+
+    private fun readLogBuffer(): String =
+        synchronized(logLock) { logBuffer.joinToString("\n") }
+
+    private fun clearLogBuffer() {
+        synchronized(logLock) {
+            logBuffer.clear()
+            logChars = 0
         }
     }
 
@@ -483,6 +661,8 @@ class LocalLlamaEngine(
         contextSize: Int,
         vulkanDevice: String?,
         gpuLayers: Int,
+        cacheTypeK: String,
+        cacheTypeV: String,
         version: Long,
         diag: GpuDiagnostics?,
     ) {
@@ -495,39 +675,35 @@ class LocalLlamaEngine(
         apiKey = UUID.randomUUID().toString().replace("-", "")
         endpoint = "http://127.0.0.1:$port"
         offloadedLayers = 0
-        lastLog = ""
+        clearLogBuffer()
         val startedNs = System.nanoTime()
 
+        val batchSize = minOf(512, contextSize).coerceAtLeast(64)
+        val ubatchSize = minOf(256, batchSize).coerceAtLeast(32)
         val args =
-            listOf(
-                binary.absolutePath,
-                "--host",
-                "127.0.0.1",
-                "--port",
-                port.toString(),
-                "--api-key",
-                apiKey,
-                "--model",
-                modelFile.absolutePath,
-                "--ctx-size",
-                contextSize.toString(),
-                "--parallel",
-                "1",
-                "--threads",
-                cpuThreads.toString(),
-                "--batch-size",
-                "128",
-                "--ubatch-size",
-                "64",
-                "--no-webui",
-                "-lv",
-                "4",
-                "--n-gpu-layers",
-                if (vulkanDevice == null) "0" else gpuLayers.toString(),
-                "--device",
-                vulkanDevice ?: "none",
-                "--jinja",
-            )
+            buildList {
+                add(binary.absolutePath)
+                add("--host"); add("127.0.0.1")
+                add("--port"); add(port.toString())
+                add("--api-key"); add(apiKey)
+                add("--model"); add(modelFile.absolutePath)
+                add("--ctx-size"); add(contextSize.toString())
+                add("--parallel"); add("1")
+                add("--threads"); add(cpuThreads.toString())
+                add("--batch-size"); add(batchSize.toString())
+                add("--ubatch-size"); add(ubatchSize.toString())
+                add("--no-webui")
+                add("-lv"); add("2")
+                add("--n-gpu-layers"); add(if (vulkanDevice == null) "0" else gpuLayers.toString())
+                add("--device"); add(vulkanDevice ?: "none")
+                add("--jinja")
+                if (cacheTypeK != "f16") {
+                    add("--cache-type-k"); add(cacheTypeK)
+                }
+                if (cacheTypeV != "f16") {
+                    add("--cache-type-v"); add(cacheTypeV)
+                }
+            }
         diag?.recordStage("process-start")
         val builder = ProcessBuilder(args).redirectErrorStream(true)
         binary.parent?.let { builder.environment()["LD_LIBRARY_PATH"] = it }
@@ -542,9 +718,7 @@ class LocalLlamaEngine(
                         var line: String?
                         while (br.readLine().also { line = it } != null) {
                             val text = line!!
-                            synchronized(this) {
-                                lastLog = (lastLog + text + '\n').takeLast(32_000)
-                            }
+                            appendLogLine(text)
                             diag?.line(text)
                             val m = OFFLOAD_PATTERN.matcher(text)
                             if (m.find()) {
@@ -579,13 +753,15 @@ class LocalLlamaEngine(
             loadedModelName = modelName
             loadedContext = contextSize
             loadedLayerTarget = if (vulkanDevice == null) 0 else gpuLayers
+            loadedCacheTypeK = cacheTypeK
+            loadedCacheTypeV = cacheTypeV
             gpuMode = vulkanDevice != null
             gpuConfirmed = false
             loadSeconds = (System.nanoTime() - startedNs) / 1e9
             diag?.loaded(offloadedLayers)
         } catch (e: Exception) {
             if (!p.isAlive) reader.join(500)
-            val detail = synchronized(this) { lastLog }
+            val detail = readLogBuffer()
             stopProcess()
             if (e is ApiFailure && e.code == "cancelled") throw e
             val classified = classifyStartupLog(detail)
@@ -596,17 +772,19 @@ class LocalLlamaEngine(
 
     private fun probeHealth(): Boolean =
         runCatching {
-            val conn =
-                (URL("$endpoint/health").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 500
-                    readTimeout = 1000
-                    setRequestProperty("Authorization", "Bearer $apiKey")
-                }
-            try {
-                conn.responseCode == 200
-            } finally {
-                conn.disconnect()
-            }
+            val req =
+                Request.Builder()
+                    .url("$endpoint/health")
+                    .header("Authorization", "Bearer $apiKey")
+                    .get()
+                    .build()
+            httpClient.newBuilder()
+                .connectTimeout(500, TimeUnit.MILLISECONDS)
+                .readTimeout(1000, TimeUnit.MILLISECONDS)
+                .build()
+                .newCall(req)
+                .execute()
+                .use { it.isSuccessful }
         }.getOrDefault(false)
 
     private fun runProbe(version: Long, diag: GpuDiagnostics? = null): String {
@@ -682,6 +860,9 @@ class LocalLlamaEngine(
     }
 
     companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val STREAM_EMIT_INTERVAL_NS = 40_000_000L
+        private const val MAX_LOG_CHARS = 32_000
         private val OFFLOAD_PATTERN = Pattern.compile("offloaded (\\d+)/\\d+ layers to GPU")
         private val VULKAN_DEVICE_PATTERN =
             Pattern.compile("(?m)^\\s*(Vulkan\\d+):\\s*(.+?)(?:\\s*\\((\\d+)\\s*MiB,\\s*(\\d+)\\s*MiB free\\))?\\s*$")

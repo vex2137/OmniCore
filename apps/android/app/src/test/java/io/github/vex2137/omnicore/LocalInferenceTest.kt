@@ -549,4 +549,204 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             assertFalse(report.contains(dir.absolutePath))
             vm.pause()
         }
+
+    @Test
+    fun streamingThinkSplitterHandlesSplitTagsAcrossChunkBoundaries() {
+        val splitter = StreamingThinkSplitter()
+        val content = StringBuilder()
+        val reasoning = StringBuilder()
+        val chunks = listOf("<th", "ink>step ", "1 + ", "2</th", "ink>Final ", "answer<", "!")
+        for (chunk in chunks) {
+            val (c, r) = splitter.push(chunk)
+            content.append(c)
+            reasoning.append(r)
+        }
+        val (tc, tr) = splitter.flush()
+        content.append(tc)
+        reasoning.append(tr)
+        assertEquals("step 1 + 2", reasoning.toString())
+        assertEquals("Final answer<!", content.toString())
+    }
+
+    @Test
+    fun snapshotsFlowConflatesRapidBurstWithoutDisconnecting() = runBlocking {
+        val fakeRepo =
+            object : OmniRepository {
+                override suspend fun health() = Health("ok")
+                override suspend fun conversations() = emptyList<Conversation>()
+                override suspend fun models() = emptyList<ModelInfo>()
+                override suspend fun engines() = emptyList<EngineDiagnostic>()
+                override suspend fun messages(id: String) = emptyList<Message>()
+                override suspend fun create(title: String, model: String?, parameters: Parameters?) =
+                    error("unused")
+                override suspend fun rename(id: String, title: String) {}
+                override suspend fun selectModel(conversationId: String, modelId: String) {}
+                override suspend fun saveParameters(id: String, parameters: Parameters) {}
+                override suspend fun delete(id: String) {}
+                override suspend fun generate(id: String, payload: GenerationRequest) = error("unused")
+                override suspend fun generation(id: String) = error("unused")
+                override suspend fun cancel(id: String) = error("unused")
+                override suspend fun load(id: String, parameters: Parameters) {}
+                override suspend fun unload(id: String) {}
+                override suspend fun removeModel(id: String) {}
+                override suspend fun importModel(path: String) {}
+                override suspend fun search(query: String) = emptyList<HubRepository>()
+                override suspend fun files(repository: String) = emptyList<RemoteFile>()
+                override suspend fun downloads() = emptyList<Download>()
+                override suspend fun download(file: RemoteFile) = error("unused")
+                override suspend fun cancelDownload(id: String) = error("unused")
+                override suspend fun resumeDownload(id: String) = error("unused")
+                override suspend fun diagnostics() = Diagnostics()
+                override fun close() {}
+
+                override fun watch(
+                    id: String,
+                    snapshot: (Generation) -> Unit,
+                    failure: (String) -> Unit,
+                ): StreamHandle {
+                    // Emit 300 snapshots synchronously (> default 64-slot callbackFlow buffer).
+                    for (seq in 1L..299L) {
+                        snapshot(
+                            Generation(
+                                id = id,
+                                conversationId = "c",
+                                state = "running",
+                                content = "tok-$seq",
+                                sequence = seq,
+                            )
+                        )
+                    }
+                    snapshot(
+                        Generation(
+                            id = id,
+                            conversationId = "c",
+                            state = "completed",
+                            content = "tok-final",
+                            sequence = 300L,
+                        )
+                    )
+                    return StreamHandle {}
+                }
+            }
+
+        val collected = mutableListOf<Generation>()
+        val terminal =
+            kotlinx.coroutines.withTimeout(5_000) {
+                var last: Generation? = null
+                try {
+                    fakeRepo.snapshots("burst-job").collect { snap ->
+                        delay(5)
+                        collected.add(snap)
+                        if (snap.terminal) {
+                            last = snap
+                            throw kotlinx.coroutines.CancellationException("done")
+                        }
+                    }
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                }
+                last
+            }
+        assertNotNull(terminal)
+        assertEquals("completed", terminal!!.state)
+        assertEquals("tok-final", terminal.content)
+        assertEquals(300L, terminal.sequence)
+        assertTrue(collected.size < 300)
+    }
+
+    @Test
+    fun localStreamHandlesInlineThinkTagsUnlimitedMaxTokensAndKvCacheFlags() {
+        val dir = tempDir()
+        val gguf = File(dir, "think-Q4_K_M.gguf")
+        writeFakeGguf(gguf, architecture = "qwen35", name = "Think Qwen", contextLength = 262144)
+
+        val script =
+            File(dir, "libomnicore_llama.so").apply {
+                writeText(
+                    """#!/usr/bin/env python3
+import http.server, json, sys
+
+args = sys.argv[1:]
+if "--list-devices" in args:
+    sys.exit(0)
+def arg(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+port = int(arg("--port", "0"))
+assert arg("--cache-type-k") == "q8_0", f"missing cache-type-k: {args}"
+assert arg("--cache-type-v") == "q4_0", f"missing cache-type-v: {args}"
+print("load_tensors: offloaded 0/12 layers to GPU", flush=True)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(n).decode())
+        assert "max_tokens" not in body, f"expected omitted max_tokens: {body}"
+        assert body.get("reasoning_format") == "deepseek"
+        assert body.get("reasoning_effort") == "none"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        pieces = ["<th", "ink>hidden thought</th", "ink>Clean ", "Answer"]
+        for i, tok in enumerate(pieces):
+            c = {"choices":[{"delta":{"content":tok},"finish_reason":"stop" if i == len(pieces) - 1 else None}]}
+            self.wfile.write(("data: " + json.dumps(c) + "\n\n").encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+""".trimIndent()
+                )
+                setExecutable(true)
+            }
+
+        val engine = LocalLlamaEngine(binaryProvider = { script }, sdkLevel = 36, cpuThreads = 2)
+        val repo = LocalOmniRepository(null, engine, LocalModelStore(dir), LocalConversationStore(dir))
+        runBlocking {
+            repo.importModel(gguf.absolutePath)
+            val model = repo.models().single()
+            val params =
+                Parameters(
+                    device = "cpu",
+                    maxTokens = null,
+                    context = 4096,
+                    thinking = false,
+                    cacheTypeK = "q8_0",
+                    cacheTypeV = "q4_0",
+                )
+            assertTrue(params.valid())
+            val conv = repo.create("Think Test", model.id, params)
+            val job =
+                repo.generate(
+                    conv.id,
+                    GenerationRequest("Hi", "req-think", model.id, params),
+                )
+            val states = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val snaps = java.util.Collections.synchronizedList(mutableListOf<Generation>())
+            val h =
+                repo.watch(
+                    job.id,
+                    {
+                        states.add(it.state)
+                        snaps.add(it)
+                    },
+                    { fail("Unexpected failure: $it") },
+                )
+            val deadline = System.currentTimeMillis() + 15_000
+            while (System.currentTimeMillis() < deadline) {
+                if (snaps.lastOrNull()?.terminal == true) break
+                delay(25)
+            }
+            h.cancel()
+            val finalSnap = snaps.lastOrNull()
+            assertNotNull(finalSnap)
+            assertEquals("completed", finalSnap!!.state)
+            assertEquals("Clean Answer", finalSnap.content)
+            assertEquals("hidden thought", finalSnap.reasoningContent)
+            repo.close()
+        }
+    }
 }

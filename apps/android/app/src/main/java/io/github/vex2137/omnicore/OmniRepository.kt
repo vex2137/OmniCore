@@ -3,6 +3,7 @@ package io.github.vex2137.omnicore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 
 fun interface StreamHandle {
     fun cancel()
@@ -62,15 +63,16 @@ interface OmniRepository {
 
     fun close()
 
-    fun snapshots(id: String): Flow<Generation> = callbackFlow {
-        val source =
-            watch(
-                id,
-                { if (!trySend(it).isSuccess) close(ApiFailure("stream_disconnected")) },
-                { close(ApiFailure(it)) },
-            )
-        awaitClose { source.cancel() }
-    }
+    fun snapshots(id: String): Flow<Generation> =
+        callbackFlow {
+            val source =
+                watch(
+                    id,
+                    { trySend(it) },
+                    { close(ApiFailure(it)) },
+                )
+            awaitClose { source.cancel() }
+        }.conflate()
 }
 
 interface ClientSettings {

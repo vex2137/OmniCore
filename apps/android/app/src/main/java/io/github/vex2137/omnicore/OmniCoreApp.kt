@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -402,9 +403,33 @@ private fun ChatScreen(s: UiState, vm: OmniViewModel) {
         val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
         val viewportHeight by
             remember(scroll) { derivedStateOf { scroll.layoutInfo.viewportSize.height } }
-        LaunchedEffect(messages.size, s.generation?.sequence, viewportHeight) {
+        val isNearBottom by
+            remember(scroll) {
+                derivedStateOf {
+                    val info = scroll.layoutInfo
+                    val total = info.totalItemsCount
+                    if (total == 0) true
+                    else {
+                        val lastVisible = info.visibleItemsInfo.lastOrNull()
+                        lastVisible == null || lastVisible.index >= total - 2
+                    }
+                }
+            }
+        LaunchedEffect(messages.size, s.generation?.id) {
             val count = messages.size + if (s.generation != null) 1 else 0
-            if (count > 0) scroll.animateScrollToItem(count - 1)
+            if (count > 0) scroll.scrollToItem(count - 1)
+        }
+        LaunchedEffect(s.generation?.sequence, viewportHeight) {
+            val count = messages.size + if (s.generation != null) 1 else 0
+            if (count <= 0 || scroll.isScrollInProgress || !isNearBottom) return@LaunchedEffect
+            val info = scroll.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            if (lastVisible != null && lastVisible.index == count - 1) {
+                val overflow = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+                if (overflow > 0) scroll.scrollBy(overflow.toFloat())
+            } else {
+                scroll.scrollToItem(count - 1)
+            }
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().testTag("messages"),
@@ -478,6 +503,7 @@ private fun ChatScreen(s: UiState, vm: OmniViewModel) {
                     stringResource(
                         when (job.state) {
                             "queued" -> R.string.queued
+                            "loading" -> R.string.loading_model
                             "running" -> R.string.running
                             "completed" -> R.string.completed
                             "cancelled" -> R.string.cancelled
@@ -598,7 +624,11 @@ internal fun MessageBubble(
                         Text(reasoningContent, style = MaterialTheme.typography.bodySmall)
                     }
             }
-            SelectionContainer { Text(content, style = MaterialTheme.typography.bodyLarge) }
+            if (isStreaming) {
+                Text(content, style = MaterialTheme.typography.bodyLarge)
+            } else {
+                SelectionContainer { Text(content, style = MaterialTheme.typography.bodyLarge) }
+            }
             statistics?.let { GenerationDetails(it, isStreaming = isStreaming) }
         }
     }

@@ -201,7 +201,6 @@ class LocalOmniRepository(
 
             executor.execute {
                 try {
-                    publish(active, active.generation.copy(state = "running"))
                     val result =
                         engine.streamChat(
                             modelId = model.id,
@@ -209,13 +208,17 @@ class LocalOmniRepository(
                             modelFile = modelFile,
                             messages = promptMessages,
                             parameters = clampedParams,
-                        ) { content, reasoning ->
+                            onState = { nextState ->
+                                publish(active, active.generation.copy(state = nextState))
+                            },
+                        ) { content, reasoning, liveTps ->
                             publish(
                                 active,
                                 active.generation.copy(
                                     state = "running",
                                     content = content,
                                     reasoningContent = reasoning,
+                                    tokensPerSecond = liveTps ?: active.generation.tokensPerSecond,
                                 ),
                             )
                         }
@@ -353,6 +356,8 @@ class LocalOmniRepository(
                     contextSize = clampedCtx,
                     devicePreference = parameters.device,
                     gpuLayers = parameters.gpuLayers,
+                    cacheTypeK = parameters.cacheTypeK,
+                    cacheTypeV = parameters.cacheTypeV,
                 )
                 verifiedModels.add(model.id)
                 unsupportedModels.remove(model.id)

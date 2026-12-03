@@ -289,4 +289,58 @@ class ClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun v11ParametersSupportNullableMaxTokensHighContextAndKvCache() {
+        val conv =
+            WireJson.decodeFromString<Conversation>(
+                """{"id":"c1","title":"v1.1","parameters":{"max_tokens":null,"context_size":262144,"gpu_offload_mode":"auto","cache_type_k":"q8_0","cache_type_v":"q4_0"}}"""
+            )
+        assertNull(conv.parameters.maxTokens)
+        assertEquals(262144, conv.parameters.context)
+        assertEquals("auto", conv.parameters.gpuOffloadMode)
+        assertEquals("q8_0", conv.parameters.cacheTypeK)
+        assertEquals("q4_0", conv.parameters.cacheTypeV)
+        assertTrue(conv.parameters.valid())
+        assertTrue(Parameters(maxTokens = -1, context = 1_048_576).valid())
+        assertFalse(Parameters(maxTokens = 0).valid())
+        assertFalse(Parameters(cacheTypeK = "invalid").valid())
+        assertFalse(Parameters(gpuOffloadMode = "invalid").valid())
+    }
+
+    @Test
+    fun validationErrorPreservesSanitizedDetailWithoutLeakingAuthBodies() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(422)
+                .setBody("""{"error":{"code":"invalid_request","detail":"context_size exceeds limit"}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setBody("""{"error":{"code":"unauthorized","detail":"sensitive auth trace"}}""")
+        )
+        server.start()
+        val api = OmniApi(server.url("/").toString().trimEnd('/'), "test-only-token")
+        try {
+            try {
+                api.models()
+                fail()
+            } catch (e: ApiFailure) {
+                assertEquals("invalid_request", e.code)
+                assertEquals("context_size exceeds limit", e.detail)
+            }
+            try {
+                api.models()
+                fail()
+            } catch (e: ApiFailure) {
+                assertEquals("unauthorized", e.code)
+                assertNull(e.detail)
+            }
+        } finally {
+            api.close()
+            server.shutdown()
+        }
+    }
 }
