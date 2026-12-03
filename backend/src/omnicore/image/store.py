@@ -56,9 +56,7 @@ class ImageStore:
                     "CREATE TABLE IF NOT EXISTS image_schema "
                     "(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL)"
                 )
-                row = connection.execute(
-                    "SELECT version FROM image_schema WHERE id=1"
-                ).fetchone()
+                row = connection.execute("SELECT version FROM image_schema WHERE id=1").fetchone()
                 version = row[0] if row else 0
                 if version > len(IMAGE_MIGRATIONS):
                     raise RuntimeError("Image schema is newer than this backend")

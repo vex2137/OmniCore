@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0-rc.1
+
+### Local Image Generation & VRAM Orchestrator
+- Added centralized Exclusive GPU Mode (`VRAMOrchestrator`) coordinating `llama.cpp` LLM inference and `stable-diffusion.cpp` image generation with verified VRAM release, configurable idle auto-unload, and CUDA OOM prevention.
+- Added multi-component `stable-diffusion.cpp` model support (`FLUX.2-klein`, `FLUX.1`, `Z-Image`, `SD3` GGUF) with `--diffusion-model`, `--llm`, `--t5xxl`, `--clip_l`, and `--vae` companion paths, 1-level subfolder auto-pairing on scan, and manual component configuration in the UI.
+- Added persistent image model scan directory management (`GET/POST/DELETE /api/v1/images/directories`) with safe `$HOME`/`data_dir` path validation and live visibility in the Image Studio and Settings views.
+
+### Responsive Web UI & Chat Workspace
+- Added built-in zero-framework Desktop & Mobile Web UI (`backend/src/omnicore/web/`) with full `en-US` and `pl-PL` parity (`367/367` keys), dark/light themes, real OmniCore SVG branding/favicon, customizable keyboard shortcuts, auto chat naming, and mobile drawer/bottom navigation.
+- Redesigned the Chat workspace with full-width layout, inline SVG icon metric pills (`Model`, `tok/s`, `TTFT`, `Tokens`, `CUDA0`/`CPU`), collapsible Custom Instructions drawer, and LM Studio-style collapsible Model, Quantization & Runtime/KV Cache drawer (`f16`/`q8_0`/`q4_0`).
+- Added accurate hybrid/SSM & GGUF KV cache VRAM estimation (`lfm2`/`lfm3`, `mamba`, `rwkv`, GQA, `sliding_window`), native GGUF `context_length` detection with `"Max modelu"` preset, and raised `context_size` / `max_tokens` ceiling to `1_048_576` with true unlimited `max_tokens: null` / `-1` support.
+- Added live inline Agent run tracking, step summaries, tool write approvals, and an interactive inline folder-permission request card (`Grant Access & Resume`) directly inside Chat, plus a safe server-side visual Folder Browser modal (`GET /api/v1/files/browse`).
+- Built gap-free 4×2 desktop / 2×4 mobile Image Studio resolution presets with dynamic GPU VRAM detection, live generation step ETA, and responsive Gallery wrapping.
+
+### Provenance & Validation
+- Bumped canonical version to `1.1.0-rc.1` (PEP 440 `1.1.0rc1`, channel `rc`), re-exported `contracts/`, and surfaced safe field-level validation error details without echoing rejected user input values.
+
 ## 1.0.0
 
 ### Android

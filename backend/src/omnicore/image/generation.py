@@ -85,21 +85,15 @@ class ImageGenerationManager:
         except asyncio.CancelledError:
             await writer
             raise
-        self.hub.publish(
-            ServerEvent(type="image.updated", task=snapshot.model_dump(mode="json"))
-        )
+        self.hub.publish(ServerEvent(type="image.updated", task=snapshot.model_dump(mode="json")))
 
     async def submit(self, request: ImageGenerationRequest) -> ImageGenerationRecord:
         async with self.submission_lock:
             if len(self.tasks) >= QUEUE_LIMIT:
                 raise ImageError("queue_full", 429)
             model = await asyncio.to_thread(self.store.model, request.model_id)
-            params = ImageParameters.model_validate(
-                request.model_dump(exclude={"model_id"})
-            )
-            resolved_seed = (
-                params.seed if params.seed >= 0 else secrets.randbelow(2**31 - 1) + 1
-            )
+            params = ImageParameters.model_validate(request.model_dump(exclude={"model_id"}))
+            resolved_seed = params.seed if params.seed >= 0 else secrets.randbelow(2**31 - 1) + 1
             now = timestamp()
             record = ImageGenerationRecord(
                 id=uuid.uuid4().hex,
@@ -142,9 +136,7 @@ class ImageGenerationManager:
             await self._persist(record)
 
             keep_warm = self.orchestrator.idle_unload_seconds > 0
-            async with self.orchestrator.use(
-                "image", model_name=model.name, keep_warm=keep_warm
-            ):
+            async with self.orchestrator.use("image", model_name=model.name, keep_warm=keep_warm):
                 self.orchestrator.reset_image_job_peak()
                 record.vram_freed_before_bytes = self.orchestrator.vram_freed_bytes
                 record.state = "loading_model"
@@ -187,9 +179,7 @@ class ImageGenerationManager:
 
                 file_size = output_path.stat().st_size if output_path.is_file() else 0
                 if result.peak_vram_bytes is not None:
-                    self.orchestrator.record_peak_vram(
-                        result.peak_vram_bytes, workload="image"
-                    )
+                    self.orchestrator.record_peak_vram(result.peak_vram_bytes, workload="image")
 
                 image_url = f"/api/v1/images/gallery/{image_id}/file"
                 image_record = ImageRecord(
@@ -295,11 +285,7 @@ class ImageGenerationManager:
 
     def stats(self) -> ImageStats:
         agg = self.store.aggregate_stats()
-        active_tasks = [
-            jid
-            for jid in list(self.tasks)
-            if jid != self._active_job_id
-        ]
+        active_tasks = [jid for jid in list(self.tasks) if jid != self._active_job_id]
         return ImageStats(
             **agg,
             active_job_id=self._active_job_id,

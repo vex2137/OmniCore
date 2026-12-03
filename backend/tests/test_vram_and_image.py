@@ -641,4 +641,3 @@ def test_image_to_text_switch_inherits_desktop_model_roots_and_preserves_file_po
         assert final_text["error_code"] is None
         assert "Cześć" in final_text["content"]
         assert app.state.image.engine.loaded_model is None
-

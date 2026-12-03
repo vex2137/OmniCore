@@ -3678,7 +3678,7 @@ async function boot() {
       state.imageDirectories = imgDirs;
       renderImageDirectories();
     }
-    $("app-version").textContent = "v1.1.0";
+    $("app-version").textContent = "v1.1.0-rc.1";
     $("app-version").title = `Backend API v${health.version}`;
     await applySettingsState(prefs);
     state.textModels = models;

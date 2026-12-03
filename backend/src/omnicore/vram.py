@@ -144,9 +144,7 @@ class VRAMOrchestrator:
 
     def _publish(self) -> None:
         snapshot = self.snapshot_sync()
-        self.hub.publish(
-            ServerEvent(type="vram.updated", task=snapshot.model_dump(mode="json"))
-        )
+        self.hub.publish(ServerEvent(type="vram.updated", task=snapshot.model_dump(mode="json")))
 
     def record_peak_vram(self, vram_bytes: int | None, *, workload: Workload = "image") -> None:
         if vram_bytes is None or vram_bytes <= 0:

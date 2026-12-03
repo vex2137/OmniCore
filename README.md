@@ -1,5 +1,11 @@
 # OmniCore
-OmniCore is an open-source local AI platform. It provides native Linux and Android clients for text models; image generation and other modules are planned.
+OmniCore is an open-source local AI platform. It provides native Linux and Android clients plus a built-in responsive Desktop & Mobile Web UI for local text and image models.
+
+## OmniCore 1.1.0-rc.1
+
+Wydanie kandydujące `1.1.0-rc.1` (Desktop + Backend + wbudowany Web UI):
+- **Lokalne Generowanie Obrazów (`stable-diffusion.cpp`) i Orkiestrator VRAM:** tryb wyłączności GPU (`Exclusive GPU Mode`) zapobiegający kolizjom CUDA OOM między LLM i generowaniem obrazów, obsługa modeli wielokomponentowych (`FLUX.2-klein`, `FLUX.1`, `Z-Image` z `--diffusion-model`, `--llm`, `--t5xxl`, `--clip_l`, `--vae`) oraz zarządzanie katalogami skanowania z poziomu interfejsu.
+- **Responsywny Web UI (Desktop & Mobile, PL/EN):** pełnowymiarowy Czat z pigułkami metryk SVG, wysuwanym panelem Model/Runtime/KV Cache (`f16`/`q8_0`/`q4_0`), dokładnym estymatorem VRAM dla modeli hybrydowych/SSM (`LFM2`/`LFM3`, GQA) i limitem kontekstu `n_ctx`/`max_tokens` do `1 048 576` (`Max modelu`), dynamicznymi presetami rozdzielczości 4×2 oraz interaktywnym śledzeniem Agenta z kartą udostępniania folderu w czacie. Szczegóły: [RELEASE_NOTES_1.1.0-rc.1.md](docs/RELEASE_NOTES_1.1.0-rc.1.md).
 
 ## OmniCore 1.0.0
 

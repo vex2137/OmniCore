@@ -183,9 +183,7 @@ def image_routes(service: ImageService) -> APIRouter:
         response_class=StreamingResponse,
         responses={200: {"content": {"text/event-stream": {}}}},
     )
-    async def stream_generation(
-        job_id: str, request: Request, cancel_on_disconnect: bool = False
-    ):
+    async def stream_generation(job_id: str, request: Request, cancel_on_disconnect: bool = False):
         service.generations.record(job_id)
 
         async def snapshots():

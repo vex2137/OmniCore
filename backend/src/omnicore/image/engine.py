@@ -330,9 +330,7 @@ class StableDiffusionEngine:
             if params.device == "cpu":
                 env["CUDA_VISIBLE_DEVICES"] = ""
             execution_device = (
-                "cpu"
-                if params.device == "cpu" or not self.cuda_supported
-                else "CUDA0"
+                "cpu" if params.device == "cpu" or not self.cuda_supported else "CUDA0"
             )
             if params.device == "cuda" and not self.cuda_supported:
                 raise ImageError("gpu_unavailable", 422)
@@ -439,9 +437,7 @@ class StableDiffusionEngine:
                     raise ImageError("image_generation_failed", 502)
 
                 elapsed = round(time.monotonic() - started, 3)
-                load_sec = (
-                    round(load_done_at - started, 3) if load_done_at is not None else None
-                )
+                load_sec = round(load_done_at - started, 3) if load_done_at is not None else None
                 return ImageRunResult(
                     output_path=output_path,
                     generation_seconds=elapsed,
