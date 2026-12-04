@@ -48,6 +48,23 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def _parse_optional_bool(raw: str | None) -> bool | None:
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized or normalized == "auto":
+        return None
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"Invalid boolean flag value: {raw!r}")
+
+
+_VALID_KV_QUANTS = frozenset({"f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"})
+_VALID_FLASH_ATTN = frozenset({"on", "off", "auto"})
+
+
 @dataclass(frozen=True)
 class RuntimeConfig:
     data_dir: Path
@@ -64,6 +81,23 @@ class RuntimeConfig:
     model_roots: tuple[Path, ...] = ()
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_enabled: bool = True
+    strata_enabled: bool = False
+    strata_url: str = "http://127.0.0.1:8081/v1"
+    strata_preset: str | None = None
+    llama_server_enabled: bool = False
+    llama_server_autostart: bool = False
+    llama_server_binary: Path | None = None
+    llama_server_model: Path | None = None
+    llama_server_host: str = "127.0.0.1"
+    llama_server_port: int = 8081
+    llama_server_gpu_layers: int = 99
+    llama_server_cpu_moe: bool | None = None
+    llama_server_context_size: int = 65536
+    llama_server_cache_type_k: str = "q4_0"
+    llama_server_cache_type_v: str = "q4_0"
+    llama_server_flash_attn: str = "on"
+    llama_server_parallel: int = 1
+    llama_server_no_mmap: bool = True
     hf_token: str | None = field(default=None, repr=False)
     generation_timeout: float = 300
     sd_cli: Path | None = None
@@ -83,6 +117,34 @@ class RuntimeConfig:
             raise ValueError("Image idle unload timeout must be in range 0..3600 seconds")
         if not 1 <= self.image_generation_timeout <= 3600:
             raise ValueError("Image generation timeout must be in range 1..3600 seconds")
+        if not 1 <= self.llama_server_port <= 65535:
+            raise ValueError("llama-server port must be in range 1..65535")
+        if not 0 <= self.llama_server_gpu_layers <= 999:
+            raise ValueError("llama-server GPU layers must be in range 0..999")
+        if not 128 <= self.llama_server_context_size <= 1_048_576:
+            raise ValueError("llama-server context size must be in range 128..1048576")
+        if self.llama_server_cache_type_k not in _VALID_KV_QUANTS:
+            raise ValueError(
+                f"llama-server cache_type_k must be one of {sorted(_VALID_KV_QUANTS)}"
+            )
+        if self.llama_server_cache_type_v not in _VALID_KV_QUANTS:
+            raise ValueError(
+                f"llama-server cache_type_v must be one of {sorted(_VALID_KV_QUANTS)}"
+            )
+        if self.llama_server_flash_attn not in _VALID_FLASH_ATTN:
+            raise ValueError(
+                f"llama-server flash_attn must be one of {sorted(_VALID_FLASH_ATTN)}"
+            )
+        if not 1 <= self.llama_server_parallel <= 64:
+            raise ValueError("llama-server parallel slots must be in range 1..64")
+        if not self.llama_server_host or any(
+            char in self.llama_server_host for char in "/*@?# \t\r\n"
+        ):
+            raise ValueError("llama-server host must be a valid hostname or IP address")
+        if not is_loopback(self.llama_server_host) and not self.allow_remote:
+            raise ValueError(
+                "Non-loopback llama-server binding requires OMNICORE_ALLOW_REMOTE=1"
+            )
         if not is_loopback(self.host) and not self.allow_remote:
             raise ValueError("Non-loopback binding requires OMNICORE_ALLOW_REMOTE=1")
         if self.allow_remote and (not self.api_token or len(self.api_token) < 32):
@@ -105,6 +167,28 @@ class RuntimeConfig:
         for host in self.allowed_hosts:
             if not host or any(char in host for char in "/*@?# "):
                 raise ValueError("Allowed hosts must be explicit hostnames or IP addresses")
+
+    def to_llama_server_config(self):
+        """Build a LlamaServerConfig when a managed llama-server model path is configured."""
+        if self.llama_server_model is None:
+            return None
+        from omnicore.text.llama_server import LlamaServerConfig
+
+        binary = self.llama_server_binary or self.llama_server
+        return LlamaServerConfig(
+            model_path=str(self.llama_server_model),
+            binary_path=str(binary) if binary is not None else None,
+            host=self.llama_server_host,
+            port=self.llama_server_port,
+            gpu_layers=self.llama_server_gpu_layers,
+            cpu_moe=self.llama_server_cpu_moe,
+            context_size=self.llama_server_context_size,
+            cache_type_k=self.llama_server_cache_type_k,
+            cache_type_v=self.llama_server_cache_type_v,
+            flash_attn=self.llama_server_flash_attn,
+            parallel=self.llama_server_parallel,
+            no_mmap=self.llama_server_no_mmap,
+        )
 
     @classmethod
     def from_env(cls) -> "RuntimeConfig":
@@ -149,6 +233,31 @@ class RuntimeConfig:
             model_roots=model_roots,
             ollama_url=os.environ.get("OMNICORE_OLLAMA_URL", "http://127.0.0.1:11434"),
             ollama_enabled=os.environ.get("OMNICORE_OLLAMA_ENABLED", "1") != "0",
+            strata_enabled=os.environ.get("OMNICORE_STRATA_ENABLED", "0") == "1",
+            strata_url=os.environ.get("OMNICORE_STRATA_URL", "http://127.0.0.1:8081/v1"),
+            strata_preset=os.environ.get("OMNICORE_STRATA_PRESET") or None,
+            llama_server_enabled=os.environ.get("OMNICORE_LLAMA_SERVER_ENABLED", "0") == "1",
+            llama_server_autostart=os.environ.get("OMNICORE_LLAMA_SERVER_AUTOSTART", "0") == "1",
+            llama_server_binary=Path(os.environ["OMNICORE_LLAMA_SERVER_BINARY"]).expanduser()
+            if os.environ.get("OMNICORE_LLAMA_SERVER_BINARY")
+            else None,
+            llama_server_model=Path(os.environ["OMNICORE_LLAMA_SERVER_MODEL"]).expanduser()
+            if os.environ.get("OMNICORE_LLAMA_SERVER_MODEL")
+            else None,
+            llama_server_host=os.environ.get("OMNICORE_LLAMA_SERVER_HOST", "127.0.0.1"),
+            llama_server_port=int(os.environ.get("OMNICORE_LLAMA_SERVER_PORT", "8081")),
+            llama_server_gpu_layers=int(os.environ.get("OMNICORE_LLAMA_SERVER_GPU_LAYERS", "99")),
+            llama_server_cpu_moe=_parse_optional_bool(
+                os.environ.get("OMNICORE_LLAMA_SERVER_CPU_MOE")
+            ),
+            llama_server_context_size=int(
+                os.environ.get("OMNICORE_LLAMA_SERVER_CONTEXT_SIZE", "65536")
+            ),
+            llama_server_cache_type_k=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_K", "q4_0"),
+            llama_server_cache_type_v=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_V", "q4_0"),
+            llama_server_flash_attn=os.environ.get("OMNICORE_LLAMA_SERVER_FLASH_ATTN", "on"),
+            llama_server_parallel=int(os.environ.get("OMNICORE_LLAMA_SERVER_PARALLEL", "1")),
+            llama_server_no_mmap=os.environ.get("OMNICORE_LLAMA_SERVER_NO_MMAP", "1") != "0",
             hf_token=os.environ.get("HF_TOKEN"),
             generation_timeout=float(os.environ.get("OMNICORE_GENERATION_TIMEOUT", "300")),
             max_body_bytes=int(os.environ.get("OMNICORE_MAX_BODY_BYTES", "65536")),

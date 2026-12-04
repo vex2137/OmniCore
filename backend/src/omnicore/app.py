@@ -159,6 +159,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
         await run_in_threadpool(db.initialize)
         try:
             await run_in_threadpool(text.initialize)
+            await text.start_managed_engines()
             await run_in_threadpool(image.initialize)
             urls = _startup_urls(config)
             print("\n  OmniCore Web UI ready:", flush=True)

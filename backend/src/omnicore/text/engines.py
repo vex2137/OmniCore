@@ -143,7 +143,7 @@ def client_for(url: str, timeout: float = 30) -> httpx.AsyncClient:
         raise ValueError("Engine URL must not contain a query or fragment")
     return httpx.AsyncClient(
         base_url=url.rstrip("/"),
-        timeout=httpx.Timeout(timeout, connect=3),
+        timeout=httpx.Timeout(timeout, connect=3, read=None),
         trust_env=not is_loopback(parsed.hostname),
         follow_redirects=False,
     )
@@ -946,4 +946,5 @@ class LlamaEngine:
     async def stop(self):
         await self.unload()
 
+from omnicore.text.llama_server import LlamaServerEngine  # noqa: E402, F401
 from omnicore.text.strata import StrataEngine  # noqa: E402, F401

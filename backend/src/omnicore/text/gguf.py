@@ -152,6 +152,8 @@ def read_gguf(stream) -> dict:
                     ".attention.sliding_window",
                     ".shortconv.l_cache",
                     ".embedding_length",
+                    ".expert_count",
+                    ".expert_used_count",
                 )
             )
             item = value(scalar("I"), keep)

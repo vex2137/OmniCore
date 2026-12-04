@@ -27,7 +27,7 @@ from omnicore.text.conversations import (
     MessageRecord,
 )
 from omnicore.text.downloads import DownloadManager, DownloadRecord, HuggingFace, RemoteFile
-from omnicore.text.engines import LlamaEngine, OllamaEngine
+from omnicore.text.engines import LlamaEngine, LlamaServerEngine, OllamaEngine, StrataEngine
 from omnicore.text.files import FilePolicy
 from omnicore.text.generation import (
     TERMINAL,
@@ -35,6 +35,7 @@ from omnicore.text.generation import (
     GenerationRecord,
     GenerationRequest,
 )
+from omnicore.text.llama_server import LlamaServerStatus
 from omnicore.text.models import ModelManager
 from omnicore.text.offload import (
     estimate_kv_cache_bytes,
@@ -42,6 +43,7 @@ from omnicore.text.offload import (
     layout_from_metadata,
 )
 from omnicore.text.store import ModelRecord, TextStore
+from omnicore.text.strata import StrataPresetConfig, list_strata_presets
 from omnicore.text.types import GenerationParameters, TextError
 from omnicore.vram import VRAMStatus
 
@@ -169,6 +171,24 @@ class TextService:
             self.engines["ollama"] = OllamaEngine(
                 config.ollama_url, timeout=config.generation_timeout
             )
+        self.strata: StrataEngine | None = None
+        if config.strata_enabled:
+            self.strata = StrataEngine(config.strata_url, preset=config.strata_preset)
+            self.engines["strata"] = self.strata
+        self.llama_server_engine: LlamaServerEngine | None = None
+        if (
+            config.llama_server_enabled
+            or config.llama_server_autostart
+            or config.llama_server_model is not None
+        ):
+            ls_cfg = config.to_llama_server_config()
+            ls_url = (
+                ls_cfg.endpoint_url
+                if ls_cfg is not None
+                else f"http://{config.llama_server_host}:{config.llama_server_port}/v1"
+            )
+            self.llama_server_engine = LlamaServerEngine(config=ls_cfg, url=ls_url)
+            self.engines["llama-server"] = self.llama_server_engine
         self.downloads = DownloadManager(
             self.store, HuggingFace(config.hf_token), directory, self.models.import_gguf
         )
@@ -189,11 +209,25 @@ class TextService:
                 self._active_text_model_name,
             )
 
+    async def start_managed_engines(self) -> None:
+        if (
+            self.config.llama_server_autostart
+            and self.llama_server_engine is not None
+            and self.llama_server_engine.config is not None
+        ):
+            await self.llama_server_engine.start()
+
     def _active_text_model_name(self) -> str | None:
         model = getattr(self.llama, "model", None)
         proc = getattr(self.llama, "process", None)
         if model and proc is not None and getattr(proc, "returncode", None) is None:
             return Path(model).name
+        if (
+            self.llama_server_engine is not None
+            and self.llama_server_engine.is_running
+            and self.llama_server_engine.config is not None
+        ):
+            return Path(self.llama_server_engine.config.model_path).name
         return None
 
     async def _unload_all_text_engines(self) -> list[int]:
@@ -206,6 +240,11 @@ class TextService:
         unload_fn = getattr(self.llama, "unload", None)
         if callable(unload_fn):
             await unload_fn()
+        if self.llama_server_engine is not None and self.llama_server_engine.is_running:
+            ls_proc = self.llama_server_engine.process
+            if ls_proc is not None and isinstance(getattr(ls_proc, "pid", None), int):
+                pids.append(ls_proc.pid)
+            await self.llama_server_engine.stop_process()
         ollama = self.engines.get("ollama")
         if ollama is not None:
             with suppress(Exception):
@@ -276,6 +315,8 @@ def routes(service: TextService):
                     info=info,
                     executable=str(engine.executable)
                     if isinstance(engine, LlamaEngine) and engine.executable
+                    else str(engine.config.resolved_binary())
+                    if isinstance(engine, LlamaServerEngine) and engine.config
                     else None,
                     gpu_devices=engine.devices if isinstance(engine, LlamaEngine) else [],
                     candidates=engine.candidates if isinstance(engine, LlamaEngine) else [],
@@ -294,6 +335,54 @@ def routes(service: TextService):
                 )
             )
         return records
+
+    @router.get("/strata/presets", response_model=list[StrataPresetConfig])
+    def strata_presets():
+        return list_strata_presets()
+
+    @router.get("/llama-server/status", response_model=LlamaServerStatus)
+    async def llama_server_status():
+        if service.llama_server_engine is None:
+            return LlamaServerStatus(
+                configured=False,
+                running=False,
+                available=False,
+                endpoint_url=f"http://{service.config.llama_server_host}:{service.config.llama_server_port}/v1",
+            )
+        return await service.llama_server_engine.status()
+
+    @router.post("/llama-server/start", response_model=LlamaServerStatus)
+    async def llama_server_start():
+        if service.llama_server_engine is None or service.llama_server_engine.config is None:
+            raise TextError("engine_unavailable", 503)
+        service.require_idle()
+        async with service.generations.submission_lock, service.generations.semaphore:
+            service.require_idle()
+            async with AsyncExitStack() as vram_stack:
+                if service.orchestrator is not None:
+                    await vram_stack.enter_async_context(
+                        service.orchestrator.use(
+                            "text",
+                            model_name=Path(service.llama_server_engine.config.model_path).name,
+                        )
+                    )
+                await service.llama_server_engine.start()
+            return await service.llama_server_engine.status()
+
+    @router.post("/llama-server/stop", response_model=LlamaServerStatus)
+    async def llama_server_stop():
+        if service.llama_server_engine is None:
+            return LlamaServerStatus(
+                configured=False,
+                running=False,
+                available=False,
+                endpoint_url=f"http://{service.config.llama_server_host}:{service.config.llama_server_port}/v1",
+            )
+        service.require_idle()
+        async with service.generations.submission_lock, service.generations.semaphore:
+            service.require_idle()
+            await service.llama_server_engine.stop_process()
+            return await service.llama_server_engine.status()
 
     @router.get("/status", response_model=dict[str, int])
     def status():

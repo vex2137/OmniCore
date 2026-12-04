@@ -636,7 +636,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run OmniCore AFK task queue")
     parser.add_argument("--tasks", type=Path, default=Path("afk_tasks.md"))
     parser.add_argument("--report", type=Path, default=Path("afk_report.md"))
-    parser.add_argument("--strata-url", default=DEFAULT_STRATA_URL)
+    parser.add_argument(
+        "--strata-url",
+        "--endpoint-url",
+        dest="strata_url",
+        default=DEFAULT_STRATA_URL,
+        help="OpenAI-compatible /v1 endpoint URL (Strata or local llama-server)",
+    )
     parser.add_argument("--model", default=None)
     parser.add_argument("--verify", default=DEFAULT_VERIFY_COMMAND)
     args = parser.parse_args()
