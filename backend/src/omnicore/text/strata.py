@@ -17,7 +17,7 @@ from omnicore.text.types import EngineModel, GenerationParameters, TextChunk, Te
 
 MIN_VRAM_RESERVE_MB = 512
 DEFAULT_STRATA_URL = "http://127.0.0.1:8081/v1"
-DEFAULT_STRATA_CONTEXT = 32768
+DEFAULT_STRATA_CONTEXT = 65536
 MAX_STRATA_CONTEXT = 81920
 HARDWARE_TARGET_PROFILE = "8GB VRAM (discrete display GPU, no iGPU) + 32GB DDR5 + NVMe"
 

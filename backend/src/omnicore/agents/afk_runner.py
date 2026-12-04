@@ -270,6 +270,17 @@ def append_afk_report(report_file: Path, result: AfkTaskResult, *, max_attempts:
         if len(single_line) > 300:
             single_line = single_line[-300:]
         error_line = f"- **Error:** `{single_line}`\n"
+    summary_line = ""
+    if getattr(result, "summary", ""):
+        clean_sum = " ".join(str(result.summary).splitlines()).strip()
+        if clean_sum:
+            summary_line = f"- **Summary:** {clean_sum}\n"
+    diff_stat_block = ""
+    if result.commit_hash and report_file.parent.exists():
+        proc = _run_git(report_file.parent, "show", "--stat", "--format=", result.commit_hash, check=False)
+        stat_text = (proc.stdout or "").strip()
+        if stat_text:
+            diff_stat_block = f"```text\n{stat_text}\n```\n"
     entry = (
         f"## [{result.status}] {result.title}\n"
         f"- **Task ID:** `{result.task_id}`\n"
@@ -277,8 +288,10 @@ def append_afk_report(report_file: Path, result: AfkTaskResult, *, max_attempts:
         f"- **Attempts:** {result.attempts}/{max_attempts}\n"
         f"- **Tokens Generated:** {result.tokens_used}/{MAX_TASK_TOKENS}\n"
         f"- **Commit:** {commit_display}\n"
+        f"{summary_line}"
         f"{error_line}"
-        f"- **Timestamp:** {result.finished_at}\n\n"
+        f"- **Timestamp:** {result.finished_at}\n"
+        f"{diff_stat_block}\n"
     )
     with report_file.open("a", encoding="utf-8") as handle:
         if header_needed:
@@ -286,23 +299,68 @@ def append_afk_report(report_file: Path, result: AfkTaskResult, *, max_attempts:
         handle.write(entry)
 
 
+def _collect_task_file_context(repo_path: Path, *texts: str, max_total_chars: int = 48000) -> str:
+    root = repo_path.resolve()
+    combined = "\n".join(texts)
+    candidates = re.findall(r"(?<![\w./-])([\w./-]+\.(?:py|ts|tsx|js|jsx|rs|toml|json|yaml|yml|md))(?<![\w./-])", combined)
+    seen: set[str] = set()
+    sections: list[str] = []
+    used = 0
+    for rel in candidates:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            continue
+        if ".git" in target.relative_to(root).parts:
+            continue
+        try:
+            body = target.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if len(body) > 24000:
+            body = body[:12000] + "\n# ... [truncated] ...\n" + body[-10000:]
+        block = f"### File: {rel}\n```\n{body}\n```"
+        if used + len(block) > max_total_chars:
+            break
+        sections.append(block)
+        used += len(block)
+    return "\n\n".join(sections)
+
+
 def _apply_safe_edits(repo_path: Path, edits: list[dict]) -> int:
-    """Write model-proposed file edits strictly inside repo_path."""
     root = repo_path.resolve()
     applied = 0
     for item in edits:
         if not isinstance(item, dict):
             continue
         rel = item.get("path")
-        content = item.get("content")
-        if not isinstance(rel, str) or not isinstance(content, str) or not rel.strip():
+        if not isinstance(rel, str) or not rel.strip():
             continue
         target = (root / rel).resolve()
         if not target.is_relative_to(root) or ".git" in target.relative_to(root).parts:
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        applied += 1
+        search = item.get("search")
+        replace = item.get("replace")
+        content = item.get("content")
+        if isinstance(search, str) and isinstance(replace, str) and search:
+            if not target.is_file():
+                raise ValueError(f"Target file does not exist for search/replace: {rel}")
+            current = target.read_text(encoding="utf-8")
+            hits = current.count(search)
+            if hits == 0:
+                raise ValueError(f"Search block not found in {rel}")
+            if hits > 1:
+                raise ValueError(f"Search block matched {hits} times in {rel}; provide more context")
+            target.write_text(current.replace(search, replace, 1), encoding="utf-8")
+            applied += 1
+        elif isinstance(content, str):
+            if target.exists() and target.stat().st_size > 0:
+                raise ValueError(f"Refusing full-file overwrite of existing file {rel}; use search/replace instead")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            applied += 1
     return applied
 
 
@@ -329,11 +387,16 @@ def build_default_executor(config: AfkRunnerConfig) -> TaskExecutor:
         if remaining_tokens <= 0:
             return AttemptOutcome(generated_tokens=0, error="token_budget_exhausted")
         system_prompt = (
-            "You are OmniCore AFK coding agent. Apply minimal, accurate edits to solve the task. "
+            "You are OmniCore AFK coding agent. Apply minimal, surgical edits to solve the task. "
+            "For existing files, ALWAYS use exact search/replace blocks (never overwrite existing files). "
+            "Use content ONLY when creating a brand-new file. "
             'Respond ONLY with JSON: {"summary":"...",'
-            '"edits":[{"path":"rel/path","content":"..."}]}.'
+            '"edits":[{"path":"rel/path","search":"exact existing snippet","replace":"replacement snippet"}]}.'
         )
         user_parts = [f"Task: {task.title}", f"Instructions:\n{task.prompt}"]
+        file_ctx = _collect_task_file_context(config.repo_path, task.title, task.prompt)
+        if file_ctx:
+            user_parts.append(f"Current repository file contents:\n{file_ctx}")
         if attempt > 1 and last_error:
             user_parts.append(
                 f"Previous verification failed (attempt {attempt - 1}):\n{last_error}"
@@ -379,7 +442,12 @@ def build_default_executor(config: AfkRunnerConfig) -> TaskExecutor:
                 generated_tokens=tokens,
                 error="Model response did not contain valid JSON edits",
             )
-        _apply_safe_edits(config.repo_path, parsed["edits"])
+        try:
+            changed = _apply_safe_edits(config.repo_path, parsed["edits"])
+        except ValueError as exc:
+            return AttemptOutcome(generated_tokens=tokens, error=str(exc))
+        if changed == 0:
+            return AttemptOutcome(generated_tokens=tokens, error="No valid edits applied")
         return AttemptOutcome(
             generated_tokens=tokens,
             summary=str(parsed.get("summary") or "")[:300],
