@@ -945,3 +945,5 @@ class LlamaEngine:
 
     async def stop(self):
         await self.unload()
+
+from omnicore.text.strata import StrataEngine  # noqa: E402, F401
