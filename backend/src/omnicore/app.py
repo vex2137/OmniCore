@@ -39,6 +39,7 @@ from omnicore.schemas import (
 )
 from omnicore.security import SecurityBoundary, error_response
 from omnicore.text.api import GenerationWatch, TextService, routes
+from omnicore.text.attachments import routes as attachment_routes
 from omnicore.text.types import TextError
 from omnicore.vram import VRAMOrchestrator
 from omnicore.web.routes import web_routes
@@ -195,6 +196,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app.state.image = image
     app.include_router(routes(text))
     app.include_router(agent_routes(text))
+    app.include_router(attachment_routes())
     app.include_router(image_routes(image))
     app.include_router(vram_routes(vram))
     app.include_router(web_routes())
@@ -241,7 +243,12 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
 
     @app.exception_handler(TextError)
     async def text_error(request: Request, exc: TextError):
-        return error_response(exc.code, exc.status, request.headers.get("accept-language"))
+        return error_response(
+            exc.code,
+            exc.status,
+            request.headers.get("accept-language"),
+            detail=exc.detail,
+        )
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):

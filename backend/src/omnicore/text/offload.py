@@ -7,7 +7,7 @@ import re
 from contextlib import suppress
 from pathlib import Path
 
-from omnicore.text.gguf import read_gguf
+from omnicore.text.gguf import read_gguf, total_gguf_size_bytes
 
 OFFLOAD_MODES = ("auto", "max", "manual", "cpu")
 MAX_OOM_RETRIES = 3
@@ -28,6 +28,38 @@ _UNSUPPORTED_ARCH_PATTERNS = (
     "unknown architecture",
     "error loading model: unknown",
 )
+
+_INVALID_ARG_PATTERNS = (
+    "invalid argument",
+    "unknown argument",
+    "error while handling argument",
+    "unrecognized option",
+    "unknown option",
+)
+
+_CUDA_CRASH_PATTERNS = (
+    "an illegal memory access",
+    "illegal memory access",
+    "cudaerrorillegaladdress",
+    "ggml_backend_cuda_synchronize",
+)
+
+_DIAGNOSTIC_SIGNAL_PATTERNS = (
+    *_OOM_PATTERNS,
+    *_CUDA_CRASH_PATTERNS,
+    *_UNSUPPORTED_ARCH_PATTERNS,
+    *_INVALID_ARG_PATTERNS,
+    "failed to load model",
+    "failed to open",
+    "no such file",
+    "cannot open",
+    "cuda error",
+    "ggml_cuda",
+    "error:",
+    "fatal:",
+)
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def resolve_offload_mode(parameters) -> str:
@@ -153,8 +185,8 @@ def inspect_gguf_layout(path: Path) -> dict | None:
     try:
         if not path.is_file():
             return None
-        size_bytes = path.stat().st_size
-        if size_bytes < 64:
+        size_bytes = total_gguf_size_bytes(path)
+        if path.stat().st_size < 64:
             return None
         with path.open("rb") as stream:
             info = read_gguf(stream)
@@ -248,6 +280,16 @@ def is_cuda_oom_log(log: bytes | str) -> bool:
     return any(pattern in lowered for pattern in _OOM_PATTERNS)
 
 
+def is_cuda_illegal_memory_access_log(log: bytes | str) -> bool:
+    """Detect CUDA illegal memory access / kernel crash failures in stderr logs."""
+    if isinstance(log, (bytes, bytearray)):
+        text = log.decode("utf-8", errors="replace")
+    else:
+        text = str(log)
+    lowered = text.casefold()
+    return any(pattern in lowered for pattern in _CUDA_CRASH_PATTERNS)
+
+
 def is_unsupported_architecture_log(log: bytes | str) -> bool:
     """Detect unsupported GGUF architecture errors from llama-server startup logs."""
     if isinstance(log, (bytes, bytearray)):
@@ -256,6 +298,40 @@ def is_unsupported_architecture_log(log: bytes | str) -> bool:
         text = str(log)
     lowered = text.casefold()
     return any(pattern in lowered for pattern in _UNSUPPORTED_ARCH_PATTERNS)
+
+
+def is_invalid_argument_log(log: bytes | str) -> bool:
+    """Detect CLI flag / argument errors from llama-server startup logs."""
+    if isinstance(log, (bytes, bytearray)):
+        text = log.decode("utf-8", errors="replace")
+    else:
+        text = str(log)
+    lowered = text.casefold()
+    return any(pattern in lowered for pattern in _INVALID_ARG_PATTERNS)
+
+
+def extract_error_diagnostic(log: bytes | str, *, max_chars: int = 320) -> str | None:
+    """Extract a concise, actionable diagnostic snippet from engine stderr output."""
+    if isinstance(log, (bytes, bytearray)):
+        text = log.decode("utf-8", errors="replace")
+    else:
+        text = str(log or "")
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    lines = [" ".join(line.split()) for line in cleaned.splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return None
+    highlighted: list[str] = []
+    for line in lines:
+        lowered = line.casefold()
+        if any(pattern in lowered for pattern in _DIAGNOSTIC_SIGNAL_PATTERNS):
+            if line not in highlighted:
+                highlighted.append(line)
+    chosen = highlighted[-3:] if highlighted else lines[-3:]
+    summary = " | ".join(chosen)
+    if len(summary) > max_chars:
+        summary = summary[: max_chars - 3].rstrip() + "..."
+    return summary
 
 
 def next_stepdown_layers(current_layers: int, detected_total: int | None) -> int | None:

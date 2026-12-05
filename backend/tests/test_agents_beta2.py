@@ -288,7 +288,17 @@ def test_context_is_bounded_and_summaries_omit_old_file_contents():
         {"role": "user", "content": "current task"},
         {"role": "user", "content": "grants"},
     ]
-    rounds = [[{"role": "user", "content": f"old-{i}" + "X" * 500}] for i in range(6)]
+    # 1. Within context budget, consecutive turns preserve exact append-only KV-cache prefix
+    small_rounds = [[{"role": "user", "content": f"step-{i}"}] for i in range(3)]
+    rec_small = {"steps": [{"tool": "read_text", "state": "completed"}]}
+    turn1 = messages_for_turn(base, small_rounds[:1], rec_small, parameters)
+    turn2 = messages_for_turn(base, small_rounds[:2], rec_small, parameters)
+    turn3 = messages_for_turn(base, small_rounds[:3], rec_small, parameters)
+    assert turn2[: len(turn1)] == turn1
+    assert turn3[: len(turn2)] == turn2
+
+    # 2. When rounds exceed context window, oldest rounds are compacted while newest stays intact
+    rounds = [[{"role": "user", "content": f"old-{i}" + "X" * 1600}] for i in range(6)]
     record = {
         "steps": [{"tool": "read_text", "state": "completed", "result_summary": {"bytes": 12}}]
     }

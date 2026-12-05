@@ -25,10 +25,18 @@ USER_AGENT = "OmniCore-agent/1.0 (+https://github.com/vex2137/OmniCore; user-ini
 class FetchArgs(WireModel):
     url: str = Field(min_length=8, max_length=2048)
     start: int = Field(default=0, ge=0, le=MAX_BYTES)
+    max_chars: int | None = Field(default=None, ge=100, le=20000)
+
+
+class FetchUrlArgs(WireModel):
+    url: str = Field(min_length=8, max_length=2048)
+    max_chars: int = Field(default=12000, ge=100, le=20000)
+    start: int = Field(default=0, ge=0, le=MAX_BYTES)
 
 
 class SearchArgs(WireModel):
     query: str = Field(min_length=1, max_length=256)
+    max_results: int = Field(default=5, ge=1, le=10)
 
 
 def public_address(host, port):
@@ -62,7 +70,7 @@ def validate_url(url):
 
 
 class _Text(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "template", "iframe", "head"}
+    SKIP = {"script", "style", "noscript", "svg", "template", "iframe", "head", "nav"}
     BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "pre"}
 
     def __init__(self):
@@ -163,15 +171,18 @@ class WebTools:
         except httpx.HTTPError:
             raise TextError("agent_web_unreachable", 502) from None
         title, text = html_text(body) if "html" in kind or not kind else ("", body.strip())
-        chunk = text[args.start : args.start + CHUNK]
-        following = args.start + CHUNK
+        limit = args.max_chars if getattr(args, "max_chars", None) is not None else CHUNK
+        start = getattr(args, "start", 0) or 0
+        chunk = text[start : start + limit]
+        following = start + limit
         return {
             "url": url,
             "title": title,
             "text": chunk,
-            "start": args.start,
+            "start": start,
             "next_start": following if following < len(text) else None,
             "total_chars": len(text),
+            "truncated": following < len(text),
         }
 
     def search(self, args, cancelled):
@@ -180,21 +191,31 @@ class WebTools:
         except httpx.HTTPError:
             raise TextError("agent_web_unreachable", 502) from None
         results = []
-        pattern = re.compile(
-            r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>'
-            r'(?:.*?class="result__snippet"[^>]*>(.*?)</a>)?',
-            re.S,
+        max_results = max(1, min(getattr(args, "max_results", 5) or 5, 10))
+        anchor_re = re.compile(r"<a\b([^>]*\bresult__a\b[^>]*)>(.*?)</a>", re.S | re.I)
+        href_re = re.compile(r'href=["\']([^"\']+)["\']', re.I)
+        snippet_re = re.compile(
+            r'<(?:a|div|span)\b[^>]*class=["\'][^"\']*\bresult__snippet\b[^"\']*["\'][^>]*>(.*?)</(?:a|div|span)>',
+            re.S | re.I,
         )
-        for href, title, snippet in pattern.findall(body):
-            href = unescape(href)
+        matches = list(anchor_re.finditer(body))
+        for idx, match in enumerate(matches):
+            attrs, title = match.group(1), match.group(2)
+            href_match = href_re.search(attrs)
+            if not href_match:
+                continue
+            href = unescape(href_match.group(1))
             if "duckduckgo.com/l/" in href:
                 href = unquote(parse_qs(urlsplit(href).query).get("uddg", [""])[0])
             if urlsplit(href).scheme not in {"http", "https"}:
                 continue
+            segment_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
+            snippet_match = snippet_re.search(body[match.end() : segment_end])
+            snippet = snippet_match.group(1) if snippet_match else ""
             results.append(
                 {"url": href, "title": _clean(title)[:200], "snippet": _clean(snippet)[:300]}
             )
-            if len(results) >= 8:
+            if len(results) >= max_results:
                 break
         if not results and "result__a" not in body:
             # Includes anti-bot interstitials: report, never attempt to bypass them.

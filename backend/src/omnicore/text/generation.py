@@ -3,10 +3,11 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import time
 import uuid
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from typing import Literal
 
 from pydantic import Field
@@ -18,6 +19,7 @@ from omnicore.text.models import ModelManager
 from omnicore.text.store import TextStore, timestamp
 from omnicore.text.types import GenerationParameters, GenerationStatistics, TextError, TextMessage
 
+logger = logging.getLogger(__name__)
 TERMINAL = {"completed", "cancelled", "failed", "interrupted"}
 
 
@@ -34,15 +36,17 @@ class GenerationRecord(GenerationStatistics):
     reasoning_content: str = Field(default="", max_length=1_000_000)
     sequence: int = 0
     error_code: str | None = None
+    error_detail: str | None = None
     created_at: str
     updated_at: str
 
 
 class GenerationRequest(WireModel):
-    content: str = Field(min_length=1, max_length=60000)
+    content: str = Field(min_length=1, max_length=250_000)
     request_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")
     model_id: str | None = None
     parameters: GenerationParameters | None = None
+    images: list[str] = Field(default_factory=list, max_length=16)
 
 
 class GenerationManager:
@@ -54,9 +58,11 @@ class GenerationManager:
         hub,
         timeout: float = 300,
         orchestrator=None,
+        gguf_engine_resolver=None,
     ):
         self.store, self.models, self.engines, self.hub = store, models, engines, hub
         self.orchestrator = orchestrator
+        self.gguf_engine_resolver = gguf_engine_resolver
         self.history = Conversations(store)
         self.timeout = timeout
         self.semaphore = asyncio.Semaphore(1)
@@ -135,19 +141,24 @@ class GenerationManager:
                         }
                     )
             parameter_fingerprint = parameters.model_dump()
-            # Preserve idempotency keys created by Alpha.1/2 before thinking was a field.
+            # Preserve idempotency keys created before optional fields existed.
             if not parameters.thinking:
-                parameter_fingerprint.pop("thinking")
+                parameter_fingerprint.pop("thinking", None)
+            for opt_key in ("enable_thinking", "flash_attention", "min_p"):
+                if parameter_fingerprint.get(opt_key) is None:
+                    parameter_fingerprint.pop(opt_key, None)
+            fingerprint_payload = {
+                "conversation": conversation_id,
+                "model": model_id,
+                "content": request.content,
+                "parameters": parameter_fingerprint,
+            }
+            if request.images:
+                fingerprint_payload["images"] = [
+                    hashlib.sha256(img.encode()).hexdigest()[:16] for img in request.images
+                ]
             fingerprint = hashlib.sha256(
-                json.dumps(
-                    {
-                        "conversation": conversation_id,
-                        "model": model_id,
-                        "content": request.content,
-                        "parameters": parameter_fingerprint,
-                    },
-                    sort_keys=True,
-                ).encode()
+                json.dumps(fingerprint_payload, sort_keys=True).encode()
             ).hexdigest()
 
             def reserve():
@@ -180,6 +191,7 @@ class GenerationManager:
                         conversation_id=conversation_id,
                         role="user",
                         content=request.content,
+                        images=list(request.images),
                         model_id=model_id,
                         model_name=model.name,
                         created_at=timestamp(),
@@ -296,15 +308,32 @@ class GenerationManager:
                 model = await asyncio.to_thread(self.store.model, record.model_id)
                 unload_name = model.location if model.backend == "ollama" else None
                 engine = self.engines.get(model.backend)
-                engine_info = await engine.probe() if engine else None
-                if engine_info is None or not engine_info.available:
-                    raise TextError("engine_unavailable", 503)
+                use_managed_llama_server = False
+                if model.backend == "llama.cpp" and callable(self.gguf_engine_resolver):
+                    from pathlib import Path
+
+                    resolved = self.gguf_engine_resolver(Path(model.location), model)
+                    if resolved is not None and getattr(resolved, "id", None) == "llama-server":
+                        engine = resolved
+                        use_managed_llama_server = True
+                if use_managed_llama_server:
+                    engine_info = None
+                else:
+                    engine_info = await engine.probe() if engine else None
+                    if engine_info is None or not engine_info.available:
+                        raise TextError("engine_unavailable", 503)
                 history = await asyncio.to_thread(self.history.messages, record.conversation_id)
                 messages = []
                 for idx, item in enumerate(history):
                     if item.role == "assistant":
                         if item.status == "completed":
-                            messages.append(TextMessage(role=item.role, content=item.content))
+                            messages.append(
+                        TextMessage(
+                            role=item.role,
+                            content=item.content,
+                            images=item.images or None,
+                        )
+                    )
                         continue
                     if (
                         item.role == "user"
@@ -314,7 +343,13 @@ class GenerationManager:
                         and not history[idx + 1].content.strip()
                     ):
                         continue
-                    messages.append(TextMessage(role=item.role, content=item.content))
+                    messages.append(
+                        TextMessage(
+                            role=item.role,
+                            content=item.content,
+                            images=item.images or None,
+                        )
+                    )
                 if record.parameters.system_prompt:
                     messages.insert(
                         0, TextMessage(role="system", content=record.parameters.system_prompt)
@@ -331,9 +366,12 @@ class GenerationManager:
                         model = await asyncio.to_thread(self.store.model, model.id)
                         with self.models.policy.open(path, registered=True) as stream:
                             info = os.fstat(stream.fileno())
+                            expected_file_size = (
+                                model.metadata.get("shard_size_bytes") or model.size_bytes
+                            )
                             if (
                                 (info.st_dev, info.st_ino) != self.store.model_identity(model.id)
-                                or info.st_size != model.size_bytes
+                                or info.st_size != expected_file_size
                                 or (
                                     model.metadata.get("file_mtime_ns") is not None
                                     and info.st_mtime_ns != model.metadata["file_mtime_ns"]
@@ -342,9 +380,20 @@ class GenerationManager:
                                 raise TextError("model_file_changed", 409)
                             loading = time.monotonic()
                             try:
-                                await engine.load(
-                                    path, record.parameters, file_descriptor=stream.fileno()
-                                )
+                                if use_managed_llama_server:
+                                    llama_cpp = self.engines.get("llama.cpp")
+                                    if (
+                                        llama_cpp is not None
+                                        and llama_cpp is not engine
+                                        and getattr(llama_cpp, "process", None) is not None
+                                        and getattr(llama_cpp.process, "returncode", None) is None
+                                    ):
+                                        await llama_cpp.unload()
+                                    engine_info = await engine.load(path, record.parameters)
+                                else:
+                                    await engine.load(
+                                        path, record.parameters, file_descriptor=stream.fileno()
+                                    )
                             finally:
                                 record.model_load_seconds = time.monotonic() - loading
                             record.gpu_offloaded_layers = getattr(engine, "offloaded_layers", None)
@@ -364,8 +413,9 @@ class GenerationManager:
                             record.execution_device = getattr(engine, "execution_device", None)
                             record.fallback_reason = getattr(engine, "fallback_reason", None)
                             inference_started = time.monotonic()
+                            stream_model = path.name if use_managed_llama_server else str(path)
                             await self._consume(
-                                engine, str(path), messages, record, inference_started, started
+                                engine, stream_model, messages, record, inference_started, started
                             )
                     else:
                         record.execution_device = "cpu"
@@ -382,7 +432,7 @@ class GenerationManager:
                     )
                     model.metadata["last_inference"] = {
                         "at": timestamp(),
-                        "engine_version": engine_info.version,
+                        "engine_version": engine_info.version if engine_info else None,
                         "device": record.execution_device
                         if model.backend == "llama.cpp"
                         else "engine-managed",
@@ -407,24 +457,38 @@ class GenerationManager:
             record.generation_seconds = time.monotonic() - started if started is not None else None
             await self._persist(record)
             if engine:
+                cancel_fn = getattr(engine, "cancel", None)
+                if callable(cancel_fn):
+                    with suppress(Exception):
+                        await cancel_fn()
                 await engine.unload(unload_name)
             raise
         except TimeoutError:
             record.state, record.error_code = "failed", "engine_timeout"
+            record.error_detail = f"Generation exceeded timeout ({int(self.timeout)}s)"
+            logger.error("Generation %s timed out after %.1fs", job_id, self.timeout)
             record.generation_seconds = time.monotonic() - started if started is not None else None
             record.finish_reason = record.finish_reason or "error"
             await self._persist(record)
             if engine:
+                cancel_fn = getattr(engine, "cancel", None)
+                if callable(cancel_fn):
+                    with suppress(Exception):
+                        await cancel_fn()
                 await engine.unload(unload_name)
         except TextError as exc:
             record.state, record.error_code = "failed", exc.code
+            record.error_detail = exc.detail
+            logger.error("Generation %s failed (%s): %s", job_id, exc.code, exc.detail or "")
             record.generation_seconds = time.monotonic() - started if started is not None else None
             record.finish_reason = record.finish_reason or "error"
             await self._persist(record)
             if engine:
                 await engine.unload(unload_name)
-        except Exception:
+        except Exception as exc:
             record.state, record.error_code = "failed", "generation_failed"
+            record.error_detail = f"{type(exc).__name__}: {exc}"
+            logger.exception("Generation %s crashed with unexpected error", job_id)
             record.generation_seconds = time.monotonic() - started if started is not None else None
             record.finish_reason = record.finish_reason or "error"
             await self._persist(record)
@@ -439,6 +503,10 @@ class GenerationManager:
 
     async def _consume(self, engine, model, messages, record, started, task_started=None):
         base_task = task_started if task_started is not None else started
+        streamed_tokens = 0
+        first_token_at: float | None = None
+        last_persist = 0.0
+        dirty = False
         async for chunk in engine.stream(model, messages, record.parameters):
             if (
                 len(record.content)
@@ -448,15 +516,22 @@ class GenerationManager:
                 > 1_000_000
             ):
                 raise TextError("generation_limit_exceeded", 422)
-            elapsed = time.monotonic() - started
-            if (chunk.content or chunk.reasoning_content) and record.ttft_seconds is None:
-                record.ttft_seconds = elapsed
+            now = time.monotonic()
+            elapsed = now - started
+            is_first_token = False
+            if chunk.content or chunk.reasoning_content:
+                streamed_tokens += 1
+                if first_token_at is None:
+                    first_token_at = now
+                    is_first_token = True
+                if record.ttft_seconds is None:
+                    record.ttft_seconds = elapsed
             if chunk.content and record.first_answer_seconds is None:
                 record.first_answer_seconds = elapsed
             record.content += chunk.content
             record.reasoning_content += chunk.reasoning_content
             record.generation_seconds = elapsed
-            record.total_task_seconds = time.monotonic() - base_task
+            record.total_task_seconds = now - base_task
             for field in (
                 "input_tokens",
                 "output_tokens",
@@ -471,6 +546,8 @@ class GenerationManager:
                 value = getattr(chunk, field)
                 if value is not None:
                     setattr(record, field, value)
+            if chunk.output_tokens is None and streamed_tokens > 0:
+                record.output_tokens = streamed_tokens
             if record.gpu_offloaded_layers is not None:
                 if record.gpu_offloaded_layers <= 0:
                     record.execution_device = "cpu"
@@ -480,13 +557,27 @@ class GenerationManager:
                 if record.total_tokens is None:
                     record.total_tokens = record.input_tokens + record.output_tokens
                 record.context_used_tokens = record.input_tokens + record.output_tokens
-            if (
-                record.tokens_per_second is None
-                and isinstance(record.output_tokens, int)
-                and record.output_tokens > 0
-                and elapsed > 0
-            ):
-                record.tokens_per_second = round(record.output_tokens / elapsed, 2)
+            if chunk.tokens_per_second is None and isinstance(record.output_tokens, int):
+                if first_token_at is not None and record.output_tokens >= 2:
+                    decode_elapsed = now - first_token_at
+                    if decode_elapsed >= 0.05:
+                        record.tokens_per_second = round(
+                            (record.output_tokens - 1) / decode_elapsed, 2
+                        )
+                elif record.output_tokens > 0 and elapsed > 0 and record.tokens_per_second is None:
+                    record.tokens_per_second = round(record.output_tokens / elapsed, 2)
+            dirty = True
+            should_flush = (
+                is_first_token
+                or chunk.finish_reason is not None
+                or chunk.output_tokens is not None
+                or (now - last_persist) >= 0.10
+            )
+            if should_flush:
+                await self._persist(record)
+                last_persist = now
+                dirty = False
+        if dirty:
             await self._persist(record)
 
     async def cancel(self, job_id):
@@ -509,6 +600,14 @@ class GenerationManager:
                 record.state = "cancelled"
                 await self._persist(record)
             return record
+
+    async def cancel_all(self) -> int:
+        cancelled = 0
+        for job_id in list(self.tasks):
+            with suppress(TextError):
+                await self.cancel(job_id)
+                cancelled += 1
+        return cancelled
 
     async def close(self):
         for job_id in list(self.tasks):

@@ -47,7 +47,7 @@ export class OmniClient {
     return h;
   }
 
-  async request(path, { method = "GET", body = undefined, headers = {} } = {}) {
+  async request(path, { method = "GET", body = undefined, headers = {}, signal = undefined } = {}) {
     const reqHeaders = this.headers(headers);
     if (body !== undefined && !reqHeaders["Content-Type"]) {
       reqHeaders["Content-Type"] = "application/json";
@@ -56,6 +56,7 @@ export class OmniClient {
       method,
       headers: reqHeaders,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
     if (resp.status === 401) {
       this.onUnauthorized();
@@ -110,6 +111,7 @@ export class OmniClient {
 
   // Text / LLM
   textDiagnostics() { return this.request("/api/v1/text/diagnostics"); }
+  llamaServerStatus() { return this.request("/api/v1/text/llama-server/status"); }
   textEngines() { return this.request("/api/v1/text/engines"); }
   listTextModels() { return this.request("/api/v1/text/models"); }
   scanTextModels() { return this.request("/api/v1/text/models/scan", { method: "POST" }); }
@@ -165,14 +167,43 @@ export class OmniClient {
   listMessages(id) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}/messages`);
   }
-  submitGeneration(conversationId, body) {
+  clearMessages(conversationId) {
+    return this.request(
+      `/api/v1/text/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { method: "DELETE" }
+    );
+  }
+  updateMessage(conversationId, messageId, body) {
+    return this.request(
+      `/api/v1/text/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+      { method: "PATCH", body }
+    );
+  }
+  deleteMessage(conversationId, messageId, truncateAfter = false) {
+    const q = truncateAfter ? "?truncate_after=true" : "";
+    return this.request(
+      `/api/v1/text/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}${q}`,
+      { method: "DELETE" }
+    );
+  }
+  branchConversation(conversationId, body = {}) {
+    return this.request(
+      `/api/v1/text/conversations/${encodeURIComponent(conversationId)}/branch`,
+      { method: "POST", body }
+    );
+  }
+  submitGeneration(conversationId, body, signal = undefined) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(conversationId)}/generations`, {
       method: "POST",
       body,
+      signal,
     });
   }
   cancelGeneration(jobId) {
     return this.request(`/api/v1/text/generations/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+  }
+  cancelActiveGenerations() {
+    return this.request("/api/v1/text/generations/cancel-active", { method: "POST" });
   }
 
   // Agents
@@ -226,6 +257,18 @@ export class OmniClient {
       `/api/v1/agents/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(stepId)}/approval`,
       { method: "POST", body: { proposal_id: proposalId, approved } }
     );
+  }
+  webSearch(query, maxResults = 5) {
+    return this.request("/api/v1/agents/web-search", {
+      method: "POST",
+      body: { query, max_results: maxResults },
+    });
+  }
+  extractAttachment({ filename, content_type = "application/pdf", data_base64 }) {
+    return this.request("/api/v1/attachments/extract", {
+      method: "POST",
+      body: { filename, content_type, data_base64 },
+    });
   }
 
   // Safe directory browser for Agents folder picker

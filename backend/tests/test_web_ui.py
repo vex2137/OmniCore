@@ -27,14 +27,60 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert 'class="mobile-bottom-nav mobile-only"' in index.text
     assert 'id="btn-model-drawer"' in index.text
     assert 'id="chat-model-drawer"' in index.text
-    assert 'id="btn-instructions-drawer"' in index.text
-    assert 'id="chat-instructions-drawer"' in index.text
+    assert 'id="btn-instructions-drawer"' not in index.text
+    assert 'id="chat-instructions-drawer"' not in index.text
+    assert 'id="drawer-instructions-section"' in index.text
+    assert 'id="chat-system-prompt"' in index.text
+    assert 'id="chat-mode-switcher" class="mode-segmented"' in index.text
+    assert 'id="chat-mode-select"' in index.text
+    assert 'id="agent-access-bar"' in index.text
+    assert 'data-access-mode="locked"' in index.text
+    assert 'data-access-mode="restricted"' in index.text
+    assert 'data-access-mode="full_access"' in index.text
+    assert 'id="agent-access-mode"' in index.text
+    assert 'id="btn-chat-pause"' in index.text
     assert 'id="rt-kv-k"' in index.text
     assert 'id="rt-kv-v"' in index.text
     assert 'id="rt-vram-estimate"' in index.text
     assert 'id="rt-ctx-presets"' in index.text
+    assert 'id="rt-ctx-val"' in index.text
+    assert 'type="number"' in index.text
+    assert 'id="rt-ctx" class="range" type="range" min="0" max="1000"' in index.text
+    assert 'id="btn-engine-diag"' not in index.text
+    assert 'id="engine-diag-popover"' not in index.text
+    assert 'id="topbar-chat-controls"' in index.text
+    assert 'id="btn-chat-clear"' in index.text
+    assert index.text.count('id="settings-engine-diagnostics"') == 1
+    assert 'id="btn-diag-refresh"' in index.text
+    assert 'id="btn-diag-copy"' in index.text
+    assert 'id="btn-diag-force-stop"' in index.text
+    assert 'id="diag-stderr-tail"' in index.text
+    assert 'id="rt-flash-attn"' in index.text
+    assert 'id="btn-thinking-toggle"' in index.text
+    assert 'id="btn-attach-file"' in index.text
+    assert 'id="chat-file-input"' in index.text
+    assert 'id="chat-attachments-strip"' in index.text
+    assert 'id="btn-internet-toggle"' in index.text
+    assert 'id="btn-notify-toggle"' in index.text
+    assert 'id="btn-test-sound"' in index.text
+    assert 'class="composer-pill composer-inline-pill"' in index.text
+    assert 'id="ctx-ring-btn"' in index.text
+    assert 'class="ctx-ring-btn ctx-ring-btn-compact"' in index.text
+    assert 'id="ctx-ring-popover"' in index.text
+    assert 'id="composer-sampling-presets"' not in index.text
+    assert 'id="composer-sampling-panel"' not in index.text
+    assert 'id="btn-scroll-bottom"' in index.text
+    assert 'id="instructions-token-badge"' in index.text
+    assert 'step="1"' in index.text
+    assert 'step="256"' not in index.text
+    assert (
+        'id="set-llm-max-tokens" class="input" type="number" min="64" max="131072" step="1"'
+        in index.text
+    )
     assert 'id="rt-temp-presets"' in index.text
-    assert 'id="rt-max-tokens-auto"' in index.text
+    assert 'id="rt-max-tokens-auto"' not in index.text
+    assert 'id="rt-repeat-penalty"' in index.text
+    assert 'id="rt-threads"' in index.text
     assert 'id="img-presets-label"' in index.text
     assert 'id="btn-browse-folder"' in index.text
     assert 'id="folder-picker-modal"' in index.text
@@ -73,6 +119,13 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert "scrollbar-width" not in css_without_comments
     assert "scrollbar-color" not in css_without_comments
     assert "repeat(4, minmax(0, 1fr))" in css_without_comments
+    assert ".topbar-chat-controls" in css_without_comments
+    assert ".mode-segmented" in css_without_comments
+    assert ".composer-pause-btn" in css_without_comments
+    assert ".settings-diag-card" in css_without_comments
+    assert ".message-meta-actions-row" in css_without_comments
+    assert ".drawer-instructions-section" in css_without_comments
+    assert "min-height: 360px" in css_without_comments
     assert '<details id="img-advanced-details" class="accordion">' in index.text
 
     for asset in ("api.js", "i18n.js", "app.js"):
@@ -82,6 +135,11 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
         assert resp.headers["cache-control"] == "no-cache, must-revalidate"
         assert "RTX 4060" not in resp.text
         assert "Maks. 8 GB" not in resp.text
+        if asset == "app.js":
+            assert "data-code-action" in resp.text
+            assert "clearMessages" in resp.text
+            assert "pauseActiveGeneration" in resp.text
+            assert "resumePausedGeneration" in resp.text
 
     # Unlisted Python files and traversal attempts must be rejected
     assert client.get("/ui/routes.py").status_code == 404
@@ -248,3 +306,68 @@ def test_startup_prints_isolated_clickable_url(config, capsys):
         pass
     out = capsys.readouterr().out
     assert "http://127.0.0.1:8765" in out
+
+
+def test_agents_web_search_endpoint_returns_parsed_results(client):
+    import ipaddress
+
+    import httpx
+
+    from omnicore.agents.web import WebTools
+
+    html = (
+        '<a class="result__a" href="https://example.org/omnicore">OmniCore Docs</a>'
+        '<a class="result__snippet" href="#">Local AI workspace.</a>'
+    )
+    public_ip = ipaddress.ip_address("93.184.216.34")
+    client.app.state.text.agents.web = WebTools(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, html=html)),
+        resolver=lambda host, port: public_ip,
+    )
+    resp = client.post(
+        "/api/v1/agents/web-search",
+        json={"query": "omnicore", "max_results": 3},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["query"] == "omnicore"
+    assert body["results"] == [
+        {
+            "url": "https://example.org/omnicore",
+            "title": "OmniCore Docs",
+            "snippet": "Local AI workspace.",
+        }
+    ]
+
+
+def test_attachment_pdf_extraction_endpoint(client):
+    import base64
+
+    minimal_pdf = (
+        b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n"
+        b"2 0 obj << /Length 33 >> stream\nBT (Hello OmniCore PDF) Tj ET\nendstream endobj\n%%EOF"
+    )
+    resp = client.post(
+        "/api/v1/attachments/extract",
+        json={
+            "filename": "notes.pdf",
+            "content_type": "application/pdf",
+            "data_base64": "data:application/pdf;base64," + base64.b64encode(minimal_pdf).decode(),
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["filename"] == "notes.pdf"
+    assert "Hello OmniCore PDF" in body["text"]
+    assert body["truncated"] is False
+
+    bad = client.post(
+        "/api/v1/attachments/extract",
+        json={
+            "filename": "fake.pdf",
+            "content_type": "application/pdf",
+            "data_base64": base64.b64encode(b"not a pdf").decode(),
+        },
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"]["code"] == "invalid_pdf"

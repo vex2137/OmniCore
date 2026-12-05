@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,17 +23,27 @@ from pydantic import Field, field_validator
 from omnicore.config import is_loopback
 from omnicore.schemas import BackendInfo, Capability, ResourceUsage, WireModel
 from omnicore.text import nvidia
-from omnicore.text.gguf import read_gguf
-from omnicore.text.offload import is_cuda_oom_log, is_unsupported_architecture_log
+from omnicore.text.gguf import read_gguf, total_gguf_size_bytes
+from omnicore.text.offload import (
+    extract_error_diagnostic,
+    is_cuda_illegal_memory_access_log,
+    is_cuda_oom_log,
+    is_invalid_argument_log,
+    is_unsupported_architecture_log,
+    parse_startup_layers,
+    resolve_offload_mode,
+)
 from omnicore.text.reasoning import normalize_stream, sse_data
 from omnicore.text.strata import MIN_VRAM_RESERVE_MB, normalize_strata_base_url
 from omnicore.text.types import EngineModel, GenerationParameters, TextChunk, TextError, TextMessage
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_LLAMA_SERVER_HOST = "127.0.0.1"
 DEFAULT_LLAMA_SERVER_PORT = 8081
 DEFAULT_LLAMA_SERVER_URL = f"http://{DEFAULT_LLAMA_SERVER_HOST}:{DEFAULT_LLAMA_SERVER_PORT}/v1"
 DEFAULT_LLAMA_SERVER_GPU_LAYERS = 99
-DEFAULT_LLAMA_SERVER_CONTEXT = 65536
+DEFAULT_LLAMA_SERVER_CONTEXT = 16384
 DEFAULT_LLAMA_SERVER_KV_QUANT: Literal["f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"] = "q4_0"
 DEFAULT_LLAMA_SERVER_FLASH_ATTN: Literal["on", "off", "auto"] = "on"
 DEFAULT_LLAMA_SERVER_PARALLEL = 1
@@ -122,11 +133,11 @@ def is_moe_model(model_path: str | Path) -> bool:
 
 
 def _estimate_model_size_bytes(model_path: str | Path) -> int | None:
-    """Return real file size on disk, or a conservative size estimate from filename."""
+    """Return real file size on disk (summing multipart shards), or filename estimate."""
     path = Path(model_path).expanduser()
     with suppress(OSError):
         if path.is_file():
-            size = path.stat().st_size
+            size = total_gguf_size_bytes(path)
             if size >= _MIN_REAL_GGUF_SIZE_BYTES:
                 return size
     name = path.name or str(model_path)
@@ -165,13 +176,27 @@ def should_enable_cpu_moe(
     return est_size > usable_vram
 
 
+def safe_default_context_size(
+    model_path: str | Path,
+    *,
+    vram_budget_bytes: int = DEFAULT_LLAMA_SERVER_VRAM_BUDGET_BYTES,
+    free_vram_bytes: int | None = None,
+) -> int:
+    """Choose a VRAM-safe default context length for <=8 GB GPUs."""
+    if free_vram_bytes is not None and free_vram_bytes < 5 * 1024**3:
+        return 8192
+    if vram_budget_bytes <= DEFAULT_LLAMA_SERVER_VRAM_BUDGET_BYTES and is_moe_model(model_path):
+        return 16384
+    return DEFAULT_LLAMA_SERVER_CONTEXT
+
+
 def llama_server_client_for(url: str, *, read_timeout: float | None = None) -> httpx.AsyncClient:
     """Create an AsyncClient for llama-server with read timeout disabled by default."""
     base, _ = normalize_strata_base_url(url)
     parsed = urlsplit(base)
     return httpx.AsyncClient(
         base_url=base,
-        timeout=httpx.Timeout(connect=5.0, read=read_timeout, write=30.0, pool=None),
+        timeout=httpx.Timeout(connect=10.0, read=read_timeout, write=30.0, pool=10.0),
         trust_env=not is_loopback(parsed.hostname or ""),
         follow_redirects=False,
     )
@@ -190,6 +215,8 @@ class LlamaServerConfig(WireModel):
     cache_type_k: KvCacheQuant = DEFAULT_LLAMA_SERVER_KV_QUANT
     cache_type_v: KvCacheQuant = DEFAULT_LLAMA_SERVER_KV_QUANT
     flash_attn: FlashAttnMode = DEFAULT_LLAMA_SERVER_FLASH_ATTN
+    flash_attention: bool | None = None
+    threads: int | None = Field(default=None, ge=1, le=256)
     parallel: int = Field(default=DEFAULT_LLAMA_SERVER_PARALLEL, ge=1, le=64)
     no_mmap: bool = True
     vram_budget_bytes: int = Field(
@@ -236,6 +263,13 @@ class LlamaServerConfig(WireModel):
             cpu_moe=self.cpu_moe,
         )
 
+    def resolved_flash_attn(self) -> FlashAttnMode:
+        if self.flash_attention is True:
+            return "on"
+        if self.flash_attention is False:
+            return "off"
+        return self.flash_attn
+
     def to_server_args(self) -> list[str]:
         """Build deterministic ``llama-server`` CLI arguments for MoE/8 GB VRAM operation."""
         args = [
@@ -254,12 +288,14 @@ class LlamaServerConfig(WireModel):
             "-ctv",
             self.cache_type_v,
             "-fa",
-            self.flash_attn,
+            self.resolved_flash_attn(),
             "-np",
             str(self.parallel),
         ]
+        if self.threads is not None:
+            args += ["-t", str(self.threads)]
         if self.no_mmap:
-            args.append("--no-mmap")
+            args += ["--load-mode", "none"]
         args += [
             "--host",
             self.host,
@@ -286,7 +322,7 @@ class LlamaServerConfig(WireModel):
             "context_size": self.context_size,
             "cache_type_k": self.cache_type_k,
             "cache_type_v": self.cache_type_v,
-            "flash_attn": self.flash_attn,
+            "flash_attn": self.resolved_flash_attn(),
             "parallel": self.parallel,
             "no_mmap": self.no_mmap,
             "read_timeout_seconds": None,
@@ -297,17 +333,23 @@ class LlamaServerConfig(WireModel):
 class LlamaServerStatus(WireModel):
     """Read-only status payload for the managed local ``llama-server`` engine."""
 
+    engine: str = "llama-server"
     configured: bool
     running: bool
     available: bool
     endpoint_url: str
+    pid: int | None = None
     version: str | None = None
     model_path: str | None = None
     binary_path: str | None = None
+    gpu_layers: int | None = None
     cpu_moe: bool | None = None
     context_size: int | None = None
     cache_type_k: str | None = None
     cache_type_v: str | None = None
+    last_error_code: str | None = None
+    last_error_detail: str | None = None
+    stderr_tail: list[str] = Field(default_factory=list)
     command: list[str] = Field(default_factory=list)
 
 
@@ -324,8 +366,10 @@ class LlamaServerEngine:
         client: httpx.AsyncClient | None = None,
         timeout: float | None = None,
         startup_timeout: float = 180.0,
+        defaults=None,
     ):
         self.config: LlamaServerConfig | None = config
+        self._defaults = defaults
         target_url = (
             url
             if url is not None
@@ -345,6 +389,16 @@ class LlamaServerEngine:
         self._log = None
         self._last_startup_log: str = ""
         self.version: str | None = None
+        self.model: str | None = None
+        self.execution_device: str | None = None
+        self.offloaded_layers: int | None = None
+        self.total_layers: int | None = None
+        self.offload_mode: str | None = None
+        self.offload_reason: str | None = None
+        self.fallback_reason: str | None = None
+        self.last_error_code: str | None = None
+        self.last_error_detail: str | None = None
+        self._poisoned: bool = False
 
     @property
     def is_running(self) -> bool:
@@ -355,6 +409,107 @@ class LlamaServerEngine:
         if cfg is None:
             raise TextError("model_required", 422)
         return cfg.build_command()
+
+    def build_config_for_load(
+        self, path: Path, parameters: GenerationParameters
+    ) -> LlamaServerConfig:
+        """Build a ``LlamaServerConfig`` from a local GGUF path and UI generation parameters."""
+        defaults = self._defaults
+        base_cfg = self.config
+        binary = None
+        if defaults is not None:
+            binary = defaults.llama_server_binary or defaults.llama_server
+        if binary is None and base_cfg is not None:
+            binary = base_cfg.binary_path
+        host = (
+            defaults.llama_server_host
+            if defaults is not None
+            else base_cfg.host
+            if base_cfg is not None
+            else DEFAULT_LLAMA_SERVER_HOST
+        )
+        port = (
+            defaults.llama_server_port
+            if defaults is not None
+            else base_cfg.port
+            if base_cfg is not None
+            else DEFAULT_LLAMA_SERVER_PORT
+        )
+        flash_attn = (
+            "on"
+            if parameters.flash_attention is True
+            else "off"
+            if parameters.flash_attention is False
+            else defaults.llama_server_flash_attn
+            if defaults is not None
+            else base_cfg.resolved_flash_attn()
+            if base_cfg is not None
+            else DEFAULT_LLAMA_SERVER_FLASH_ATTN
+        )
+        parallel = (
+            defaults.llama_server_parallel
+            if defaults is not None
+            else base_cfg.parallel
+            if base_cfg is not None
+            else DEFAULT_LLAMA_SERVER_PARALLEL
+        )
+        no_mmap = (
+            defaults.llama_server_no_mmap
+            if defaults is not None
+            else base_cfg.no_mmap
+            if base_cfg is not None
+            else True
+        )
+        default_cpu_moe = (
+            defaults.llama_server_cpu_moe
+            if defaults is not None
+            else base_cfg.cpu_moe
+            if base_cfg is not None
+            else None
+        )
+        mode = resolve_offload_mode(parameters)
+        if mode == "cpu" or parameters.device == "cpu":
+            gpu_layers = 0
+            cpu_moe: bool | None = False
+        else:
+            gpu_layers = (
+                DEFAULT_LLAMA_SERVER_GPU_LAYERS
+                if mode in ("auto", "max") and parameters.gpu_layers <= 0
+                else parameters.gpu_layers
+            )
+            cpu_moe = default_cpu_moe
+        return LlamaServerConfig(
+            model_path=str(path),
+            binary_path=str(binary) if binary is not None else None,
+            host=host,
+            port=port,
+            gpu_layers=gpu_layers,
+            cpu_moe=cpu_moe,
+            context_size=parameters.context_size,
+            cache_type_k=parameters.cache_type_k,
+            cache_type_v=parameters.cache_type_v,
+            flash_attn=flash_attn,
+            threads=parameters.threads,
+            parallel=parallel,
+            no_mmap=no_mmap,
+        )
+
+    async def load(
+        self, path: Path, parameters: GenerationParameters, file_descriptor=None
+    ) -> BackendInfo:
+        """Load or reload a local GGUF model in the managed ``llama-server`` process."""
+        cfg = self.build_config_for_load(path, parameters)
+        info = await self.start(cfg)
+        mode = resolve_offload_mode(parameters)
+        self.model = str(path)
+        self.offload_mode = mode
+        if cfg.gpu_layers == 0:
+            self.execution_device = "cpu"
+            self.offload_reason = "cpu_mode"
+        else:
+            self.execution_device = "CUDA0"
+            self.offload_reason = "cpu_moe" if cfg.resolved_cpu_moe() else "gpu_offload"
+        return info
 
     def _guarded_command(self, executable: Path, *arguments: str) -> list[str]:
         bootstrap = (
@@ -369,21 +524,48 @@ class LlamaServerEngine:
             *arguments,
         ]
 
+    def _read_stderr_tail(self, max_bytes: int = 32768) -> bytes:
+        if not self._log:
+            return b""
+        with suppress(OSError):
+            self._log.seek(0, 2)
+            size = self._log.tell()
+            self._log.seek(max(0, size - max_bytes))
+            return self._log.read()
+        return b""
+
+    def recent_stderr_lines(self, max_lines: int = 15) -> list[str]:
+        """Return the last non-empty stderr lines from the running or last process."""
+        raw = self._read_stderr_tail(16384)
+        text = raw.decode("utf-8", errors="replace") if raw else self._last_startup_log
+        if not text:
+            return []
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        return lines[-max_lines:]
+
+    def _record_error(self, code: str, detail: str | None) -> None:
+        self.last_error_code = code
+        self.last_error_detail = detail
+
     async def start(self, config: LlamaServerConfig | None = None) -> BackendInfo:
         """Start (or reuse) the managed ``llama-server`` subprocess and wait for readiness."""
         async with self._lock:
             cfg = config or self.config
             if cfg is None:
                 raise TextError("model_required", 422)
-            if self.is_running and self._active_config == cfg:
+            if self.is_running and not self._poisoned and self._active_config == cfg:
                 info = await self.probe()
                 if info.available:
                     return info
 
             await self._terminate_process()
+            self._poisoned = False
             executable = cfg.resolved_binary()
             if not executable.is_file() or not os.access(executable, os.X_OK):
-                raise TextError("engine_unavailable", 503)
+                detail = f"llama-server binary not found or not executable: {executable}"
+                self._record_error("engine_unavailable", detail)
+                logger.error(detail)
+                raise TextError("engine_unavailable", 503, detail=detail)
 
             self.config = cfg
             new_base, new_endpoint = normalize_strata_base_url(cfg.endpoint_url)
@@ -412,9 +594,27 @@ class LlamaServerEngine:
                             response = await self.client.get("/health", timeout=1)
                             if response.status_code == 200:
                                 self._active_config = cfg
+                                self.model = cfg.model_path
+                                startup_log = os.pread(
+                                    self._log.fileno(), 131072, 0
+                                ).decode("utf-8", errors="replace")
+                                self._last_startup_log = startup_log
+                                parsed_off, parsed_total = parse_startup_layers(startup_log)
+                                self.offloaded_layers = parsed_off
+                                self.total_layers = parsed_total
+                                self.execution_device = (
+                                    "cpu" if cfg.gpu_layers == 0 else "CUDA0"
+                                )
+                                self.offload_reason = (
+                                    "cpu_moe"
+                                    if cfg.resolved_cpu_moe()
+                                    else ("cpu_mode" if cfg.gpu_layers == 0 else "gpu_offload")
+                                )
                                 self.version = (
                                     response.headers.get("server") or "llama-server-v1"
                                 )
+                                self.last_error_code = None
+                                self.last_error_detail = None
                                 return BackendInfo(
                                     id=self.id,
                                     version=self.version,
@@ -424,22 +624,52 @@ class LlamaServerEngine:
                         except httpx.HTTPError:
                             pass
                         await asyncio.sleep(0.1)
-                self._log.seek(0, 2)
-                size = self._log.tell()
-                self._log.seek(max(0, size - 32768))
-                raw_log = self._log.read()
+                raw_log = self._read_stderr_tail()
                 self._last_startup_log = raw_log.decode("utf-8", errors="replace")
+                detail = extract_error_diagnostic(self._last_startup_log)
+                tail_lines = "\n".join(self._last_startup_log.splitlines()[-20:])
+                logger.error(
+                    "llama-server exited early (code=%s) for %s:\n%s",
+                    self.process.returncode if self.process else None,
+                    cfg.model_path,
+                    tail_lines or "(no stderr output)",
+                )
                 if is_unsupported_architecture_log(raw_log):
                     code, status = "unsupported_architecture", 422
                 elif is_cuda_oom_log(raw_log):
                     code, status = "out_of_memory", 503
+                elif is_invalid_argument_log(raw_log):
+                    code, status = "model_load_failed", 502
                 else:
                     code, status = "model_load_failed", 502
+                self._record_error(code, detail)
                 await self._terminate_process()
-                raise TextError(code, status)
-            except (OSError, TimeoutError):
+                raise TextError(code, status, detail=detail)
+            except TimeoutError:
+                raw_log = self._read_stderr_tail()
+                self._last_startup_log = raw_log.decode("utf-8", errors="replace")
+                snippet = extract_error_diagnostic(self._last_startup_log)
+                tail_lines = "\n".join(self._last_startup_log.splitlines()[-20:])
+                logger.error(
+                    "llama-server timed out after %.1fs loading %s:\n%s",
+                    self.startup_timeout,
+                    cfg.model_path,
+                    tail_lines or "(no stderr output)",
+                )
                 await self._terminate_process()
-                raise TextError("model_load_failed", 502) from None
+                detail = f"Startup timed out after {int(self.startup_timeout)}s"
+                if snippet:
+                    detail = f"{detail}: {snippet}"
+                self._record_error("model_load_failed", detail)
+                raise TextError("model_load_failed", 502, detail=detail) from None
+            except OSError as exc:
+                await self._terminate_process()
+                detail = f"Failed to spawn llama-server: {exc}"
+                self._record_error("model_load_failed", detail)
+                logger.error(detail)
+                raise TextError("model_load_failed", 502, detail=detail) from None
+            except TextError:
+                raise
             except BaseException:
                 await self._terminate_process()
                 raise
@@ -471,18 +701,25 @@ class LlamaServerEngine:
     async def status(self) -> LlamaServerStatus:
         info = await self.probe()
         cfg = self._active_config or self.config
+        pid = self.process.pid if self.is_running and self.process is not None else None
         return LlamaServerStatus(
+            engine=self.id,
             configured=cfg is not None,
             running=self.is_running,
             available=info.available,
             endpoint_url=self.endpoint_url,
+            pid=pid,
             version=info.version,
             model_path=cfg.model_path if cfg else None,
             binary_path=str(cfg.resolved_binary()) if cfg else None,
+            gpu_layers=cfg.gpu_layers if cfg else None,
             cpu_moe=cfg.resolved_cpu_moe() if cfg else None,
             context_size=cfg.context_size if cfg else None,
             cache_type_k=cfg.cache_type_k if cfg else None,
             cache_type_v=cfg.cache_type_v if cfg else None,
+            last_error_code=self.last_error_code,
+            last_error_detail=self.last_error_detail,
+            stderr_tail=self.recent_stderr_lines(15),
             command=cfg.build_command() if cfg else [],
         )
 
@@ -537,19 +774,38 @@ class LlamaServerEngine:
     ) -> AsyncIterator[TextChunk]:
         from omnicore.text.engines import engine_error, openai_chunk
 
+        effective_thinking = (
+            parameters.enable_thinking
+            if parameters.enable_thinking is not None
+            else parameters.thinking
+        )
+        has_images = any(bool(item.images) for item in messages)
+        formatted_messages = []
+        for item in messages:
+            if item.images:
+                parts: list[dict] = []
+                if item.content:
+                    parts.append({"type": "text", "text": item.content})
+                for data_url in item.images:
+                    parts.append({"type": "image_url", "image_url": {"url": data_url}})
+                formatted_messages.append({"role": item.role, "content": parts})
+            else:
+                formatted_messages.append({"role": item.role, "content": item.content})
         body: dict = {
             "model": model,
-            "messages": [item.model_dump() for item in messages],
+            "messages": formatted_messages,
             "stream": True,
             "temperature": parameters.temperature,
             "top_p": parameters.top_p,
             "top_k": parameters.top_k,
             "repeat_penalty": parameters.repeat_penalty,
             "stream_options": {"include_usage": True},
-            "chat_template_kwargs": {"enable_thinking": parameters.thinking},
+            "chat_template_kwargs": {"enable_thinking": bool(effective_thinking)},
             "reasoning_format": "deepseek",
-            **({"reasoning_effort": "none"} if not parameters.thinking else {}),
+            **({"reasoning_effort": "none"} if not effective_thinking else {}),
         }
+        if parameters.min_p is not None:
+            body["min_p"] = parameters.min_p
         if parameters.max_tokens is not None and parameters.max_tokens > 0:
             body["max_tokens"] = parameters.max_tokens
         if parameters.seed:
@@ -578,11 +834,88 @@ class LlamaServerEngine:
                         finished |= chunk.finish_reason is not None
                         yield chunk
                     if not finished:
-                        raise TextError("engine_stream_interrupted", 502)
+                        detail = "llama-server stream closed before completion"
+                        self._record_error("engine_stream_interrupted", detail)
+                        raise TextError("engine_stream_interrupted", 502, detail=detail)
                 finally:
                     self._streams.discard(response)
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
-            raise engine_error(exc) from None
+        except httpx.TimeoutException as exc:
+            detail = f"{type(exc).__name__}: {exc or 'request timed out'}"
+            self._record_error("engine_timeout", detail)
+            logger.error("llama-server stream timeout: %s", detail)
+            raise TextError("engine_timeout", 504, detail=detail) from None
+        except httpx.HTTPStatusError as exc:
+            mapped = engine_error(exc)
+            snippet = " ".join((exc.response.text or "").split())[:240]
+            lower_snip = snippet.casefold()
+            if has_images and (
+                exc.response.status_code in {400, 422, 500, 501}
+                and any(
+                    kw in lower_snip
+                    for kw in (
+                        "mmproj",
+                        "multimodal",
+                        "vision",
+                        "image",
+                        "clip",
+                        "projector",
+                        "content",
+                        "not supported",
+                    )
+                )
+            ):
+                mm_detail = (
+                    "Załadowany model nie obsługuje obrazów/wideo "
+                    "(llama-server bez --mmproj). Załaduj model wizyjny z projektorem mmproj "
+                    "lub usuń załączniki graficzne."
+                )
+                self._record_error("multimodal_unsupported", mm_detail)
+                logger.warning("llama-server multimodal unsupported: %s", snippet)
+                raise TextError("multimodal_unsupported", 422, detail=mm_detail) from None
+            detail = (
+                f"HTTP {exc.response.status_code}: {snippet}"
+                if snippet
+                else f"HTTP {exc.response.status_code}"
+            )
+            self._record_error(mapped.code, detail)
+            logger.error("llama-server HTTP error (%s): %s", mapped.code, detail)
+            raise TextError(mapped.code, mapped.status, detail=detail) from None
+        except (ValueError, KeyError) as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            self._record_error("engine_invalid_response", detail)
+            logger.error("llama-server invalid stream payload: %s", detail)
+            raise TextError("engine_invalid_response", 502, detail=detail) from None
+        except httpx.HTTPError as exc:
+            exc_detail = f"{type(exc).__name__}: {exc}"
+            recent_stderr = self._read_stderr_tail()
+            if is_cuda_illegal_memory_access_log(recent_stderr):
+                stderr_hint = extract_error_diagnostic(recent_stderr)
+                cuda_detail = (
+                    "CUDA kernel crashed (illegal memory access in llama-server; "
+                    "often caused on 8 GB GPUs by extreme n_ctx + f16 KV cache + Flash Attention — "
+                    "try q4_0 KV cache, lower n_ctx, or disabling Flash Attention). "
+                    "Process marked for clean restart."
+                )
+                if stderr_hint:
+                    cuda_detail = f"{cuda_detail} [{stderr_hint}]"
+                self._poisoned = True
+                self._record_error("engine_stream_interrupted", cuda_detail)
+                logger.error("llama-server CUDA illegal memory access detected: %s", cuda_detail)
+                await self._terminate_process()
+                raise TextError("engine_stream_interrupted", 502, detail=cuda_detail) from None
+            if self.is_running:
+                self._record_error("engine_stream_interrupted", exc_detail)
+                logger.error(
+                    "llama-server stream error while process (pid=%s) is alive: %s",
+                    self.process.pid if self.process else None,
+                    exc_detail,
+                )
+                raise TextError("engine_stream_interrupted", 502, detail=exc_detail) from None
+            stderr_hint = extract_error_diagnostic(recent_stderr)
+            detail = f"{exc_detail} ({stderr_hint})" if stderr_hint else exc_detail
+            self._record_error("engine_unavailable", detail)
+            logger.error("llama-server unavailable during stream: %s", detail)
+            raise TextError("engine_unavailable", 503, detail=detail) from None
 
     async def cancel(self) -> None:
         for response in list(self._streams):
@@ -596,6 +929,12 @@ class LlamaServerEngine:
         await self.cancel()
         process, self.process = self.process, None
         self._active_config = None
+        self.model = None
+        self.execution_device = None
+        self.offloaded_layers = None
+        self.total_layers = None
+        self.offload_mode = None
+        self.offload_reason = None
         if process and process.returncode is None:
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGTERM)

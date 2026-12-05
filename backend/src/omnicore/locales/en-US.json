@@ -111,5 +111,8 @@
   "error.agent_web_search_unavailable": "Web search is temporarily unavailable or requires browser verification.",
   "error.image_engine_unavailable": "No stable-diffusion.cpp executable was found. Install sd-cli (CUDA build) or set OMNICORE_SD_CLI.",
   "error.image_generation_failed": "Image generation failed. Check the selected model, resolution, and engine logs.",
-  "error.unsupported_image_model_format": "Unsupported image model format. Supported formats: .safetensors, .gguf, .ckpt."
+  "error.unsupported_image_model_format": "Unsupported image model format. Supported formats: .safetensors, .gguf, .ckpt.",
+  "error.invalid_pdf": "File is not a valid PDF document.",
+  "error.invalid_attachment": "Attachment payload could not be decoded.",
+  "error.multimodal_unsupported": "Loaded model does not support images or video (llama-server without --mmproj). Load a vision model with mmproj or remove visual attachments."
 }

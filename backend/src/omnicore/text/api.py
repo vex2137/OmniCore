@@ -26,7 +26,13 @@ from omnicore.text.conversations import (
     Conversations,
     MessageRecord,
 )
-from omnicore.text.downloads import DownloadManager, DownloadRecord, HuggingFace, RemoteFile
+from omnicore.text.downloads import (
+    DownloadManager,
+    DownloadRecord,
+    HuggingFace,
+    RemoteFile,
+    is_multipart_gguf,
+)
 from omnicore.text.engines import LlamaEngine, LlamaServerEngine, OllamaEngine, StrataEngine
 from omnicore.text.files import FilePolicy
 from omnicore.text.generation import (
@@ -97,6 +103,16 @@ class MessageCreate(WireModel):
     content: str = Field(min_length=1, max_length=60000)
 
 
+class MessageUpdate(WireModel):
+    content: str = Field(min_length=1, max_length=60000)
+    truncate_after: bool = False
+
+
+class ConversationBranch(WireModel):
+    up_to_message_id: str | None = Field(default=None, max_length=128)
+    title: str | None = Field(default=None, max_length=256)
+
+
 class DownloadCreate(WireModel):
     repository: str = Field(min_length=1, max_length=256)
     filename: str = Field(min_length=1, max_length=2048)
@@ -161,7 +177,7 @@ class TextService:
         directory = config.data_dir.absolute() / "models"
         self.models = ModelManager(self.store, FilePolicy((*config.model_roots, directory)))
         self.llama = LlamaEngine(
-            config.llama_server,
+            config.llama_server or config.llama_server_binary,
             cuda_executable=config.llama_cuda_server,
             chat_template=config.llama_chat_template,
             request_timeout=config.generation_timeout,
@@ -187,7 +203,9 @@ class TextService:
                 if ls_cfg is not None
                 else f"http://{config.llama_server_host}:{config.llama_server_port}/v1"
             )
-            self.llama_server_engine = LlamaServerEngine(config=ls_cfg, url=ls_url)
+            self.llama_server_engine = LlamaServerEngine(
+                config=ls_cfg, url=ls_url, defaults=config
+            )
             self.engines["llama-server"] = self.llama_server_engine
         self.downloads = DownloadManager(
             self.store, HuggingFace(config.hf_token), directory, self.models.import_gguf
@@ -199,6 +217,7 @@ class TextService:
             hub,
             timeout=config.generation_timeout,
             orchestrator=orchestrator,
+            gguf_engine_resolver=self.resolve_gguf_engine,
         )
         self.history = Conversations(self.store)
         self.agents = Agents(self)
@@ -208,6 +227,37 @@ class TextService:
                 self._unload_all_text_engines,
                 self._active_text_model_name,
             )
+
+    def ensure_llama_server_engine(self) -> LlamaServerEngine:
+        if self.llama_server_engine is None:
+            ls_cfg = self.config.to_llama_server_config()
+            ls_url = (
+                ls_cfg.endpoint_url
+                if ls_cfg is not None
+                else f"http://{self.config.llama_server_host}:{self.config.llama_server_port}/v1"
+            )
+            self.llama_server_engine = LlamaServerEngine(
+                config=ls_cfg, url=ls_url, defaults=self.config
+            )
+            self.engines["llama-server"] = self.llama_server_engine
+        return self.llama_server_engine
+
+    def should_use_llama_server(self, path: Path | None = None, record=None) -> bool:
+        if self.llama_server_engine is not None:
+            return True
+        if path is not None and is_multipart_gguf(path.name):
+            return True
+        if record is not None:
+            meta = record.metadata if isinstance(record.metadata, dict) else {}
+            split_count = meta.get("split_count")
+            if isinstance(split_count, int) and split_count > 1:
+                return True
+        return False
+
+    def resolve_gguf_engine(self, path: Path | None = None, record=None):
+        if self.should_use_llama_server(path, record):
+            return self.ensure_llama_server_engine()
+        return self.engines.get("llama.cpp")
 
     async def start_managed_engines(self) -> None:
         if (
@@ -342,14 +392,44 @@ def routes(service: TextService):
 
     @router.get("/llama-server/status", response_model=LlamaServerStatus)
     async def llama_server_status():
-        if service.llama_server_engine is None:
+        ls = service.llama_server_engine
+        llama_running = bool(
+            service.llama.process is not None and service.llama.process.returncode is None
+        )
+        if ls is not None and (ls.is_running or not llama_running):
+            return await ls.status()
+        if llama_running and service.llama.process is not None:
+            params = service.llama.parameters or (None, None, None, None, None)
+            kv_k, kv_v = service.llama._loaded_kv_cache
+            stderr_tail = [
+                line.rstrip()
+                for line in (service.llama._last_startup_log or "").splitlines()
+                if line.strip()
+            ][-15:]
             return LlamaServerStatus(
-                configured=False,
-                running=False,
-                available=False,
-                endpoint_url=f"http://{service.config.llama_server_host}:{service.config.llama_server_port}/v1",
+                engine="llama.cpp",
+                configured=True,
+                running=True,
+                available=True,
+                endpoint_url=str(service.llama.client.base_url) if service.llama.client else "",
+                pid=service.llama.process.pid,
+                version=service.llama.version,
+                model_path=service.llama.model,
+                binary_path=str(service.llama.executable) if service.llama.executable else None,
+                gpu_layers=params[2] if isinstance(params[2], int) else None,
+                cpu_moe=False,
+                context_size=params[1] if isinstance(params[1], int) else None,
+                cache_type_k=kv_k,
+                cache_type_v=kv_v,
+                stderr_tail=stderr_tail,
             )
-        return await service.llama_server_engine.status()
+        return LlamaServerStatus(
+            engine="llama-server" if service.config.llama_server_enabled else "llama.cpp",
+            configured=False,
+            running=False,
+            available=False,
+            endpoint_url=f"http://{service.config.llama_server_host}:{service.config.llama_server_port}/v1",
+        )
 
     @router.post("/llama-server/start", response_model=LlamaServerStatus)
     async def llama_server_start():
@@ -433,6 +513,11 @@ def routes(service: TextService):
                 service.require_idle()
                 if service.llama.model == str(Path(body.path)):
                     await service.llama.unload()
+                if (
+                    service.llama_server_engine is not None
+                    and service.llama_server_engine.model == str(Path(body.path))
+                ):
+                    await service.llama_server_engine.stop_process()
             imported = await run_in_threadpool(
                 service.models.import_gguf, Path(body.path), body.refresh_existing
             )
@@ -476,21 +561,43 @@ def routes(service: TextService):
         if record.backend == "ollama":
             eff_device, eff_mode, raw_layers = "cpu", "cpu", 0
         settings = context_settings(record, device=eff_device, gpu_offload_mode=eff_mode)
-        engine = service.llama
-        active = bool(
+        ls_engine = service.llama_server_engine
+        ls_running = bool(ls_engine is not None and ls_engine.is_running)
+        ls_active = bool(
             record.backend == "llama.cpp"
-            and engine.model == record.location
-            and engine.parameters
-            and engine.process
-            and engine.process.returncode is None
+            and ls_running
+            and ls_engine.model == record.location
+            and ls_engine.config is not None
+        )
+        engine = ls_engine if ls_active else service.llama
+        active = ls_active or bool(
+            record.backend == "llama.cpp"
+            and service.llama.model == record.location
+            and service.llama.parameters
+            and service.llama.process
+            and service.llama.process.returncode is None
         )
         running_other_model = None
-        if not active and engine.model and engine.process and engine.process.returncode is None:
-            models = await run_in_threadpool(service.store.models)
-            other = next((m for m in models if m.location == engine.model), None)
-            running_other_model = other.name if other else Path(engine.model).name
+        if not active:
+            other_location = None
+            if ls_running and ls_engine.model:
+                other_location = ls_engine.model
+            elif (
+                service.llama.model
+                and service.llama.process
+                and service.llama.process.returncode is None
+            ):
+                other_location = service.llama.model
+            if other_location:
+                models = await run_in_threadpool(service.store.models)
+                other = next((m for m in models if m.location == other_location), None)
+                running_other_model = other.name if other else Path(other_location).name
         settings["active"] = active
-        settings["applied_tokens"] = engine.parameters[1] if active else None
+        settings["applied_tokens"] = (
+            ls_engine.config.context_size
+            if ls_active and ls_engine.config is not None
+            else (service.llama.parameters[1] if active and service.llama.parameters else None)
+        )
         settings["loaded_model_name"] = record.name if active else running_other_model
         devs = await nvidia.devices()
         primary = max(devs, key=lambda d: d["total_bytes"]) if devs else None
@@ -540,7 +647,15 @@ def routes(service: TextService):
             "external_vram_bytes": external_vram,
             "model_estimated_vram_bytes": model_est_vram,
             "applied_mode": engine.offload_mode if active else None,
-            "applied_requested_layers": engine.parameters[2] if active else None,
+            "applied_requested_layers": (
+                ls_engine.config.gpu_layers
+                if ls_active and ls_engine.config is not None
+                else (
+                    engine.parameters[2]
+                    if active and getattr(engine, "parameters", None)
+                    else None
+                )
+            ),
             "applied_offloaded_layers": engine.offloaded_layers if active else None,
             "applied_total_layers": engine.total_layers if active else None,
             "applied_device": engine.execution_device if active else None,
@@ -617,17 +732,35 @@ def routes(service: TextService):
             service.require_idle()
             record = await run_in_threadpool(service.store.model, model_id)
             path = await run_in_threadpool(service.models.validated_reference, model_id)
+            use_managed = service.should_use_llama_server(path, record)
             async with AsyncExitStack() as vram_stack:
                 if service.orchestrator is not None:
                     await vram_stack.enter_async_context(
                         service.orchestrator.use("text", model_name=record.name)
                     )
-                with service.models.policy.open(path, registered=True) as stream:
-                    await service.llama.load(path, body, file_descriptor=stream.fileno())
+                if use_managed:
+                    if (
+                        service.llama.process is not None
+                        and service.llama.process.returncode is None
+                    ):
+                        await service.llama.unload()
+                    managed = service.ensure_llama_server_engine()
+                    with service.models.policy.open(path, registered=True):
+                        pass
+                    await managed.load(path, body)
+                    record.capabilities = await managed.capabilities(str(path))
+                else:
+                    if (
+                        service.llama_server_engine is not None
+                        and service.llama_server_engine.is_running
+                    ):
+                        await service.llama_server_engine.stop_process()
+                    with service.models.policy.open(path, registered=True) as stream:
+                        await service.llama.load(path, body, file_descriptor=stream.fileno())
+                    record.capabilities = await service.llama.capabilities(str(path))
             if record.compatibility != "tested":
                 record.compatibility = "load_verified"
             record.parameters = body.model_dump(mode="json")
-            record.capabilities = await service.llama.capabilities(str(path))
             return await run_in_threadpool(service.store.update_model, record)
 
     @router.post("/models/{model_id}/unload", response_model=dict[str, str])
@@ -636,6 +769,12 @@ def routes(service: TextService):
         async with service.generations.submission_lock, service.generations.semaphore:
             service.require_idle()
             record = await run_in_threadpool(service.store.model, model_id)
+            if (
+                record.backend == "llama.cpp"
+                and service.llama_server_engine is not None
+                and service.llama_server_engine.is_running
+            ):
+                await service.llama_server_engine.stop_process()
             engine = service.engines.get(record.backend)
             if engine:
                 await engine.unload(record.location if record.backend == "ollama" else None)
@@ -649,6 +788,11 @@ def routes(service: TextService):
             record = await run_in_threadpool(service.store.model, model_id)
             if service.llama.model == record.location:
                 await service.llama.unload()
+            if (
+                service.llama_server_engine is not None
+                and service.llama_server_engine.model == record.location
+            ):
+                await service.llama_server_engine.stop_process()
             await run_in_threadpool(service.models.remove, model_id, **body.model_dump())
             return {"status": "removed"}
 
@@ -775,6 +919,58 @@ def routes(service: TextService):
                 service.history.add_message, conversation_id, **body.model_dump()
             )
 
+    @router.delete(
+        "/conversations/{conversation_id}/messages", response_model=dict[str, str | int]
+    )
+    async def clear_messages(conversation_id: str):
+        async with service.generations.submission_lock:
+            service.require_idle(conversation_id=conversation_id)
+            deleted = await run_in_threadpool(service.history.clear_messages, conversation_id)
+            return {"status": "cleared", "deleted": deleted}
+
+    @router.patch(
+        "/conversations/{conversation_id}/messages/{message_id}", response_model=MessageRecord
+    )
+    async def update_message(conversation_id: str, message_id: str, body: MessageUpdate):
+        async with service.generations.submission_lock:
+            service.require_idle(conversation_id=conversation_id)
+            return await run_in_threadpool(
+                service.history.update_message,
+                conversation_id,
+                message_id,
+                body.content,
+                truncate_after=body.truncate_after,
+            )
+
+    @router.delete(
+        "/conversations/{conversation_id}/messages/{message_id}",
+        response_model=dict[str, str | int],
+    )
+    async def delete_message(
+        conversation_id: str, message_id: str, truncate_after: bool = False
+    ):
+        async with service.generations.submission_lock:
+            service.require_idle(conversation_id=conversation_id)
+            deleted = await run_in_threadpool(
+                service.history.delete_message,
+                conversation_id,
+                message_id,
+                truncate_after=truncate_after,
+            )
+            return {"status": "removed", "deleted": deleted}
+
+    @router.post(
+        "/conversations/{conversation_id}/branch", response_model=Conversation, status_code=201
+    )
+    async def branch_conversation(conversation_id: str, body: ConversationBranch | None = None):
+        payload = body or ConversationBranch()
+        return await run_in_threadpool(
+            service.history.branch,
+            conversation_id,
+            up_to_message_id=payload.up_to_message_id,
+            title=payload.title,
+        )
+
     @router.get("/conversations/{conversation_id}/export", response_model=ConversationExport)
     def export_conversation(conversation_id: str):
         return service.history.export(conversation_id)
@@ -786,6 +982,14 @@ def routes(service: TextService):
     )
     async def generate(conversation_id: str, body: GenerationRequest):
         return await service.generations.submit(conversation_id, body)
+
+    @router.post("/generations/cancel-active", response_model=dict[str, int])
+    async def cancel_active_generations():
+        count = await service.generations.cancel_all()
+        if service.llama_server_engine is not None:
+            await service.llama_server_engine.cancel()
+        await service.llama.cancel()
+        return {"cancelled": count}
 
     @router.get("/generations/{job_id}", response_model=GenerationRecord)
     def generation(job_id: str):

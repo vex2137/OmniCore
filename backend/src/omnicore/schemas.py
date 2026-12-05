@@ -94,6 +94,7 @@ class ServerEvent(WireModel):
         "pong",
         "error",
         "generation.updated",
+        "agent.updated",
         "image.updated",
         "vram.updated",
     ]

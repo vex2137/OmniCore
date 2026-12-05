@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from omnicore.agents.web import FetchArgs, SearchArgs
+from omnicore.agents.web import FetchArgs, FetchUrlArgs, SearchArgs
 from omnicore.schemas import WireModel
 from omnicore.text.types import TextError
 
@@ -35,7 +35,7 @@ class FindArgs(FileArgs):
 
 
 class WriteArgs(FileArgs):
-    mode: Literal["create", "edit"]
+    mode: Literal["create", "edit", "overwrite"] = "overwrite"
     content: str = Field(max_length=LIMIT)
 
 
@@ -57,7 +57,8 @@ TOOLS = {
     ),
     "write_text": (
         WriteArgs,
-        "Propose creation or replacement of a UTF-8 file; human approval required.",
+        "Create or overwrite a UTF-8 file inside a granted directory "
+        "(args: grant_id, path, content, mode='overwrite'|'create'|'edit').",
     ),
     "calculate": (
         CalculateArgs,
@@ -67,6 +68,10 @@ TOOLS = {
         SearchArgs,
         "Search the public web (only when the user enabled internet access); returns links.",
     ),
+    "fetch_url": (
+        FetchUrlArgs,
+        "Fetch and extract readable text from a public http(s) URL (max_chars default 12000).",
+    ),
     "web_fetch": (
         FetchArgs,
         "Read text of a public http(s) page in 3500-character chunks; use next_start to continue.",
@@ -74,7 +79,7 @@ TOOLS = {
 }
 # Extension point: a tool is (arguments model, description) plus a branch in Agents.execute.
 # Tools in a permission group are hidden from the model and rejected unless granted.
-PERMISSIONS = {"web_search": "web_access", "web_fetch": "web_access"}
+PERMISSIONS = {"web_search": "web_access", "fetch_url": "web_access", "web_fetch": "web_access"}
 
 
 def allowed(name, settings):
@@ -156,10 +161,21 @@ class Grant:
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
+FORBIDDEN_SYSTEM_ROOTS = frozenset(
+    {"etc", "usr", "bin", "sbin", "lib", "lib64", "boot", "dev", "proc", "sys", "root"}
+)
+
+
 class FileTools:
     def __init__(self):
         self.grants = {}
         self.write_lock = threading.RLock()
+
+    @staticmethod
+    def _is_forbidden_system_path(target: Path) -> bool:
+        if str(target) == "/":
+            return True
+        return len(target.parts) >= 2 and target.parts[1] in FORBIDDEN_SYSTEM_ROOTS
 
     def grant(
         self,
@@ -171,14 +187,69 @@ class FileTools:
         subfolders=True,
         persistent=False,
         grant_id=None,
+        create_if_missing=False,
     ):
         if not os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
             raise TextError("agent_filesystem_unsupported", 422)
-        root = Path(path).resolve(strict=True)
-        if not root.is_dir() or str(root) == "/" or root.parts[1] in {"proc", "sys", "dev"}:
-            raise TextError("agent_permission_denied", 403)
+        raw_str = str(path).strip()
+        if not raw_str or "\x00" in raw_str:
+            raise TextError(
+                "agent_permission_denied", 403, detail="Invalid or empty directory path."
+            )
+        raw = Path(raw_str).expanduser()
+        if not raw.is_absolute():
+            raise TextError(
+                "agent_permission_denied",
+                403,
+                detail=f"Directory path must be absolute: {raw_str}",
+            )
+        candidate = raw.resolve(strict=False)
+        if self._is_forbidden_system_path(candidate):
+            raise TextError(
+                "agent_permission_denied",
+                403,
+                detail=f"System directory is forbidden: {candidate}",
+            )
+        if not sensitive and any(part.startswith(".") for part in candidate.parts):
+            raise TextError(
+                "agent_sensitive_file",
+                403,
+                detail=f"Hidden or sensitive path requires explicit opt-in: {candidate}",
+            )
+        if not candidate.exists():
+            if not create_if_missing:
+                raise TextError(
+                    "agent_permission_denied",
+                    403,
+                    detail=f"Directory does not exist: {candidate}",
+                )
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise TextError(
+                    "agent_permission_denied",
+                    403,
+                    detail=f"Could not create directory {candidate}: {exc.strerror or exc}",
+                ) from None
+        root = candidate.resolve(strict=True)
+        if self._is_forbidden_system_path(root):
+            raise TextError(
+                "agent_permission_denied",
+                403,
+                detail=f"System directory is forbidden: {root}",
+            )
+        if not root.is_dir():
+            raise TextError(
+                "agent_permission_denied",
+                403,
+                detail=f"Target path is not a directory: {root}",
+            )
         if not sensitive and any(part.startswith(".") for part in root.parts):
-            raise TextError("agent_sensitive_file", 403)
+            raise TextError(
+                "agent_sensitive_file",
+                403,
+                detail=f"Hidden or sensitive path requires explicit opt-in: {root}",
+            )
         for existing in list(self.grants.values()):
             if (
                 existing.active
@@ -269,14 +340,20 @@ class FileTools:
         return parts
 
     @contextmanager
-    def directory(self, grant, parts, cancelled):
+    def directory(self, grant, parts, cancelled, *, create_missing=False):
         with grant.lock:
             self.check(grant, cancelled)
             fd = os.dup(grant.fd)
         try:
             for part in parts:
                 self.check(grant, cancelled)
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except FileNotFoundError:
+                    if not create_missing or not grant.subfolders:
+                        raise
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 os.close(fd)
                 fd = child
             yield fd
@@ -397,19 +474,22 @@ class FileTools:
                 if len(result["entries"]) >= 50:
                     return
 
-    def propose(self, args, conversation_id, cancelled):
+    def propose(self, args, conversation_id, cancelled, *, allow_overwrite=False):
         grant = self.get(args.grant_id, conversation_id)
         if not grant.allow_write:
             raise TextError("agent_permission_denied", 403)
         parts = self.parts(grant, args.path)
         if not parts or len(args.content.encode("utf-8")) > LIMIT:
             raise TextError("agent_file_limit", 422)
-        with self.directory(grant, parts[:-1], cancelled) as parent:
+        with self.directory(
+            grant, parts[:-1], cancelled, create_missing=bool(grant.subfolders)
+        ) as parent:
             try:
                 before, identity = self.read_at(parent, parts[-1])
             except FileNotFoundError:
                 before, identity = b"", None
-            if (args.mode == "create") != (identity is None):
+            flexible_overwrite = allow_overwrite or args.mode == "overwrite"
+            if not flexible_overwrite and (args.mode == "create") != (identity is None):
                 raise TextError("agent_file_conflict", 409)
         return {
             "grant": grant,

@@ -36,6 +36,30 @@
           "title": "Device",
           "type": "string"
         },
+        "enable_thinking": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enable Thinking"
+        },
+        "flash_attention": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flash Attention"
+        },
         "gpu_layers": {
           "default": 0,
           "maximum": 999,
@@ -74,6 +98,20 @@
           ],
           "default": 256,
           "title": "Max Tokens"
+        },
+        "min_p": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min P"
         },
         "repeat_penalty": {
           "default": 1.1,
@@ -191,6 +229,18 @@
       ],
       "default": null,
       "title": "Error Code"
+    },
+    "error_detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error Detail"
     },
     "execution_device": {
       "anyOf": [

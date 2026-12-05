@@ -92,14 +92,14 @@ class RuntimeConfig:
     llama_server_port: int = 8081
     llama_server_gpu_layers: int = 99
     llama_server_cpu_moe: bool | None = None
-    llama_server_context_size: int = 65536
+    llama_server_context_size: int = 16384
     llama_server_cache_type_k: str = "q4_0"
     llama_server_cache_type_v: str = "q4_0"
     llama_server_flash_attn: str = "on"
     llama_server_parallel: int = 1
     llama_server_no_mmap: bool = True
     hf_token: str | None = field(default=None, repr=False)
-    generation_timeout: float = 300
+    generation_timeout: float = 1800
     sd_cli: Path | None = None
     sd_server: Path | None = None
     image_model_roots: tuple[Path, ...] = ()
@@ -111,8 +111,8 @@ class RuntimeConfig:
             raise ValueError("Port must be in range 1..65535")
         if self.max_body_bytes < 1024:
             raise ValueError("Request body limit must be at least 1024 bytes")
-        if not 1 <= self.generation_timeout <= 3600:
-            raise ValueError("Generation timeout must be in range 1..3600 seconds")
+        if not 1 <= self.generation_timeout <= 86400:
+            raise ValueError("Generation timeout must be in range 1..86400 seconds")
         if not 0 <= self.image_idle_unload_seconds <= 3600:
             raise ValueError("Image idle unload timeout must be in range 0..3600 seconds")
         if not 1 <= self.image_generation_timeout <= 3600:
@@ -251,7 +251,9 @@ class RuntimeConfig:
                 os.environ.get("OMNICORE_LLAMA_SERVER_CPU_MOE")
             ),
             llama_server_context_size=int(
-                os.environ.get("OMNICORE_LLAMA_SERVER_CONTEXT_SIZE", "65536")
+                os.environ.get("OMNICORE_LLAMA_SERVER_CTX_SIZE")
+                or os.environ.get("OMNICORE_LLAMA_SERVER_CONTEXT_SIZE")
+                or "16384"
             ),
             llama_server_cache_type_k=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_K", "q4_0"),
             llama_server_cache_type_v=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_V", "q4_0"),
@@ -259,7 +261,7 @@ class RuntimeConfig:
             llama_server_parallel=int(os.environ.get("OMNICORE_LLAMA_SERVER_PARALLEL", "1")),
             llama_server_no_mmap=os.environ.get("OMNICORE_LLAMA_SERVER_NO_MMAP", "1") != "0",
             hf_token=os.environ.get("HF_TOKEN"),
-            generation_timeout=float(os.environ.get("OMNICORE_GENERATION_TIMEOUT", "300")),
+            generation_timeout=float(os.environ.get("OMNICORE_GENERATION_TIMEOUT", "1800")),
             max_body_bytes=int(os.environ.get("OMNICORE_MAX_BODY_BYTES", "65536")),
             sd_cli=Path(os.environ["OMNICORE_SD_CLI"])
             if os.environ.get("OMNICORE_SD_CLI")

@@ -849,3 +849,715 @@ def test_agent_regression_direct_vs_tool_scenarios(tmp_path, monkeypatch):
         await agents.service.generations.close()
 
     asyncio.run(exercise())
+
+
+def test_agent_multipart_gguf_routes_to_managed_llama_server_without_model_file_changed(tmp_path):
+    from types import SimpleNamespace
+
+    from omnicore.text.engines import TextChunk
+
+    class FakeLlamaServer:
+        id = "llama-server"
+        version = "b8700"
+
+        def __init__(self):
+            self.loaded_paths = []
+
+        async def load(self, path, parameters):
+            self.loaded_paths.append(str(path))
+            return SimpleNamespace(id="llama-server", available=True, version="b8700")
+
+        async def stream(self, location, messages, parameters):
+            yield TextChunk(
+                content="Multipart agent reply works!",
+                finish_reason="stop",
+                input_tokens=20,
+                output_tokens=6,
+            )
+
+        async def stop(self):
+            return None
+
+    async def exercise():
+        from pathlib import Path
+
+        agents, conv, _ = setup(tmp_path / "multipart_agent", ["unused"])
+        orig_path = Path(agents.service.store.model(conv.model_id).location)
+        orig_bytes = orig_path.read_bytes()
+        models_dir = orig_path.parent
+        shard1 = models_dir / "Qwen4-35B-Test-00001-of-00002.gguf"
+        shard2 = models_dir / "Qwen4-35B-Test-00002-of-00002.gguf"
+        shard1.write_bytes(orig_bytes)
+        shard2.write_bytes(b"GGUF" + b"\x00" * 512)
+        imported = agents.service.models.import_gguf(shard1)
+        assert imported.size_bytes == shard1.stat().st_size + shard2.stat().st_size
+        assert imported.metadata["shard_size_bytes"] == shard1.stat().st_size
+
+        conv2 = agents.service.history.create("Multipart Agent Chat", imported.id)
+        managed = FakeLlamaServer()
+        agents.service.generations.gguf_engine_resolver = lambda _path, _model: managed
+        agents.service.store.save_job(
+            "agent-settings",
+            conv2.id,
+            {"mode": "agent", "max_steps": 4, "protocol": "auto", "web_access": False},
+        )
+        run = await agents.submit(conv2.id, AgentRequest(content="Hello from agent mode"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        assert done["error_code"] is None
+        assert managed.loaded_paths == [str(shard1.resolve())]
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_grant_folder_auto_creates_missing_tmp_dir_blocks_system_roots_and_resumes_run(
+    tmp_path, config
+):
+    from fastapi.testclient import TestClient
+
+    from omnicore.app import create_app
+
+    async def exercise():
+        missing_dir = tmp_path / "agent-bench-auto" / "nested"
+        assert not missing_dir.exists()
+
+        agents, conv, _ = setup(
+            tmp_path / "auto_create_flow",
+            [
+                tool("list_files", path=str(missing_dir)),
+                "Directory is ready and empty.",
+            ],
+        )
+        agents.service.store.save_job(
+            "agent-settings",
+            conv.id,
+            {"mode": "agent", "max_steps": 4, "protocol": "auto", "web_access": False},
+        )
+        first = await agents.submit(conv.id, AgentRequest(content=f"Inspect {missing_dir}"))
+        await agents.tasks[first["id"]]
+        failed = agents.record(first["id"])
+        assert failed["state"] == "failed"
+        assert failed["error_code"] == "agent_folder_not_granted"
+        assert failed["needs_folder_grant"] is True
+        assert failed["requested_folder_path"] == str(missing_dir)
+
+        # Critical system roots must remain strictly forbidden with explicit detail
+        for forbidden in ("/", "/etc", "/usr", "/bin", "/boot", "/dev", "/proc", "/sys"):
+            with pytest.raises(TextError) as exc_info:
+                agents.grant_folder(conv.id, forbidden)
+            assert exc_info.value.code == "agent_permission_denied"
+            assert "System directory is forbidden" in (exc_info.value.detail or "")
+
+        # Explicit user grant auto-creates missing /tmp/... directory and lets run resume
+        grant = agents.grant_folder(conv.id, str(missing_dir), allow_write=True)
+        assert missing_dir.is_dir()
+        assert grant["path"] == str(missing_dir.resolve())
+
+        resumed = await agents.retry(first["id"])
+        await agents.tasks[resumed["id"]]
+        completed = agents.record(resumed["id"])
+        assert completed["state"] == "completed", completed
+        assert completed["steps"][0]["tool"] == "list_files"
+        assert completed["steps"][0]["state"] == "completed"
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+    # HTTP endpoint verification: creates missing dir on confirmed grant & exposes detail on /etc
+    with TestClient(create_app(config), base_url="http://localhost") as client:
+        conv = client.post("/api/v1/text/conversations", json={"title": "Grant API"}).json()
+        cid = conv["id"]
+        http_missing = tmp_path / "http-agent-bench"
+        assert not http_missing.exists()
+
+        ok = client.post(
+            f"/api/v1/agents/conversations/{cid}/folders",
+            json={"path": str(http_missing), "confirmed": True, "allow_write": True},
+        )
+        assert ok.status_code == 200, ok.text
+        assert http_missing.is_dir()
+        assert ok.json()["path"] == str(http_missing.resolve())
+
+        denied = client.post(
+            f"/api/v1/agents/conversations/{cid}/folders",
+            json={"path": "/etc", "confirmed": True},
+            headers={"Accept-Language": "pl-PL"},
+        )
+        assert denied.status_code == 403
+        err = denied.json()["error"]
+        assert err["code"] == "agent_permission_denied"
+        assert "System directory is forbidden" in (err.get("detail") or "")
+
+
+def test_autonomous_loop_exceeds_old_8_step_cap_and_preserves_kv_prefix(tmp_path):
+    async def exercise():
+        responses = [tool("calculate", expression=f"{i} + 1") for i in range(12)] + [
+            "All 12 autonomous steps finished cleanly."
+        ]
+        agents, conv, engine = setup(tmp_path / "autonomous_12", responses)
+        agents.service.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent").model_dump(),
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Run 12 calculations"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        assert len(done["steps"]) == 12
+        assert done["step_limit"] is None
+
+        # Verify strict append-only KV-cache prefix reuse across consecutive turns
+        assert len(engine.messages) == 13
+        for prev, curr in zip(engine.messages, engine.messages[1:], strict=False):
+            assert [m.model_dump() for m in curr[: len(prev)]] == [m.model_dump() for m in prev]
+
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_live_streaming_reasoning_and_tool_call_deltas(tmp_path):
+    target_script = str(tmp_path / "log_analyzer.py")
+
+    class ChunkedStreamingEngine(ProtocolTestEngine):
+        async def stream(self, model, messages, parameters):
+            yield TextChunk(content="", reasoning_content="Plan: create log analyzer script.")
+            await asyncio.sleep(0.01)
+            yield TextChunk(
+                content=f'{{"kind":"tool","name":"write_text","arguments":{{"path":"{target_script}",',
+                reasoning_content="",
+            )
+            await asyncio.sleep(0.01)
+            yield TextChunk(
+                content='"mode":"create","content":"print(1)"}}',
+                finish_reason="stop",
+                input_tokens=100,
+                output_tokens=28,
+            )
+
+    async def exercise():
+        agents, conv, _ = setup(tmp_path / "live_deltas", [])
+        agents.service.engines["llama.cpp"] = ChunkedStreamingEngine()
+        model = agents.service.store.model(conv.model_id)
+        deltas = []
+        resp, native = await agents.model.turn(
+            model,
+            [{"role": "user", "content": "Create log analyzer"}],
+            GenerationParameters(context_size=4096, max_tokens=512, thinking=True),
+            "structured",
+            on_delta=deltas.append,
+        )
+        assert not native
+        assert "write_text" in resp
+        assert any(
+            d["phase"] == "thinking" and "log analyzer" in d["reasoning_content"] for d in deltas
+        )
+        assert any(
+            d["phase"] == "tool_call"
+            and d["tool_name"] == "write_text"
+            and d["tool_target"] == target_script
+            for d in deltas
+        )
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_access_modes_locked_restricted_and_full_access(tmp_path):
+    async def exercise():
+        # 1. LOCKED mode: blocks writes immediately without requesting a new folder grant
+        work_locked = tmp_path / "locked_ws"
+        work_locked.mkdir()
+        agents, conv, _ = setup(
+            tmp_path / "case_locked",
+            [
+                tool("write_text", path="note.txt", content="blocked"),
+                "Write was blocked because Agent is in locked read-only mode.",
+            ],
+        )
+        agents.grant_folder(conv.id, str(work_locked), allow_write=True)
+        agents.service.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent", access_mode="locked").model_dump(),
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Write note.txt"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        assert done["needs_folder_grant"] is False
+        assert done["steps"][0]["error_code"] == "agent_permission_denied"
+        assert not (work_locked / "note.txt").exists()
+        await agents.close()
+        await agents.service.generations.close()
+
+        # 2. RESTRICTED mode: pauses at waiting for explicit user approval
+        work_rest = tmp_path / "restricted_ws"
+        work_rest.mkdir()
+        agents, conv, _ = setup(
+            tmp_path / "case_restricted",
+            [
+                tool("write_text", path="approved.txt", content="ok"),
+                "Approved and written.",
+            ],
+        )
+        agents.grant_folder(conv.id, str(work_rest), allow_write=True)
+        agents.service.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent", access_mode="restricted").model_dump(),
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Write approved.txt"))
+        step = await waiting(agents, run["id"])
+        assert step["state"] == "waiting"
+        assert not (work_rest / "approved.txt").exists()
+        agents.approve(run["id"], step["id"], step["proposal_id"], True)
+        await agents.tasks[run["id"]]
+        assert (work_rest / "approved.txt").read_text(encoding="utf-8") == "ok"
+        await agents.close()
+        await agents.service.generations.close()
+
+        # 3. FULL_ACCESS mode: auto-approves workspace writes while still blocking /etc
+        work_full = tmp_path / "full_ws"
+        work_full.mkdir()
+        agents, conv, _ = setup(
+            tmp_path / "case_full",
+            [
+                tool("write_text", path="auto.txt", content="autonomous"),
+                "Written autonomously.",
+            ],
+        )
+        agents.grant_folder(conv.id, str(work_full), allow_write=True)
+        agents.service.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent", access_mode="full_access").model_dump(),
+        )
+        with pytest.raises(TextError, match="agent_permission_denied"):
+            agents.grant_folder(conv.id, "/etc")
+        run = await agents.submit(conv.id, AgentRequest(content="Write auto.txt"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        assert (work_full / "auto.txt").read_text(encoding="utf-8") == "autonomous"
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_activity_stall_watchdog_allows_active_stream_and_catches_stall(tmp_path):
+    class SlowActiveEngine(ProtocolTestEngine):
+        async def stream(self, model, messages, parameters):
+            # Total duration 0.24s > stall_timeout (0.12s), but actively emits every 0.04s
+            for part in ("Hel", "lo ", "act", "ive ", "str", "eam!"):
+                await asyncio.sleep(0.04)
+                yield TextChunk(content=part)
+            yield TextChunk(content="", finish_reason="stop", input_tokens=10, output_tokens=6)
+
+    class HungStallEngine(ProtocolTestEngine):
+        async def stream(self, model, messages, parameters):
+            await asyncio.sleep(0.4)
+            yield TextChunk(content="too late", finish_reason="stop")
+
+    async def exercise():
+        # Active stream must NOT time out even when total duration exceeds stall_timeout
+        agents, conv, _ = setup(tmp_path / "watchdog_active", [])
+        agents.stall_timeout = 0.12
+        agents.service.engines["llama.cpp"] = SlowActiveEngine()
+        agents.service.store.save_job(
+            "agent-settings", conv.id, AgentSettings(mode="agent").model_dump()
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Say hello slowly"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        await agents.close()
+        await agents.service.generations.close()
+
+        # Genuinely stalled stream with zero tokens MUST fire agent_timeout
+        agents, conv, _ = setup(tmp_path / "watchdog_hung", [])
+        agents.stall_timeout = 0.08
+        agents.service.engines["llama.cpp"] = HungStallEngine()
+        agents.service.store.save_job(
+            "agent-settings", conv.id, AgentSettings(mode="agent").model_dump()
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Hang forever"))
+        await agents.tasks[run["id"]]
+        failed = agents.record(run["id"])
+        assert failed["state"] == "failed"
+        assert failed["error_code"] == "agent_timeout"
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_write_text_path_normalization_overwrite_and_prompt_clarity(tmp_path):
+    async def exercise():
+        bench = tmp_path / "agent-bench"
+        bench.mkdir()
+        full_file = str(bench / "log_analyzer.py")
+        agents, conv, engine = setup(
+            tmp_path / "write_norm",
+            [
+                # Full path inside granted dir + omitted mode
+                tool("write_text", path=full_file, content="print('v1')\n"),
+                # Relative path + mode="create" overwriting existing file cleanly
+                tool("write_text", path="log_analyzer.py", mode="create", content="print('v2')\n"),
+                "Updated log_analyzer.py to v2.",
+            ],
+        )
+        agents.grant_folder(conv.id, str(bench), allow_write=True)
+        agents.service.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent", access_mode="full_access").model_dump(),
+        )
+        run = await agents.submit(conv.id, AgentRequest(content=f"Create and update {full_file}"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        assert [s["state"] for s in done["steps"]] == ["completed", "completed"]
+        assert (bench / "log_analyzer.py").read_text(encoding="utf-8") == "print('v2')\n"
+        sys_prompt = engine.messages[0][0].content
+        assert "update_plan" not in sys_prompt
+        assert "write_text" in sys_prompt
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_qwen_tool_call_formats_multiline_code_and_native_stream(tmp_path):
+    # 1. Qwen <tool_call> wrapping fenced JSON with raw newlines, regex escapes, and trailing comma
+    multiline_qwen = (
+        "<tool_call>\n"
+        "```json\n"
+        '{"name": "write_text", "arguments": {"path": "log_analyzer.py", "content": "import re\n'
+        'PAT = re.compile(r\\"\\\\d{4}-\\\\d{2}-\\\\d{2}\\\\s+\\\\w+\\")\n'
+        'print(PAT.pattern)",},}\n'
+        "```\n"
+        "</tool_call>"
+    )
+    # Also test single-backslash regex escape \d inside JSON string literal
+    raw_escape_qwen = (
+        '<tool_call>\n{"name": "write_text", "arguments": {"path": "analyzer.py", '
+        '"content": "import re\nPAT = re.compile(r\'\\d+\\s+\\w+\')\n",}}\n</tool_call>'
+    )
+    parsed_multi = parse_turn(multiline_qwen, native=False)
+    assert len(parsed_multi) == 1
+    assert parsed_multi[0].name == "write_text"
+    assert "import re\nPAT" in parsed_multi[0].arguments["content"]
+
+    parsed_raw = parse_turn(raw_escape_qwen, native=False)
+    assert len(parsed_raw) == 1
+    assert parsed_raw[0].name == "write_text"
+    assert r"\d+\s+\w+" in parsed_raw[0].arguments["content"]
+
+    # 2. Multiple JSON <tool_call> blocks in a single turn
+    multi_blocks = (
+        '<tool_call>\n{"name": "calculate", "arguments": {"expression": "2+2"}}\n</tool_call>\n'
+        '<tool_call>\n{"tool": "calculate", "args": {"expression": "3*3"}}\n</tool_call>'
+    )
+    calls = parse_turn(multi_blocks, native=False)
+    assert [c.name for c in calls] == ["calculate", "calculate"]
+    assert [c.arguments["expression"] for c in calls] == ["2+2", "3*3"]
+
+    # 3. Stray closing </think> (when chat template prefills <think>)
+    stray_think = (
+        "I should compute 6*7 first.\n</think>\n"
+        '{"tool": "calculate", "args": {"expression": "6*7"}}'
+    )
+    think_calls = parse_turn(stray_think, native=False)
+    assert think_calls[0].name == "calculate"
+    assert think_calls[0].arguments == {"expression": "6*7"}
+
+    # 4. Streamed OpenAI tool_call_deltas with finish_reason="tool_calls"
+    class NativeToolDeltaEngine(ProtocolTestEngine):
+        async def stream(self, model, messages, parameters):
+            yield TextChunk(
+                content="",
+                tool_call_deltas=[
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "calculate", "arguments": '{"expression": '},
+                    }
+                ],
+            )
+            yield TextChunk(
+                content="",
+                tool_call_deltas=[
+                    {
+                        "index": 0,
+                        "function": {"arguments": '"6 * 7"}'},
+                    }
+                ],
+                finish_reason="tool_calls",
+                input_tokens=40,
+                output_tokens=12,
+            )
+
+    async def exercise_native():
+        agents, conv, _ = setup(tmp_path / "native_tc_stream", [])
+        agents.service.engines["llama.cpp"] = NativeToolDeltaEngine()
+        model = agents.service.store.model(conv.model_id)
+        resp, native = await agents.model.turn(
+            model,
+            [{"role": "user", "content": "Compute 6*7"}],
+            GenerationParameters(context_size=4096, max_tokens=256),
+            "auto",
+        )
+        assert native is True
+        parsed = parse_turn(resp, native=True)
+        assert len(parsed) == 1
+        assert parsed[0].name == "calculate"
+        assert parsed[0].arguments == {"expression": "6 * 7"}
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise_native())
+
+
+def test_protocol_self_repair_allows_two_retries_and_surfaces_diagnostic_detail(tmp_path):
+    async def exercise():
+        # Recovers on 2nd automatic retry (turn 3)
+        agents, conv, _ = setup(
+            tmp_path / "repair_recover",
+            [
+                '{"kind":"tool","name":"calculate","arguments": {"expression":',
+                '{"kind":"tool","name":"calculate", bad_json}',
+                tool("calculate", expression="9 + 9"),
+                "The answer is 18.",
+            ],
+        )
+        agents.service.store.save_job(
+            "agent-settings", conv.id, AgentSettings(mode="agent").model_dump()
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="What is 9 + 9?"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        assert done["protocol_retries"] == 2
+        assert len(done["steps"]) == 1
+        await agents.close()
+        await agents.service.generations.close()
+
+        # Fails cleanly after 2 retries (3 consecutive invalid turns) with diagnostic detail
+        agents, conv, _ = setup(
+            tmp_path / "repair_exhaust",
+            [
+                '{"kind":"tool","name":"calculate","arguments": {',
+                '{"kind":"tool","name":"calculate","arguments": {',
+                '{"kind":"tool","name":"calculate","arguments": {',
+            ],
+        )
+        agents.service.store.save_job(
+            "agent-settings", conv.id, AgentSettings(mode="agent").model_dump()
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Broken forever"))
+        await agents.tasks[run["id"]]
+        failed = agents.record(run["id"])
+        assert failed["state"] == "failed"
+        assert failed["error_code"] == "agent_protocol_invalid"
+        assert failed["protocol_retries"] == 2
+        assert failed.get("error_detail")
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_web_search_parses_duckduckgo_html_and_respects_max_results():
+    import ipaddress
+
+    import httpx
+
+    from omnicore.agents.web import SearchArgs, WebTools
+
+    ddg_html = (
+        '<div class="result">'
+        '<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg='
+        'https%3A%2F%2Fexample.org%2Fone&amp;rut=1">First <b>Result</b></a>'
+        '<a class="result__snippet" href="#">First snippet text.</a>'
+        "</div>"
+        '<div class="result">'
+        '<a class="result__a" href="https://example.org/two">Second Result</a>'
+        '<div class="result__snippet">Second snippet text.</div>'
+        "</div>"
+        '<div class="result">'
+        '<a class="result__a" href="https://example.org/three">Third Result</a>'
+        '<span class="result__snippet">Third snippet text.</span>'
+        "</div>"
+    )
+    public_ip = ipaddress.ip_address("93.184.216.34")
+    web_tools = WebTools(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, html=ddg_html)),
+        resolver=lambda host, port: public_ip,
+    )
+    res = web_tools.search(SearchArgs(query="omnicore", max_results=2), threading.Event())
+    assert res["query"] == "omnicore"
+    assert res["results"] == [
+        {
+            "url": "https://example.org/one",
+            "title": "First Result",
+            "snippet": "First snippet text.",
+        },
+        {
+            "url": "https://example.org/two",
+            "title": "Second Result",
+            "snippet": "Second snippet text.",
+        },
+    ]
+
+
+def test_fetch_url_extracts_text_truncates_and_blocks_ssrf():
+    import ipaddress
+
+    import httpx
+
+    from omnicore.agents.web import FetchUrlArgs, WebTools
+
+    page_html = (
+        "<html><head><title>OmniCore Guide</title><style>.x{color:red}</style></head>"
+        "<body><nav>Home | Pricing | Login</nav>"
+        "<script>window.secret = 123;</script>"
+        f"<main><h1>Article</h1><p>{'Readable content. ' * 20}</p></main>"
+        "</body></html>"
+    )
+    public_ip = ipaddress.ip_address("93.184.216.34")
+    web_tools = WebTools(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, html=page_html)),
+        resolver=lambda host, port: public_ip,
+    )
+    fetched = web_tools.fetch(
+        FetchUrlArgs(url="https://example.org/guide", max_chars=120),
+        threading.Event(),
+    )
+    assert fetched["title"] == "OmniCore Guide"
+    assert "Home | Pricing" not in fetched["text"]
+    assert "window.secret" not in fetched["text"]
+    assert "color:red" not in fetched["text"]
+    assert "Readable content." in fetched["text"]
+    assert len(fetched["text"]) == 120
+    assert fetched["truncated"] is True
+    assert fetched["next_start"] == 120
+
+    # Strict SSRF / local-network blocking (no outbound HTTP requests made)
+    called = []
+    guarded = WebTools(
+        transport=httpx.MockTransport(lambda req: called.append(req) or httpx.Response(200))
+    )
+    for blocked_url in (
+        "http://127.0.0.1/secret",
+        "http://192.168.1.1/admin",
+        "http://localhost/health",
+        "http://10.0.0.5/internal",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(TextError) as exc:
+            guarded.fetch(FetchUrlArgs(url=blocked_url), threading.Event())
+        assert exc.value.code == "agent_web_blocked", blocked_url
+    assert called == []
+
+
+def test_web_tools_blocked_when_internet_disabled_and_enabled_when_opt_in(tmp_path):
+    import ipaddress
+
+    import httpx
+
+    from omnicore.agents.tools import schemas
+    from omnicore.agents.web import WebTools
+
+    disabled_names = {item["function"]["name"] for item in schemas(AgentSettings(web_access=False))}
+    assert "web_search" not in disabled_names
+    assert "fetch_url" not in disabled_names
+
+    enabled_names = {item["function"]["name"] for item in schemas(AgentSettings(web_access=True))}
+    assert {"web_search", "fetch_url", "web_fetch"} <= enabled_names
+
+    ddg_html = (
+        '<a class="result__a" href="https://example.org/docs">Example Docs</a>'
+        '<a class="result__snippet" href="#">Official reference</a>'
+    )
+    page_html = (
+        "<html><head><title>Example Docs</title></head>"
+        "<body><p>Hello from docs</p></body></html>"
+    )
+    public_ip = ipaddress.ip_address("93.184.216.34")
+
+    def fake_handler(req: httpx.Request) -> httpx.Response:
+        if "duckduckgo.com" in req.headers.get("host", ""):
+            return httpx.Response(200, html=ddg_html)
+        return httpx.Response(200, html=page_html)
+
+    async def exercise():
+        # Disabled by default -> web_search and fetch_url are rejected with agent_web_disabled
+        agents, conv, _ = setup(
+            tmp_path / "web_off",
+            [
+                tool("web_search", query="example"),
+                tool("fetch_url", url="https://example.org/docs"),
+                "Internet is disabled.",
+            ],
+        )
+        agents.web = WebTools(
+            transport=httpx.MockTransport(fake_handler),
+            resolver=lambda host, port: public_ip,
+        )
+        agents.service.store.save_job(
+            "agent-settings", conv.id, AgentSettings(mode="agent", web_access=False).model_dump()
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Search example"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["steps"][0]["error_code"] == "agent_web_disabled"
+        assert done["steps"][1]["error_code"] == "agent_web_disabled"
+        await agents.close()
+        await agents.service.generations.close()
+
+        # Enabled opt-in -> web_search + fetch_url execute cleanly
+        agents, conv, _ = setup(
+            tmp_path / "web_on",
+            [
+                tool("web_search", query="example", max_results=3),
+                tool("fetch_url", url="https://example.org/docs", max_chars=500),
+                "Found Hello from docs at https://example.org/docs.",
+            ],
+        )
+        agents.web = WebTools(
+            transport=httpx.MockTransport(fake_handler),
+            resolver=lambda host, port: public_ip,
+        )
+        agents.service.store.save_job(
+            "agent-settings", conv.id, AgentSettings(mode="agent", web_access=True).model_dump()
+        )
+        run = await agents.submit(conv.id, AgentRequest(content="Search and read example"))
+        await agents.tasks[run["id"]]
+        done = agents.record(run["id"])
+        assert done["state"] == "completed", done
+        assert done["steps"][0]["tool"] == "web_search"
+        assert done["steps"][0]["state"] == "completed"
+        assert done["steps"][1]["tool"] == "fetch_url"
+        assert done["steps"][1]["state"] == "completed"
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+
+
+
+
