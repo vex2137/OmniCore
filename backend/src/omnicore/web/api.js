@@ -313,7 +313,25 @@ export class OmniClient {
   }
   imageStats() { return this.request("/api/v1/images/stats"); }
 
-  // Authenticated Image URL loader (uses blob URL when Bearer token is configured)
+  // Video Generation
+  videoBackends() { return this.request("/api/v1/videos/backends"); }
+  videoPresets() { return this.request("/api/v1/videos/presets"); }
+  submitVideoGeneration(body) {
+    return this.request("/api/v1/videos/generations", { method: "POST", body });
+  }
+  listVideoGenerations() { return this.request("/api/v1/videos/generations"); }
+  cancelVideoGeneration(jobId) {
+    return this.request(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+  }
+  listVideoGallery(query = "") {
+    return this.request(`/api/v1/videos/gallery?query=${encodeURIComponent(query)}`);
+  }
+  deleteGalleryVideo(id) {
+    return this.request(`/api/v1/videos/gallery/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+  videoStats() { return this.request("/api/v1/videos/stats"); }
+
+  // Authenticated media URL loader (uses blob URL when Bearer token is configured)
   async resolveImageSrc(url) {
     if (!this.getToken()) return url;
     if (this._blobCache.has(url)) return this._blobCache.get(url);
@@ -324,6 +342,7 @@ export class OmniClient {
     this._blobCache.set(url, objUrl);
     return objUrl;
   }
+  resolveMediaSrc(url) { return this.resolveImageSrc(url); }
 
   // Streaming SSE via fetch (works with Authorization header unlike native EventSource)
   async streamSSE(path, onEvent, signal) {

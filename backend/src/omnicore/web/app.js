@@ -217,6 +217,10 @@ const state = {
   imgSamplingStartedAt: null,
   imgSamplingStartStep: 0,
   activeImageStreamAbort: null,
+  videoBackendsInfo: null,
+  videoGallery: [],
+  activeVideoJobId: null,
+  activeVideoStreamAbort: null,
   activeTextStreamAbort: null,
   activeTextSubmitAbort: null,
   textGenerationInFlight: false,
@@ -808,6 +812,7 @@ function setView(viewName) {
   closeDrawer();
 
   if (viewName === "images") refreshImagesView();
+  if (viewName === "videos") refreshVideosView();
   if (viewName === "models") refreshModelsView();
   if (viewName === "agents") refreshAgentsView();
   if (viewName === "hardware") refreshHardwareView();
@@ -826,9 +831,11 @@ function closeDrawer() {
 
 function setupViewportAndKeyboard() {
   // Start Advanced Parameters collapsed by default so the full form fits cleanly without scrolling
-  const details = $("img-advanced-details");
-  if (details) {
-    details.open = false;
+  for (const id of ["img-advanced-details", "video-advanced-details"]) {
+    const details = $(id);
+    if (details) {
+      details.open = false;
+    }
   }
 
   // Android virtual keyboard handling via visualViewport
@@ -929,6 +936,7 @@ async function runShortcutAction(actionId) {
     case "stop_gen":
       if (state.activeTextJobId || state.activeAgentRunId) $("btn-chat-cancel").click();
       else if (state.activeImageJobId) $("btn-img-cancel").click();
+      else if (state.activeVideoJobId) $("btn-video-cancel").click();
       break;
     case "toggle_sidebar":
       $("app").classList.toggle("sidebar-collapsed");
@@ -941,6 +949,7 @@ async function runShortcutAction(actionId) {
     case "view_settings": setView("settings"); break;
     case "generate_image":
       if (state.view === "images") $("image-form").requestSubmit();
+      else if (state.view === "videos") $("video-form").requestSubmit();
       break;
     case "free_vram":
       $("btn-quick-unload").click();
@@ -1027,7 +1036,7 @@ function setupKeyboardShortcuts() {
     for (const item of SHORTCUT_META) {
       const bound = state.shortcuts[item.id] || DEFAULT_SHORTCUTS[item.id];
       if (bound === combo) {
-        if (item.id === "generate_image" && state.view !== "images") continue;
+        if (item.id === "generate_image" && state.view !== "images" && state.view !== "videos") continue;
         e.preventDefault();
         runShortcutAction(item.id);
         return;
@@ -1071,6 +1080,14 @@ function renderVramPill(vram) {
       vram.idle_unload_remaining_seconds != null
         ? i18n.t("vram.badge_image_warm", { sec: Math.ceil(vram.idle_unload_remaining_seconds) })
         : i18n.t("vram.badge_image_active");
+  } else if (vram.owner === "video") {
+    dotClass = "dot dot-video";
+    label = vram.state === "active" ? i18n.t("vram.gpu_video_active") : i18n.t("vram.gpu_video_warm");
+    badgeClass = "badge badge-active";
+    badgeText =
+      vram.idle_unload_remaining_seconds != null
+        ? i18n.t("vram.badge_video_warm", { sec: Math.ceil(vram.idle_unload_remaining_seconds) })
+        : i18n.t("vram.badge_video_active");
   } else if (vram.owner === "text") {
     dotClass = "dot dot-text";
     label = i18n.t("vram.gpu_llm");
@@ -1090,6 +1107,11 @@ function renderVramPill(vram) {
   if (badge) {
     badge.className = badgeClass;
     badge.textContent = badgeText;
+  }
+  const videoBadge = $("video-vram-badge");
+  if (videoBadge) {
+    videoBadge.className = badgeClass;
+    videoBadge.textContent = badgeText;
   }
 
   if (state.view === "hardware") {
@@ -4429,6 +4451,373 @@ async function refreshImagesView() {
   }
 }
 
+/* ---------- Video Studio View ---------- */
+
+function updateVideoReadout() {
+  const w = Number($("video-width")?.value) || 512;
+  const h = Number($("video-height")?.value) || 320;
+  const fps = Math.max(1, Number($("video-fps")?.value) || 12);
+  const frames = Math.max(1, Number($("video-frames")?.value) || 25);
+  const sec = (frames / fps).toFixed(1);
+  const readout = $("video-res-readout");
+  if (readout) {
+    readout.textContent = i18n.t("videos.selected_spec", { w, h, fps, frames, sec });
+  }
+  const wrap = $("video-presets");
+  if (wrap) {
+    for (const btn of wrap.querySelectorAll(".preset-btn")) {
+      const match =
+        Number(btn.dataset.presetW) === w &&
+        Number(btn.dataset.presetH) === h &&
+        Number(btn.dataset.presetFps) === fps &&
+        Number(btn.dataset.presetFrames) === frames;
+      btn.classList.toggle("active", match);
+    }
+  }
+}
+
+function renderVideoPresets(presets) {
+  const wrap = $("video-presets");
+  if (!wrap) return;
+  wrap.textContent = "";
+  for (const p of presets || []) {
+    const tierKey =
+      p.vram_tier === "8gb_max"
+        ? "videos.tier_8gb_max"
+        : p.vram_tier === "balanced"
+          ? "videos.tier_balanced"
+          : "videos.tier_low";
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        class: "preset-btn",
+        "data-preset-id": p.id,
+        "data-preset-w": String(p.width),
+        "data-preset-h": String(p.height),
+        "data-preset-fps": String(p.fps),
+        "data-preset-frames": String(p.num_frames),
+        onclick: () => {
+          $("video-width").value = String(p.width);
+          $("video-height").value = String(p.height);
+          $("video-fps").value = String(p.fps);
+          $("video-frames").value = String(p.num_frames);
+          $("video-steps").value = String(p.recommended_steps);
+          $("video-steps-val").textContent = String(p.recommended_steps);
+          $("video-offload-cpu").checked = Boolean(p.recommended_offload_to_cpu);
+          $("video-clip-cpu").checked = Boolean(p.recommended_clip_on_cpu);
+          $("video-vae-tiling").checked = Boolean(p.recommended_vae_tiling);
+          updateVideoReadout();
+        },
+      },
+      [
+        el("span", { class: "preset-dims", text: `${p.width} × ${p.height}` }),
+        el("span", {
+          class: "preset-tier",
+          text: `${p.fps} fps · ${p.num_frames}f · ${i18n.t(tierKey)}`,
+        }),
+      ]
+    );
+    wrap.append(btn);
+  }
+  updateVideoReadout();
+}
+
+function renderVideoProgress(job) {
+  const card = $("video-progress-card");
+  if (!card) return;
+  if (!job) {
+    card.hidden = true;
+    return;
+  }
+  const terminal = ["completed", "cancelled", "failed", "interrupted"].includes(job.state);
+  card.hidden = false;
+
+  let statusText;
+  if (job.state === "failed") {
+    statusText = i18n.t("videos.state_failed", { code: job.error_code || "error" });
+  } else if (job.state === "queued") {
+    statusText = i18n.t("videos.state_queued");
+  } else if (job.state === "running") {
+    const phaseKey = `videos.phase_${job.phase || "rendering"}`;
+    statusText = i18n.t(phaseKey);
+  } else {
+    statusText = i18n.t(`videos.state_${job.state}`);
+  }
+  $("video-progress-status").textContent = statusText;
+
+  const pct = Math.max(0, Math.min(1, Number(job.progress || 0)));
+  const pctInt = Math.round(pct * 100);
+  const step = Number(job.current_step || 0);
+  const steps = Number(job.total_steps || job.parameters?.steps || 0);
+  const frame = Number(job.current_frame || 0);
+  const frames = Number(job.total_frames || job.parameters?.num_frames || 0);
+  const elapsed = Number(job.elapsed_seconds || 0);
+
+  $("video-progress-bar").style.transform = `scaleX(${pct})`;
+  $("video-progress-aria").setAttribute("aria-valuenow", String(pctInt));
+  $("video-progress-metrics").textContent = i18n.t("videos.metrics_progress", {
+    step,
+    steps,
+    frame,
+    frames,
+    pct: pctInt,
+    elapsed: elapsed.toFixed(1),
+  });
+  $("video-progress-resources").textContent = i18n.t("videos.resources_summary", {
+    vram: job.peak_vram_bytes != null ? formatBytes(job.peak_vram_bytes) : "—",
+    ram: job.peak_ram_bytes != null ? formatBytes(job.peak_ram_bytes) : "—",
+  });
+
+  $("btn-video-cancel").hidden = terminal;
+  $("btn-video-generate").disabled = !terminal;
+
+  if (terminal) {
+    state.activeVideoJobId = null;
+    if (job.state === "completed") {
+      playCompletionChime();
+      toast(
+        i18n.t("videos.completed_toast", {
+          sec: Number(job.total_seconds || job.elapsed_seconds).toFixed(1),
+        }),
+        "success"
+      );
+      setTimeout(() => {
+        if (!state.activeVideoJobId) card.hidden = true;
+      }, 2600);
+      loadVideoGallery();
+    } else if (job.state === "failed") {
+      toast(i18n.t("videos.state_failed", { code: job.error_code || "unknown" }), "error");
+    } else if (job.state === "cancelled") {
+      toast(i18n.t("videos.cancelled_toast"));
+      card.hidden = true;
+    }
+    refreshVramStatus();
+  }
+}
+
+async function handleVideoSubmit(e) {
+  e.preventDefault();
+  const prompt = $("video-prompt").value.trim();
+  if (!prompt) return;
+
+  const backendId = $("video-backend-select").value || null;
+  const modelId = $("video-model-input").value.trim() || null;
+  const payload = {
+    prompt,
+    negative_prompt: $("video-negative").value.trim(),
+    width: Number($("video-width").value) || 512,
+    height: Number($("video-height").value) || 320,
+    fps: Number($("video-fps").value) || 12,
+    num_frames: Number($("video-frames").value) || 25,
+    steps: Number($("video-steps").value) || 20,
+    cfg_scale: Number($("video-cfg").value) || 6.0,
+    seed: Number($("video-seed").value),
+    device: $("video-device").value || "auto",
+    crf: Number($("video-crf").value) || 23,
+    offload_to_cpu: $("video-offload-cpu").checked,
+    clip_on_cpu: $("video-clip-cpu").checked,
+    vae_tiling: $("video-vae-tiling").checked,
+    low_vram: $("video-low-vram").checked,
+  };
+  if (backendId) payload.backend_id = backendId;
+  if (modelId) payload.model_id = modelId;
+
+  try {
+    const job = await api.submitVideoGeneration(payload);
+    state.activeVideoJobId = job.id;
+    renderVideoProgress(job);
+
+    if (state.activeVideoStreamAbort) state.activeVideoStreamAbort.abort();
+    const controller = new AbortController();
+    state.activeVideoStreamAbort = controller;
+    await api.streamSSE(
+      `/api/v1/videos/generations/${encodeURIComponent(job.id)}/stream`,
+      (snap) => renderVideoProgress(snap),
+      controller.signal
+    );
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      toast(err.message, "error");
+      $("btn-video-generate").disabled = false;
+    }
+  }
+}
+
+async function loadVideoGallery() {
+  const searchEl = $("video-gallery-search");
+  const grid = $("video-gallery-grid");
+  if (!grid) return;
+  const query = searchEl ? searchEl.value.trim() : "";
+  try {
+    const items = await api.listVideoGallery(query);
+    state.videoGallery = items;
+    $("video-gallery-count").textContent =
+      items.length === 0
+        ? i18n.t("videos.gallery_count_zero")
+        : items.length === 1
+          ? i18n.t("videos.gallery_count_one")
+          : i18n.t("videos.gallery_count_many", { count: items.length });
+    grid.textContent = "";
+    if (!items.length) {
+      grid.append(
+        el("div", { class: "empty-state" }, [
+          el("p", {
+            text: query ? i18n.t("videos.gallery_empty_search") : i18n.t("videos.gallery_empty"),
+          }),
+        ])
+      );
+      return;
+    }
+    for (const item of items) {
+      const player = el("video", {
+        class: "video-gallery-player",
+        controls: "controls",
+        playsinline: "playsinline",
+        preload: "metadata",
+      });
+      const dlLink = el("a", {
+        class: "btn btn-xs btn-ghost",
+        href: `${item.url}?download=true`,
+        download: item.filename,
+        text: i18n.t("videos.download_mp4"),
+      });
+      api.resolveMediaSrc(item.url).then((src) => {
+        player.src = src;
+        if (api.getToken()) dlLink.href = src;
+      });
+      const memParts = [];
+      if (item.peak_vram_bytes != null) memParts.push(`VRAM ${formatBytes(item.peak_vram_bytes)}`);
+      if (item.peak_ram_bytes != null) memParts.push(`RAM ${formatBytes(item.peak_ram_bytes)}`);
+      const metaText = [
+        `${item.width}×${item.height}`,
+        `${item.fps} fps`,
+        `${item.num_frames}f`,
+        item.total_seconds != null ? `${item.total_seconds}s` : null,
+        `#${item.seed}`,
+        item.backend_id,
+        ...memParts,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      const card = el("div", { class: "video-gallery-item" }, [
+        player,
+        el("div", { class: "gallery-caption" }, [
+          el("span", { class: "gallery-prompt", text: item.prompt }),
+          el("span", { class: "gallery-meta", text: metaText }),
+          el("div", { class: "video-gallery-actions" }, [
+            dlLink,
+            el("button", {
+              type: "button",
+              class: "btn btn-xs btn-ghost",
+              text: i18n.t("videos.reuse_params"),
+              onclick: () => {
+                $("video-prompt").value = item.prompt;
+                $("video-negative").value = item.negative_prompt || "";
+                $("video-width").value = String(item.width);
+                $("video-height").value = String(item.height);
+                $("video-fps").value = String(item.fps);
+                $("video-frames").value = String(item.num_frames);
+                $("video-steps").value = String(item.steps);
+                $("video-steps-val").textContent = String(item.steps);
+                $("video-cfg").value = String(item.cfg_scale);
+                $("video-cfg-val").textContent = Number(item.cfg_scale).toFixed(1);
+                $("video-seed").value = String(item.seed);
+                $("video-offload-cpu").checked = Boolean(item.offload_to_cpu);
+                $("video-clip-cpu").checked = Boolean(item.clip_on_cpu);
+                $("video-vae-tiling").checked = Boolean(item.vae_tiling);
+                $("video-low-vram").checked = Boolean(item.low_vram);
+                updateVideoReadout();
+                toast(i18n.t("videos.reused_toast"), "success");
+              },
+            }),
+            el("button", {
+              type: "button",
+              class: "btn btn-xs btn-ghost btn-danger-text",
+              text: i18n.t("videos.delete"),
+              onclick: async () => {
+                try {
+                  await api.deleteGalleryVideo(item.id);
+                  toast(i18n.t("videos.deleted_toast"));
+                  loadVideoGallery();
+                } catch (err) {
+                  toast(err.message, "error");
+                }
+              },
+            }),
+          ]),
+        ]),
+      ]);
+      grid.append(card);
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function refreshVideosView() {
+  try {
+    const info = await api.videoBackends();
+    state.videoBackendsInfo = info;
+
+    const available = (info.backends || []).filter((b) => b.available);
+    const sub = $("video-engine-subtitle");
+    if (sub) {
+      sub.textContent = available.length
+        ? i18n.t("videos.backend_ready", {
+            count: available.length,
+            name: info.default_backend || available[0].id,
+          })
+        : i18n.t("videos.backend_missing");
+    }
+
+    const ffBadge = $("video-ffmpeg-badge");
+    if (ffBadge) {
+      ffBadge.textContent = info.ffmpeg_available
+        ? i18n.t("videos.ffmpeg_ok")
+        : i18n.t("videos.ffmpeg_missing");
+      ffBadge.className = info.ffmpeg_available ? "badge badge-active" : "badge badge-idle";
+    }
+
+    const sel = $("video-backend-select");
+    if (sel) {
+      const prev = sel.value;
+      sel.textContent = "";
+      if (available.length) {
+        sel.append(
+          el("option", {
+            value: "",
+            text: i18n.t("videos.backend_auto", { name: info.default_backend || available[0].id }),
+          })
+        );
+      }
+      for (const b of info.backends || []) {
+        const modeTag = b.uses_local_gpu
+          ? i18n.t("videos.backend_local_gpu")
+          : i18n.t("videos.backend_external");
+        const statusTag = b.available ? "ready" : b.error_code || "unavailable";
+        sel.append(
+          el("option", {
+            value: b.id,
+            text: `${b.id} (${modeTag} · ${statusTag})`,
+          })
+        );
+      }
+      if (!info.backends?.length) {
+        sel.append(el("option", { value: "", text: i18n.t("videos.backend_none") }));
+      } else if (prev && info.backends.some((b) => b.id === prev)) {
+        sel.value = prev;
+      }
+    }
+
+    renderVideoPresets(info.presets);
+    await Promise.all([loadVideoGallery(), refreshVramStatus()]);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
 /* ---------- Models View (LLM + Image + Hugging Face) ---------- */
 
 function populateChatModelSelect() {
@@ -4965,6 +5354,10 @@ function connectRealtimeEvents() {
         if (state.activeImageJobId === ev.task.id) {
           renderImageProgress(ev.task);
         }
+      } else if (ev.type === "video.updated" && ev.task) {
+        if (state.activeVideoJobId === ev.task.id) {
+          renderVideoProgress(ev.task);
+        }
       }
     },
   });
@@ -4994,6 +5387,7 @@ async function applySettingsState(prefs) {
   renderShortcutsLists();
   updateResolutionReadout();
   if (state.view === "images") refreshImagesView();
+  if (state.view === "videos") refreshVideosView();
   if (state.view === "models") refreshModelsView();
   if (state.view === "agents") refreshAgentsView();
   if (state.view === "hardware") refreshHardwareView();
@@ -5746,6 +6140,35 @@ function bindEvents() {
   $("btn-scan-img-models").addEventListener("click", () => api.scanImageModels().then(refreshImagesView));
   $("btn-scan-img-models-tab").addEventListener("click", () => api.scanImageModels().then(refreshModelsView));
   $("gallery-search").addEventListener("input", loadGallery);
+
+  // Video Generation Studio
+  if ($("video-form")) {
+    $("video-form").addEventListener("submit", handleVideoSubmit);
+    $("video-steps").addEventListener("input", () => {
+      $("video-steps-val").textContent = $("video-steps").value;
+    });
+    $("video-cfg").addEventListener("input", () => {
+      $("video-cfg-val").textContent = Number($("video-cfg").value).toFixed(1);
+    });
+    for (const id of ["video-width", "video-height", "video-fps", "video-frames"]) {
+      $(id).addEventListener("input", updateVideoReadout);
+    }
+    $("btn-video-rand-seed").addEventListener("click", () => {
+      $("video-seed").value = String(Math.floor(Math.random() * 2147483647) + 1);
+    });
+    $("btn-video-cancel").addEventListener("click", async () => {
+      if (!state.activeVideoJobId) return;
+      try {
+        const rec = await api.cancelVideoGeneration(state.activeVideoJobId);
+        if (state.activeVideoStreamAbort) state.activeVideoStreamAbort.abort();
+        renderVideoProgress(rec);
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+    $("btn-refresh-video-backends").addEventListener("click", refreshVideosView);
+    $("video-gallery-search").addEventListener("input", loadVideoGallery);
+  }
 
   // Lightbox
   $("btn-close-lightbox").addEventListener("click", closeLightbox);

@@ -145,6 +145,20 @@
           "title": "Thinking",
           "type": "boolean"
         },
+        "threads": {
+          "anyOf": [
+            {
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threads"
+        },
         "top_k": {
           "default": 40,
           "maximum": 1000,
@@ -167,10 +181,18 @@
   "additionalProperties": false,
   "properties": {
     "content": {
-      "maxLength": 60000,
+      "maxLength": 250000,
       "minLength": 1,
       "title": "Content",
       "type": "string"
+    },
+    "images": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Images",
+      "type": "array"
     },
     "model_id": {
       "anyOf": [

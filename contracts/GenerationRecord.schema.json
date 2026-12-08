@@ -145,6 +145,20 @@
           "title": "Thinking",
           "type": "boolean"
         },
+        "threads": {
+          "anyOf": [
+            {
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threads"
+        },
         "top_k": {
           "default": 40,
           "maximum": 1000,

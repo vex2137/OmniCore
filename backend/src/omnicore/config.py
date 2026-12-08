@@ -63,6 +63,7 @@ def _parse_optional_bool(raw: str | None) -> bool | None:
 
 _VALID_KV_QUANTS = frozenset({"f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"})
 _VALID_FLASH_ATTN = frozenset({"on", "off", "auto"})
+_VALID_VIDEO_RUNNERS = frozenset({"auto", "sd-cli", "ltx", "wan", "generic"})
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,22 @@ class RuntimeConfig:
     image_model_roots: tuple[Path, ...] = ()
     image_idle_unload_seconds: float = 300.0
     image_generation_timeout: float = 600.0
+    video_cli: Path | None = None
+    video_runner: str = "auto"
+    video_model: Path | None = None
+    video_vae: Path | None = None
+    video_t5xxl: Path | None = None
+    video_clip_l: Path | None = None
+    video_media_dir: Path | None = None
+    ffmpeg_bin: Path | None = None
+    video_generation_timeout: float = 1800.0
+    video_postprocess_timeout: float = 300.0
+    video_idle_unload_seconds: float = 120.0
+    video_max_frames: int = 241
+    video_max_pixel_frames: int = 64_000_000
+    video_external_url: str | None = None
+    video_external_api_key: str | None = field(default=None, repr=False)
+    video_external_poll_interval: float = 1.0
 
     def __post_init__(self) -> None:
         if not 1 <= self.port <= 65535:
@@ -117,6 +134,33 @@ class RuntimeConfig:
             raise ValueError("Image idle unload timeout must be in range 0..3600 seconds")
         if not 1 <= self.image_generation_timeout <= 3600:
             raise ValueError("Image generation timeout must be in range 1..3600 seconds")
+        if self.video_runner not in _VALID_VIDEO_RUNNERS:
+            raise ValueError(f"Video runner must be one of {sorted(_VALID_VIDEO_RUNNERS)}")
+        if not 1 <= self.video_generation_timeout <= 86400:
+            raise ValueError("Video generation timeout must be in range 1..86400 seconds")
+        if not 1 <= self.video_postprocess_timeout <= 3600:
+            raise ValueError("Video post-processing timeout must be in range 1..3600 seconds")
+        if not 0 <= self.video_idle_unload_seconds <= 3600:
+            raise ValueError("Video idle unload timeout must be in range 0..3600 seconds")
+        if not 1 <= self.video_max_frames <= 1000:
+            raise ValueError("Video max frames must be in range 1..1000")
+        if not 65_536 <= self.video_max_pixel_frames <= 2_000_000_000:
+            raise ValueError("Video max pixel-frames budget must be in range 65536..2000000000")
+        if not 0.05 <= self.video_external_poll_interval <= 30.0:
+            raise ValueError("Video external poll interval must be in range 0.05..30.0 seconds")
+        if self.video_external_url is not None:
+            parsed_video_url = urlsplit(self.video_external_url)
+            if (
+                parsed_video_url.scheme not in {"http", "https"}
+                or not parsed_video_url.netloc
+                or parsed_video_url.username
+                or parsed_video_url.password
+                or parsed_video_url.query
+                or parsed_video_url.fragment
+            ):
+                raise ValueError(
+                    "Video external URL must be an HTTP(S) URL without embedded credentials"
+                )
         if not 1 <= self.llama_server_port <= 65535:
             raise ValueError("llama-server port must be in range 1..65535")
         if not 0 <= self.llama_server_gpu_layers <= 999:
@@ -279,5 +323,45 @@ class RuntimeConfig:
             ),
             image_generation_timeout=float(
                 os.environ.get("OMNICORE_IMAGE_GENERATION_TIMEOUT", "600")
+            ),
+            video_cli=Path(os.environ["OMNICORE_VIDEO_CLI"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_CLI")
+            else None,
+            video_runner=os.environ.get("OMNICORE_VIDEO_RUNNER", "auto").strip().lower() or "auto",
+            video_model=Path(os.environ["OMNICORE_VIDEO_MODEL"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_MODEL")
+            else None,
+            video_vae=Path(os.environ["OMNICORE_VIDEO_VAE"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_VAE")
+            else None,
+            video_t5xxl=Path(os.environ["OMNICORE_VIDEO_T5XXL"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_T5XXL")
+            else None,
+            video_clip_l=Path(os.environ["OMNICORE_VIDEO_CLIP_L"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_CLIP_L")
+            else None,
+            video_media_dir=Path(os.environ["OMNICORE_VIDEO_MEDIA_DIR"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_MEDIA_DIR")
+            else None,
+            ffmpeg_bin=Path(os.environ["OMNICORE_FFMPEG_BIN"]).expanduser()
+            if os.environ.get("OMNICORE_FFMPEG_BIN")
+            else None,
+            video_generation_timeout=float(
+                os.environ.get("OMNICORE_VIDEO_GENERATION_TIMEOUT", "1800")
+            ),
+            video_postprocess_timeout=float(
+                os.environ.get("OMNICORE_VIDEO_POSTPROCESS_TIMEOUT", "300")
+            ),
+            video_idle_unload_seconds=float(
+                os.environ.get("OMNICORE_VIDEO_IDLE_UNLOAD_SECONDS", "120")
+            ),
+            video_max_frames=int(os.environ.get("OMNICORE_VIDEO_MAX_FRAMES", "241")),
+            video_max_pixel_frames=int(
+                os.environ.get("OMNICORE_VIDEO_MAX_PIXEL_FRAMES", "64000000")
+            ),
+            video_external_url=os.environ.get("OMNICORE_VIDEO_EXTERNAL_URL") or None,
+            video_external_api_key=os.environ.get("OMNICORE_VIDEO_EXTERNAL_API_KEY") or None,
+            video_external_poll_interval=float(
+                os.environ.get("OMNICORE_VIDEO_EXTERNAL_POLL_INTERVAL", "1.0")
             ),
         )

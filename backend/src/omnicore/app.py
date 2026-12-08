@@ -41,6 +41,7 @@ from omnicore.security import SecurityBoundary, error_response
 from omnicore.text.api import GenerationWatch, TextService, routes
 from omnicore.text.attachments import routes as attachment_routes
 from omnicore.text.types import TextError
+from omnicore.video.api import VideoService, video_routes
 from omnicore.vram import VRAMOrchestrator
 from omnicore.web.routes import web_routes
 
@@ -153,6 +154,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     vram = VRAMOrchestrator(hub, idle_unload_seconds=config.image_idle_unload_seconds)
     text = TextService(db, config, hub, orchestrator=vram)
     image = ImageService(db, config, hub, vram)
+    video = VideoService(db, config, hub, vram)
     text.image_stats_provider = image.generations.stats
 
     @asynccontextmanager
@@ -162,6 +164,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
             await run_in_threadpool(text.initialize)
             await text.start_managed_engines()
             await run_in_threadpool(image.initialize)
+            await run_in_threadpool(video.initialize)
             urls = _startup_urls(config)
             print("\n  OmniCore Web UI ready:", flush=True)
             for url in urls:
@@ -169,6 +172,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
             print("", flush=True)
             yield
         finally:
+            await video.close()
             await image.close()
             await text.close()
             await vram.close()
@@ -194,10 +198,12 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app.state.vram = vram
     app.state.text = text
     app.state.image = image
+    app.state.video = video
     app.include_router(routes(text))
     app.include_router(agent_routes(text))
     app.include_router(attachment_routes())
     app.include_router(image_routes(image))
+    app.include_router(video_routes(video))
     app.include_router(vram_routes(vram))
     app.include_router(web_routes())
 
@@ -307,6 +313,9 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
         image_info = await image.engine.probe()
         if image_info.available:
             records.append(image_info)
+        for video_status in await video.registry.probe_all():
+            if video_status.available:
+                records.append(video_status.info)
         return records
 
     @app.websocket("/api/v1/events")

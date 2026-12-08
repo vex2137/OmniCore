@@ -145,6 +145,20 @@
           "title": "Thinking",
           "type": "boolean"
         },
+        "threads": {
+          "anyOf": [
+            {
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threads"
+        },
         "top_k": {
           "default": 40,
           "maximum": 1000,
@@ -541,6 +555,14 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "images": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Images",
+          "type": "array"
         },
         "model_id": {
           "anyOf": [

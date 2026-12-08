@@ -2731,6 +2731,51 @@ body {
   font-family: var(--font-mono);
 }
 
+/* Video Studio Gallery & Player */
+.video-gallery-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-y: auto;
+  overflow-x: clip;
+  align-content: start;
+  padding-right: 4px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.video-gallery-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.video-gallery-player {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #090a0f;
+  display: block;
+}
+
+.video-gallery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.dot-video {
+  background: var(--accent);
+}
+
 /* Cards, Forms & Controls */
 .card {
   background: var(--bg-surface);

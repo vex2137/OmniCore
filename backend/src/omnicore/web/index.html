@@ -48,6 +48,10 @@
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
           <span class="nav-label" data-i18n="nav.images">Images</span>
         </button>
+        <button class="nav-item" data-view="videos" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="23 7 17 12 23 17 23 7"/></svg>
+          <span class="nav-label" data-i18n="nav.videos">Videos</span>
+        </button>
         <button class="nav-item" data-view="models" role="tab" aria-selected="false" title="Alt+3">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
           <span class="nav-label" data-i18n="nav.models">Models</span>
@@ -525,6 +529,152 @@
               <div id="gallery-grid" class="gallery-grid">
                 <div class="empty-state">
                   <p data-i18n="gallery.empty">Generated images will appear here with full metadata and PNG download.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2b. VIDEO GENERATION VIEW -->
+        <section id="view-videos" class="view view-images view-videos" aria-label="Video Generation studio" hidden>
+          <div class="image-studio-grid">
+            <!-- Left Controls Panel -->
+            <div class="card image-controls-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="videos.title">Video Generation</h2>
+                  <p id="video-engine-subtitle" class="muted-text" data-i18n="videos.checking_engine">Checking video generation backends and FFmpeg…</p>
+                </div>
+                <div class="toolbar-group">
+                  <span id="video-ffmpeg-badge" class="badge badge-idle" data-i18n="videos.ffmpeg_ok">FFmpeg Ready</span>
+                  <span id="video-vram-badge" class="badge badge-idle" data-i18n="vram.badge_idle">GPU Idle</span>
+                </div>
+              </div>
+
+              <form id="video-form" class="image-form">
+                <div class="image-form-scroll">
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label for="video-backend-select" data-i18n="videos.backend_label">Video Backend</label>
+                      <button id="btn-refresh-video-backends" class="btn btn-xs btn-ghost" type="button" data-i18n="videos.refresh">Refresh</button>
+                    </div>
+                    <select id="video-backend-select" class="select"></select>
+                  </div>
+
+                  <div class="field">
+                    <label for="video-prompt" data-i18n="videos.prompt_label">Prompt</label>
+                    <textarea id="video-prompt" class="textarea textarea-prompt" rows="2" data-i18n-placeholder="videos.prompt_placeholder" placeholder="Describe the motion and scene you want to generate… (Ctrl+Enter to generate)" required></textarea>
+                  </div>
+
+                  <div class="field">
+                    <label for="video-negative" data-i18n="videos.negative_label">Negative Prompt</label>
+                    <textarea id="video-negative" class="textarea textarea-negative" rows="1" data-i18n-placeholder="videos.negative_placeholder" placeholder="flickering, static, blurry, distorted, watermark…"></textarea>
+                  </div>
+
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label id="video-presets-label" data-i18n="videos.presets_label">8 GB VRAM Presets</label>
+                      <span id="video-res-readout" class="res-badge">512 × 320 · 12 fps · 25f (~2.1s)</span>
+                    </div>
+                    <div id="video-presets" class="preset-grid"></div>
+                  </div>
+
+                  <details id="video-advanced-details" class="accordion">
+                    <summary class="accordion-summary" data-i18n="videos.advanced_summary">Advanced Parameters (Resolution, FPS, Frames, Steps, Seed, Offload)</summary>
+                    <div class="accordion-body">
+                      <div class="form-grid-2">
+                        <div class="field">
+                          <label for="video-width" data-i18n="videos.width">Width</label>
+                          <input id="video-width" class="input" type="number" min="128" max="1280" step="16" value="512" />
+                        </div>
+                        <div class="field">
+                          <label for="video-height" data-i18n="videos.height">Height</label>
+                          <input id="video-height" class="input" type="number" min="128" max="1280" step="16" value="320" />
+                        </div>
+                        <div class="field">
+                          <label for="video-fps" data-i18n="videos.fps">FPS</label>
+                          <input id="video-fps" class="input" type="number" min="1" max="60" step="1" value="12" />
+                        </div>
+                        <div class="field">
+                          <label for="video-frames" data-i18n="videos.frames">Frames</label>
+                          <input id="video-frames" class="input" type="number" min="1" max="241" step="1" value="25" />
+                        </div>
+                        <div class="field">
+                          <label for="video-steps"><span data-i18n="videos.steps">Steps</span> (<span id="video-steps-val">20</span>)</label>
+                          <input id="video-steps" class="range" type="range" min="1" max="100" value="20" />
+                        </div>
+                        <div class="field">
+                          <label for="video-cfg"><span data-i18n="videos.cfg">CFG Scale</span> (<span id="video-cfg-val">6.0</span>)</label>
+                          <input id="video-cfg" class="range" type="range" min="1" max="20" step="0.5" value="6.0" />
+                        </div>
+                        <div class="field">
+                          <label for="video-seed" data-i18n="videos.seed">Seed (-1 = random)</label>
+                          <div class="input-with-btn">
+                            <input id="video-seed" class="input" type="number" min="-1" max="2147483647" value="-1" />
+                            <button id="btn-video-rand-seed" class="btn btn-sm btn-ghost" type="button" title="Random seed">🎲</button>
+                          </div>
+                        </div>
+                        <div class="field">
+                          <label for="video-device" data-i18n="videos.device">Device</label>
+                          <select id="video-device" class="select">
+                            <option value="auto" data-i18n="images.device_auto">Auto (CUDA)</option>
+                            <option value="cuda" data-i18n="images.device_cuda">CUDA Only</option>
+                            <option value="cpu" data-i18n="images.device_cpu">CPU</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="video-crf" data-i18n="videos.crf">MP4 Quality (CRF)</label>
+                          <input id="video-crf" class="input" type="number" min="14" max="35" step="1" value="23" />
+                        </div>
+                        <div class="field">
+                          <label for="video-model-input" data-i18n="videos.model_label">Model Override (optional)</label>
+                          <input id="video-model-input" class="input" type="text" data-i18n-placeholder="videos.model_placeholder" placeholder="Optional model name or configured local path…" />
+                        </div>
+                      </div>
+                      <div class="toggle-row">
+                        <label class="checkbox-label"><input id="video-offload-cpu" type="checkbox" checked /> <span data-i18n="videos.offload_cpu">Offload to CPU</span></label>
+                        <label class="checkbox-label"><input id="video-clip-cpu" type="checkbox" checked /> <span data-i18n="videos.clip_cpu">Text Encoder on CPU</span></label>
+                        <label class="checkbox-label"><input id="video-vae-tiling" type="checkbox" checked /> <span data-i18n="videos.vae_tiling">VAE Tiling</span></label>
+                        <label class="checkbox-label"><input id="video-low-vram" type="checkbox" checked /> <span data-i18n="videos.low_vram">Low VRAM Mode</span></label>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                <div class="image-form-footer">
+                  <div id="video-progress-card" class="progress-card" hidden>
+                    <div class="progress-header">
+                      <span id="video-progress-status" class="progress-status" data-i18n="videos.state_queued">Queued…</span>
+                      <span id="video-progress-metrics" class="mono-tag">Step 0/20 · Frame 0/25 · 0% · 0.0s</span>
+                    </div>
+                    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="video-progress-aria">
+                      <div id="video-progress-bar" class="progress-fill"></div>
+                    </div>
+                    <div class="progress-footer">
+                      <span id="video-progress-resources" class="muted-text">Peak VRAM: — · Peak RAM: —</span>
+                      <button id="btn-video-cancel" class="btn btn-sm btn-danger" type="button" data-i18n="videos.cancel">Cancel Render</button>
+                    </div>
+                  </div>
+
+                  <div class="action-row">
+                    <button id="btn-video-generate" class="btn btn-primary btn-lg btn-block" type="submit" data-i18n="videos.generate">Generate Video</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <!-- Right Video Gallery Panel -->
+            <div class="card gallery-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="videos.gallery_title">Video Gallery</h2>
+                  <p id="video-gallery-count" class="muted-text" data-i18n="videos.gallery_count_zero">0 generated videos</p>
+                </div>
+                <input id="video-gallery-search" class="input input-sm gallery-search" type="search" data-i18n-placeholder="videos.gallery_search" placeholder="Search prompts, backend or seed…" aria-label="Search video gallery" />
+              </div>
+              <div id="video-gallery-grid" class="video-gallery-grid">
+                <div class="empty-state">
+                  <p data-i18n="videos.gallery_empty">Generated MP4 clips will appear here with inline playback and download.</p>
                 </div>
               </div>
             </div>

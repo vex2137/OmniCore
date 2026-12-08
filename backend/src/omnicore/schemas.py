@@ -55,6 +55,7 @@ class Capability(StrEnum):
     INPAINT = "inpaint"
     UPSCALE = "upscale"
     LORA = "lora"
+    TEXT_TO_VIDEO = "text_to_video"
 
 
 class ResourceUsage(WireModel):
@@ -96,6 +97,7 @@ class ServerEvent(WireModel):
         "generation.updated",
         "agent.updated",
         "image.updated",
+        "video.updated",
         "vram.updated",
     ]
     settings: Preferences | None = None
