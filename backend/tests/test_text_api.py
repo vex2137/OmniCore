@@ -872,4 +872,3 @@ def test_clear_conversation_messages_preserves_conversation_and_settings(text_ap
         assert conv_after.status_code == 200
         assert conv_after.json()["title"] == "Keep Settings"
         assert conv_after.json()["parameters"]["temperature"] == 0.42
-

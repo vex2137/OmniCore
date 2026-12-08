@@ -90,14 +90,8 @@ class SecurityBoundary:
         path = scope.get("path", "")
         is_multimodal_upload = (
             path == "/api/v1/attachments/extract"
-            or (
-                path.startswith("/api/v1/text/conversations/")
-                and path.endswith("/generations")
-            )
-            or (
-                path.startswith("/api/v1/agents/conversations/")
-                and path.endswith("/runs")
-            )
+            or (path.startswith("/api/v1/text/conversations/") and path.endswith("/generations"))
+            or (path.startswith("/api/v1/agents/conversations/") and path.endswith("/runs"))
         )
         max_bytes = (
             max(self.config.max_body_bytes, 16 * 1024 * 1024)

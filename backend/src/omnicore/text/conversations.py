@@ -174,9 +174,7 @@ class Conversations:
             if row is None:
                 raise TextError("not_found", 404)
             seq, raw = row
-            updated = MessageRecord.model_validate_json(raw).model_copy(
-                update={"content": content}
-            )
+            updated = MessageRecord.model_validate_json(raw).model_copy(update={"content": content})
             connection.execute(
                 "UPDATE text_messages SET record=? WHERE conversation_id=? AND id=?",
                 (updated.model_dump_json(), conversation_id, message_id),

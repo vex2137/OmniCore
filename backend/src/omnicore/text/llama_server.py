@@ -56,9 +56,7 @@ _MOE_NAME_PATTERNS = (
     re.compile(r"(?:^|[-_.])\d+x\d+(?:\.\d+)?b(?:$|[-_.])", re.IGNORECASE),
     re.compile(r"(?:mixtral|deepseek[-_]?v[23]|qwen\d+.*[-_.]a\d+(?:\.\d+)?b)", re.IGNORECASE),
 )
-_TOTAL_PARAMS_B_PATTERN = re.compile(
-    r"(?:^|[-_.])(?<!a)(\d+(?:\.\d+)?)b(?:$|[-_.])", re.IGNORECASE
-)
+_TOTAL_PARAMS_B_PATTERN = re.compile(r"(?:^|[-_.])(?<!a)(\d+(?:\.\d+)?)b(?:$|[-_.])", re.IGNORECASE)
 _EXPERT_MULT_PARAMS_PATTERN = re.compile(
     r"(?:^|[-_.])(\d+)x(\d+(?:\.\d+)?)b(?:$|[-_.])", re.IGNORECASE
 )
@@ -595,24 +593,20 @@ class LlamaServerEngine:
                             if response.status_code == 200:
                                 self._active_config = cfg
                                 self.model = cfg.model_path
-                                startup_log = os.pread(
-                                    self._log.fileno(), 131072, 0
-                                ).decode("utf-8", errors="replace")
+                                startup_log = os.pread(self._log.fileno(), 131072, 0).decode(
+                                    "utf-8", errors="replace"
+                                )
                                 self._last_startup_log = startup_log
                                 parsed_off, parsed_total = parse_startup_layers(startup_log)
                                 self.offloaded_layers = parsed_off
                                 self.total_layers = parsed_total
-                                self.execution_device = (
-                                    "cpu" if cfg.gpu_layers == 0 else "CUDA0"
-                                )
+                                self.execution_device = "cpu" if cfg.gpu_layers == 0 else "CUDA0"
                                 self.offload_reason = (
                                     "cpu_moe"
                                     if cfg.resolved_cpu_moe()
                                     else ("cpu_mode" if cfg.gpu_layers == 0 else "gpu_offload")
                                 )
-                                self.version = (
-                                    response.headers.get("server") or "llama-server-v1"
-                                )
+                                self.version = response.headers.get("server") or "llama-server-v1"
                                 self.last_error_code = None
                                 self.last_error_detail = None
                                 return BackendInfo(

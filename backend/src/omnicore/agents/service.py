@@ -819,6 +819,7 @@ class Agents:
             self.save(record)
             stall_window = max(0.05, float(self.stall_timeout))
             async with asyncio.timeout(stall_window) as watchdog:
+
                 def touch_activity(extra_seconds: float = 0.0) -> None:
                     watchdog.reschedule(
                         asyncio.get_running_loop().time() + stall_window + extra_seconds
@@ -1220,9 +1221,7 @@ class Agents:
                     record.get("_consecutive_protocol_errors", 0) >= 2
                     or record["protocol_retries"] >= 2
                 ):
-                    raise TextError(
-                        "agent_protocol_invalid", 422, detail=diag_detail
-                    ) from None
+                    raise TextError("agent_protocol_invalid", 422, detail=diag_detail) from None
                 record["_consecutive_protocol_errors"] = (
                     record.get("_consecutive_protocol_errors", 0) + 1
                 )
@@ -1242,7 +1241,7 @@ class Agents:
                     else f"Protocol error ({diag_detail}): invalid JSON/tool call format. "
                     "No operation from that response was executed. "
                     'Return ONLY valid JSON: {"kind":"tool","name":"TOOL","arguments":{...}} '
-                    '(properly escape \\n and \\\\ inside string arguments) '
+                    "(properly escape \\n and \\\\ inside string arguments) "
                     'or {"kind":"final","text":"answer"}.'
                 )
                 bad_reply = (
@@ -1757,9 +1756,8 @@ class Agents:
                         if isinstance(e, dict)
                     ]
                     suffix = ", …" if len(result["entries"]) > 5 else ""
-                    preview_text = (
-                        f"{len(result['entries'])} entries"
-                        + (f": {', '.join(names)}{suffix}" if names else "")
+                    preview_text = f"{len(result['entries'])} entries" + (
+                        f": {', '.join(names)}{suffix}" if names else ""
                     )
                 elif "text" in result:
                     nbytes = len(result["text"].encode("utf-8"))

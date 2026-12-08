@@ -168,17 +168,11 @@ class RuntimeConfig:
         if not 128 <= self.llama_server_context_size <= 1_048_576:
             raise ValueError("llama-server context size must be in range 128..1048576")
         if self.llama_server_cache_type_k not in _VALID_KV_QUANTS:
-            raise ValueError(
-                f"llama-server cache_type_k must be one of {sorted(_VALID_KV_QUANTS)}"
-            )
+            raise ValueError(f"llama-server cache_type_k must be one of {sorted(_VALID_KV_QUANTS)}")
         if self.llama_server_cache_type_v not in _VALID_KV_QUANTS:
-            raise ValueError(
-                f"llama-server cache_type_v must be one of {sorted(_VALID_KV_QUANTS)}"
-            )
+            raise ValueError(f"llama-server cache_type_v must be one of {sorted(_VALID_KV_QUANTS)}")
         if self.llama_server_flash_attn not in _VALID_FLASH_ATTN:
-            raise ValueError(
-                f"llama-server flash_attn must be one of {sorted(_VALID_FLASH_ATTN)}"
-            )
+            raise ValueError(f"llama-server flash_attn must be one of {sorted(_VALID_FLASH_ATTN)}")
         if not 1 <= self.llama_server_parallel <= 64:
             raise ValueError("llama-server parallel slots must be in range 1..64")
         if not self.llama_server_host or any(
@@ -186,9 +180,7 @@ class RuntimeConfig:
         ):
             raise ValueError("llama-server host must be a valid hostname or IP address")
         if not is_loopback(self.llama_server_host) and not self.allow_remote:
-            raise ValueError(
-                "Non-loopback llama-server binding requires OMNICORE_ALLOW_REMOTE=1"
-            )
+            raise ValueError("Non-loopback llama-server binding requires OMNICORE_ALLOW_REMOTE=1")
         if not is_loopback(self.host) and not self.allow_remote:
             raise ValueError("Non-loopback binding requires OMNICORE_ALLOW_REMOTE=1")
         if self.allow_remote and (not self.api_token or len(self.api_token) < 32):

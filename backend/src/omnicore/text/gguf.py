@@ -37,8 +37,7 @@ def multipart_shard_paths(path: Path) -> list[Path] | None:
         return None
     suffix = path.suffix
     return [
-        path.parent / f"{prefix}-{idx:05d}-of-{total:05d}{suffix}"
-        for idx in range(1, total + 1)
+        path.parent / f"{prefix}-{idx:05d}-of-{total:05d}{suffix}" for idx in range(1, total + 1)
     ]
 
 
@@ -56,6 +55,8 @@ def total_gguf_size_bytes(path: Path) -> int:
         if complete:
             return total
     return path.stat().st_size
+
+
 QUANTIZATION = {
     0: "F32",
     1: "F16",

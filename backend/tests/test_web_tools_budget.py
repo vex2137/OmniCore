@@ -121,9 +121,7 @@ def test_web_search_prefers_searxng_and_falls_back_to_ddgs_with_token_budget():
     }
     searx_tools = WebTools(
         searxng_url="http://localhost:8888/search",
-        searxng_transport=httpx.MockTransport(
-            lambda req: httpx.Response(200, json=searx_payload)
-        ),
+        searxng_transport=httpx.MockTransport(lambda req: httpx.Response(200, json=searx_payload)),
         ddgs_search=lambda q, n: (_ for _ in ()).throw(AssertionError("ddgs should not run")),
     )
     searx_res = web_search("python async streaming", max_results=5, tools=searx_tools)

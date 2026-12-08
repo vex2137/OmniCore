@@ -1492,8 +1492,7 @@ def test_web_tools_blocked_when_internet_disabled_and_enabled_when_opt_in(tmp_pa
         '<a class="result__snippet" href="#">Official reference</a>'
     )
     page_html = (
-        "<html><head><title>Example Docs</title></head>"
-        "<body><p>Hello from docs</p></body></html>"
+        "<html><head><title>Example Docs</title></head><body><p>Hello from docs</p></body></html>"
     )
     public_ip = ipaddress.ip_address("93.184.216.34")
 
@@ -1555,9 +1554,3 @@ def test_web_tools_blocked_when_internet_disabled_and_enabled_when_opt_in(tmp_pa
         await agents.service.generations.close()
 
     asyncio.run(exercise())
-
-
-
-
-
-

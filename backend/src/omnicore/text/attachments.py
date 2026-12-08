@@ -83,10 +83,7 @@ def _extract_pdf_pure_python(raw: bytes) -> tuple[str, int | None]:
     for blob in chunks:
         for bt in re.finditer(rb"BT\b(.*?)\bET", blob, re.S):
             seg = bt.group(1)
-            line_parts = [
-                _unescape_pdf_literal(m.group(0)[1:-1])
-                for m in paren_re.finditer(seg)
-            ]
+            line_parts = [_unescape_pdf_literal(m.group(0)[1:-1]) for m in paren_re.finditer(seg)]
             joined = "".join(line_parts).strip()
             if joined:
                 texts.append(joined)

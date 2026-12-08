@@ -324,9 +324,7 @@ def test_llama_server_http_client_disables_read_timeout():
     assert client.timeout.pool == 10.0
     asyncio.run(client.aclose())
 
-    engine = LlamaServerEngine(
-        config=LlamaServerConfig(model_path="/models/Qwen4-35B-A3B.gguf")
-    )
+    engine = LlamaServerEngine(config=LlamaServerConfig(model_path="/models/Qwen4-35B-A3B.gguf"))
     assert engine.endpoint_url == "http://127.0.0.1:8081/v1"
     assert engine.client.timeout.read is None
     asyncio.run(engine.stop())

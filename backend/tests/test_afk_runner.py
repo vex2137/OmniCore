@@ -124,8 +124,7 @@ def test_afk_runner_trips_token_circuit_breaker_and_reverts(tmp_path):
     repo = _init_temp_repo(tmp_path)
     tasks_file = repo / "afk_tasks.md"
     tasks_file.write_text(
-        "- [x] Already done task\n"
-        "- [ ] Runaway token task: Exceed 15k generated tokens\n",
+        "- [x] Already done task\n- [ ] Runaway token task: Exceed 15k generated tokens\n",
         encoding="utf-8",
     )
     parsed_tasks, _ = load_afk_tasks(tasks_file)

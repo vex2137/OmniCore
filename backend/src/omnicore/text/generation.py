@@ -328,12 +328,12 @@ class GenerationManager:
                     if item.role == "assistant":
                         if item.status == "completed":
                             messages.append(
-                        TextMessage(
-                            role=item.role,
-                            content=item.content,
-                            images=item.images or None,
-                        )
-                    )
+                                TextMessage(
+                                    role=item.role,
+                                    content=item.content,
+                                    images=item.images or None,
+                                )
+                            )
                         continue
                     if (
                         item.role == "user"

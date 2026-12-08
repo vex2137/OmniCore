@@ -203,9 +203,7 @@ class TextService:
                 if ls_cfg is not None
                 else f"http://{config.llama_server_host}:{config.llama_server_port}/v1"
             )
-            self.llama_server_engine = LlamaServerEngine(
-                config=ls_cfg, url=ls_url, defaults=config
-            )
+            self.llama_server_engine = LlamaServerEngine(config=ls_cfg, url=ls_url, defaults=config)
             self.engines["llama-server"] = self.llama_server_engine
         self.downloads = DownloadManager(
             self.store, HuggingFace(config.hf_token), directory, self.models.import_gguf
@@ -651,9 +649,7 @@ def routes(service: TextService):
                 ls_engine.config.gpu_layers
                 if ls_active and ls_engine.config is not None
                 else (
-                    engine.parameters[2]
-                    if active and getattr(engine, "parameters", None)
-                    else None
+                    engine.parameters[2] if active and getattr(engine, "parameters", None) else None
                 )
             ),
             "applied_offloaded_layers": engine.offloaded_layers if active else None,
@@ -919,9 +915,7 @@ def routes(service: TextService):
                 service.history.add_message, conversation_id, **body.model_dump()
             )
 
-    @router.delete(
-        "/conversations/{conversation_id}/messages", response_model=dict[str, str | int]
-    )
+    @router.delete("/conversations/{conversation_id}/messages", response_model=dict[str, str | int])
     async def clear_messages(conversation_id: str):
         async with service.generations.submission_lock:
             service.require_idle(conversation_id=conversation_id)
@@ -946,9 +940,7 @@ def routes(service: TextService):
         "/conversations/{conversation_id}/messages/{message_id}",
         response_model=dict[str, str | int],
     )
-    async def delete_message(
-        conversation_id: str, message_id: str, truncate_after: bool = False
-    ):
+    async def delete_message(conversation_id: str, message_id: str, truncate_after: bool = False):
         async with service.generations.submission_lock:
             service.require_idle(conversation_id=conversation_id)
             deleted = await run_in_threadpool(

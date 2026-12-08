@@ -70,9 +70,7 @@ def test_strata_preset_strictly_enforces_512mb_vram_floor_and_context_cap():
         )
 
     # Clamp mode safely lifts below-floor overrides up to 512 MB.
-    clamped = build_strata_preset(
-        "qwen4_max_deep_afk", vram_reserve_mb=128, clamp_vram_floor=True
-    )
+    clamped = build_strata_preset("qwen4_max_deep_afk", vram_reserve_mb=128, clamp_vram_floor=True)
     assert clamped.vram_reserve_mb == MIN_VRAM_RESERVE_MB
     assert clamped.to_runtime_config()["vram_reserve_mb"] == 512
 

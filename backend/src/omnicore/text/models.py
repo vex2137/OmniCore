@@ -84,10 +84,7 @@ class ModelManager:
             if (
                 info.st_ino != expected_ino
                 or total_size != record.size_bytes
-                or (
-                    isinstance(expected_shard_size, int)
-                    and info.st_size != expected_shard_size
-                )
+                or (isinstance(expected_shard_size, int) and info.st_size != expected_shard_size)
             ):
                 raise TextError("model_file_changed", 409)
             if old_mtime is None or info.st_mtime_ns == old_mtime:
