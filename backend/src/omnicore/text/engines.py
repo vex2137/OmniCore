@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ from omnicore.text.native import engine_candidates
 from omnicore.text.offload import (
     MAX_OOM_RETRIES,
     estimate_auto_gpu_layers,
+    extract_error_diagnostic,
     inspect_gguf_layout,
     is_cuda_oom_log,
     is_unsupported_architecture_log,
@@ -33,6 +35,8 @@ from omnicore.text.offload import (
 )
 from omnicore.text.reasoning import normalize_stream, sse_data
 from omnicore.text.types import EngineModel, GenerationParameters, TextChunk, TextError, TextMessage
+
+logger = logging.getLogger(__name__)
 
 
 def engine_error(error: Exception) -> TextError:
@@ -81,6 +85,7 @@ def openai_chunk(item):
         raise TextError("engine_rejected_request", 502)
     choices = item.get("choices") or []
     text, reasoning, finish = "", "", None
+    tool_call_deltas: list[dict] = []
     # A single requested completion; never concatenate unrelated n>1 choices.
     for choice in choices:
         if choice.get("index", 0) != 0:
@@ -89,6 +94,11 @@ def openai_chunk(item):
         delta = delta if isinstance(delta, dict) else {}
         text += _text(delta.get("content"))
         reasoning += _text(delta.get("reasoning_content") or delta.get("reasoning"))
+        raw_tc = delta.get("tool_calls")
+        if isinstance(raw_tc, list):
+            for tc in raw_tc:
+                if isinstance(tc, dict):
+                    tool_call_deltas.append(tc)
         finish = choice.get("finish_reason") or finish
     usage, timing = item.get("usage") or {}, item.get("timings") or {}
     in_tok = (
@@ -116,6 +126,7 @@ def openai_chunk(item):
     return TextChunk(
         content=text,
         reasoning_content=reasoning,
+        tool_call_deltas=tool_call_deltas or None,
         input_tokens=in_tok,
         output_tokens=out_tok,
         total_tokens=tot_tok,
@@ -143,7 +154,7 @@ def client_for(url: str, timeout: float = 30) -> httpx.AsyncClient:
         raise ValueError("Engine URL must not contain a query or fragment")
     return httpx.AsyncClient(
         base_url=url.rstrip("/"),
-        timeout=httpx.Timeout(timeout, connect=3),
+        timeout=httpx.Timeout(timeout, connect=3, read=None),
         trust_env=not is_loopback(parsed.hostname),
         follow_redirects=False,
     )
@@ -818,6 +829,14 @@ class LlamaEngine:
             self._log.seek(max(0, size - 32768))
             raw_log = self._log.read()
             self._last_startup_log = raw_log.decode("utf-8", errors="replace")
+            detail = extract_error_diagnostic(self._last_startup_log)
+            tail_lines = "\n".join(self._last_startup_log.splitlines()[-20:])
+            logger.error(
+                "llama.cpp server failed to load %s (exit=%s):\n%s",
+                path,
+                self.process.returncode if self.process else None,
+                tail_lines or "(no stderr output)",
+            )
             if is_unsupported_architecture_log(raw_log):
                 code, status = "unsupported_architecture", 422
             elif is_cuda_oom_log(raw_log):
@@ -825,10 +844,28 @@ class LlamaEngine:
             else:
                 code, status = "model_load_failed", 502
             await self.unload()
-            raise TextError(code, status)
-        except (OSError, TimeoutError):
+            raise TextError(code, status, detail=detail)
+        except TimeoutError:
+            raw_log = b""
+            if self._log:
+                with suppress(OSError):
+                    self._log.seek(0, 2)
+                    size = self._log.tell()
+                    self._log.seek(max(0, size - 32768))
+                    raw_log = self._log.read()
+            self._last_startup_log = raw_log.decode("utf-8", errors="replace")
+            snippet = extract_error_diagnostic(self._last_startup_log)
+            detail = f"Startup timed out after {int(self.startup_timeout)}s"
+            if snippet:
+                detail = f"{detail}: {snippet}"
+            logger.error("llama.cpp server timed out loading %s: %s", path, detail)
             await self.unload()
-            raise TextError("model_load_failed", 502) from None
+            raise TextError("model_load_failed", 502, detail=detail) from None
+        except OSError as exc:
+            await self.unload()
+            detail = f"Failed to start llama.cpp process: {exc}"
+            logger.error(detail)
+            raise TextError("model_load_failed", 502, detail=detail) from None
         except BaseException:
             await self.unload()
             raise
@@ -945,3 +982,7 @@ class LlamaEngine:
 
     async def stop(self):
         await self.unload()
+
+
+from omnicore.text.llama_server import LlamaServerEngine  # noqa: E402, F401
+from omnicore.text.strata import StrataEngine  # noqa: E402, F401

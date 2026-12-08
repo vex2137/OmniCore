@@ -3,11 +3,60 @@
 import hashlib
 import math
 import os
+import re
 import struct
+from pathlib import Path
 
 from omnicore.text.types import TextError
 
 MAX_METADATA_BYTES = 64 * 1024 * 1024
+_MULTIPART_GGUF_RE = re.compile(
+    r"^(?P<prefix>.+)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE
+)
+
+
+def parse_multipart_gguf(filename: str) -> tuple[str, int, int] | None:
+    """Parse ``<prefix>-00001-of-00002.gguf`` into ``(prefix, part_1based, total)``."""
+    match = _MULTIPART_GGUF_RE.match(filename)
+    if not match:
+        return None
+    part = int(match.group("part"))
+    total = int(match.group("total"))
+    if total <= 1 or not (1 <= part <= total):
+        return None
+    return match.group("prefix"), part, total
+
+
+def multipart_shard_paths(path: Path) -> list[Path] | None:
+    """Return expected shard paths ``00001..total`` when ``path`` is shard 1, else ``None``."""
+    parsed = parse_multipart_gguf(path.name)
+    if parsed is None:
+        return None
+    prefix, part, total = parsed
+    if part != 1:
+        return None
+    suffix = path.suffix
+    return [
+        path.parent / f"{prefix}-{idx:05d}-of-{total:05d}{suffix}" for idx in range(1, total + 1)
+    ]
+
+
+def total_gguf_size_bytes(path: Path) -> int:
+    """Return total byte size across all shards for a complete multipart GGUF, else file size."""
+    shards = multipart_shard_paths(path)
+    if shards is not None:
+        total = 0
+        complete = True
+        for shard in shards:
+            if shard.is_symlink() or not shard.is_file():
+                complete = False
+                break
+            total += shard.stat().st_size
+        if complete:
+            return total
+    return path.stat().st_size
+
+
 QUANTIZATION = {
     0: "F32",
     1: "F16",
@@ -43,6 +92,14 @@ def gguf_digest(stream) -> str:
 
 
 def read_gguf(stream) -> dict:
+    stream_name = getattr(stream, "name", None)
+    parsed_name = (
+        parse_multipart_gguf(Path(stream_name).name)
+        if isinstance(stream_name, (str, os.PathLike))
+        else None
+    )
+    if parsed_name is not None and parsed_name[1] != 1:
+        raise TextError("multipart_gguf_unsupported", 422)
     size = os.fstat(stream.fileno()).st_size
     endian = "<"
 
@@ -139,6 +196,8 @@ def read_gguf(stream) -> dict:
                 "general.quantization_version",
                 "tokenizer.chat_template",
                 "split.count",
+                "split.no",
+                "split.tensors.count",
             }
             keep |= key.endswith(
                 (
@@ -152,6 +211,8 @@ def read_gguf(stream) -> dict:
                     ".attention.sliding_window",
                     ".shortconv.l_cache",
                     ".embedding_length",
+                    ".expert_count",
+                    ".expert_used_count",
                 )
             )
             item = value(scalar("I"), keep)
@@ -159,8 +220,29 @@ def read_gguf(stream) -> dict:
                 if isinstance(item, float) and not math.isfinite(item):
                     raise TextError("invalid_gguf", 422)
                 metadata[key] = item
-        if isinstance(metadata.get("split.count"), int) and metadata["split.count"] > 1:
+        raw_split_count = metadata.get("split.count")
+        raw_split_no = metadata.get("split.no")
+        split_count = (
+            raw_split_count
+            if isinstance(raw_split_count, int) and not isinstance(raw_split_count, bool)
+            else None
+        )
+        split_no = (
+            raw_split_no
+            if isinstance(raw_split_no, int) and not isinstance(raw_split_no, bool)
+            else None
+        )
+        if split_no is not None and split_no > 0:
             raise TextError("multipart_gguf_unsupported", 422)
+        if split_count is not None and split_count > 1:
+            is_first_shard = split_no == 0 or (parsed_name is not None and parsed_name[1] == 1)
+            if not is_first_shard:
+                raise TextError("multipart_gguf_unsupported", 422)
+        if parsed_name is not None:
+            if split_count is None:
+                split_count = parsed_name[2]
+            if split_no is None:
+                split_no = parsed_name[1] - 1
         architecture = metadata.get("general.architecture")
         if not isinstance(architecture, str) or not architecture or len(architecture) > 128:
             raise TextError("invalid_gguf", 422)
@@ -189,7 +271,7 @@ def read_gguf(stream) -> dict:
             raise TextError("invalid_gguf", 422)
         file_type = metadata.get("general.file_type")
         digest = gguf_digest(stream)
-        return {
+        result = {
             "version": version,
             "tensor_count": tensors,
             "architecture": architecture,
@@ -203,5 +285,11 @@ def read_gguf(stream) -> dict:
             "metadata": metadata,
             "gguf_digest": digest,
         }
+        if split_count is not None and split_count > 1:
+            result["split_count"] = split_count
+            result["split_no"] = split_no if split_no is not None else 0
+        elif split_no is not None:
+            result["split_no"] = split_no
+        return result
     except (struct.error, OverflowError, OSError):
         raise TextError("invalid_gguf", 422) from None

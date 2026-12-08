@@ -247,8 +247,10 @@ def test_model_snapshot_statistics_export_and_old_idempotency_survive_restart(tm
         assert messages[-1].model_name == original_name
         assert messages[-1].statistics == stats
         assert messages[-1].reasoning_content == "Consider"
-        # Alpha.2 persisted hashes lack the new optional thinking field.
-        old_parameters = result.parameters.model_dump(exclude={"thinking"})
+        # Legacy persisted hashes lack optional fields added later when unset/default.
+        old_parameters = result.parameters.model_dump(
+            exclude={"thinking", "enable_thinking", "flash_attention", "min_p", "threads"}
+        )
         old_hash = hashlib.sha256(
             json.dumps(
                 {
@@ -276,6 +278,17 @@ def test_model_snapshot_statistics_export_and_old_idempotency_survive_restart(tm
                 conversation.id, request.model_copy(update={"model_id": result.model_id})
             )
         ).id == result.id
+        with pytest.raises(TextError) as conflict:
+            await restarted.submit(
+                conversation.id,
+                request.model_copy(
+                    update={
+                        "model_id": result.model_id,
+                        "parameters": GenerationParameters(threads=4),
+                    }
+                ),
+            )
+        assert conflict.value.code == "idempotency_conflict"
         await manager.close()
 
     asyncio.run(exercise())

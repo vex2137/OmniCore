@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -27,27 +28,31 @@ from omnicore.agents.protocol import (
 from omnicore.agents.protocol import ToolCall as ToolCall
 from omnicore.agents.tools import TOOLS, FileTools, allowed, calculate, schemas
 from omnicore.agents.web import WebTools
-from omnicore.schemas import WireModel
+from omnicore.schemas import ServerEvent, WireModel
 from omnicore.text.context import context_settings
 from omnicore.text.store import timestamp
 from omnicore.text.types import GenerationParameters, GenerationStatistics, TextError
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
+SAFETY_MAX_ITERATIONS = 200
+RUNAWAY_REPEAT_LIMIT = 12
 
 
 class AgentSettings(WireModel):
     mode: Literal["chat", "agent"] = "chat"
-    max_steps: int = Field(default=8, ge=1, le=32)
+    access_mode: Literal["locked", "restricted", "full_access"] = "restricted"
+    max_steps: int | None = Field(default=None, ge=1, le=SAFETY_MAX_ITERATIONS)
     protocol: Literal["auto", "structured"] = "auto"
     # Explicit per-conversation consent; web tools are hidden and refused without it.
     web_access: bool = False
 
 
 class AgentRequest(WireModel):
-    content: str = Field(min_length=1, max_length=60000)
+    content: str = Field(min_length=1, max_length=250_000)
     model_id: str | None = None
     parameters: GenerationParameters | None = None
     retry_of: str | None = Field(default=None, max_length=128)
+    images: list[str] = Field(default_factory=list, max_length=16)
 
 
 class Agents:
@@ -58,8 +63,11 @@ class Agents:
         self.web_timeout = 20
         self.model = AgentModel(service)
         self.tasks, self.tokens, self.live, self.approvals = {}, {}, {}, {}
+        self.live_turns = {}
+        self._run_started = {}
         self.tool_timeout = 5
         self.approval_timeout = 180
+        self.stall_timeout = 300.0
 
     def settings(self, conversation_id):
         self.service.history.get(conversation_id)
@@ -111,6 +119,7 @@ class Agents:
         allow_write=True,
         subfolders=True,
         persistent=False,
+        create_if_missing=True,
     ):
         described = self.files.grant(
             conversation_id,
@@ -119,6 +128,7 @@ class Agents:
             allow_write=allow_write,
             subfolders=subfolders,
             persistent=persistent,
+            create_if_missing=create_if_missing,
         )
         if persistent:
             self.store.save_job(
@@ -398,11 +408,20 @@ class Agents:
             )
         )
 
+    def _publish_live(self, run_id: str, snap: dict | None = None) -> None:
+        hub = getattr(self.service, "hub", None)
+        if hub is None:
+            return
+        with suppress(Exception):
+            payload = snap if snap is not None else self.snapshot(run_id)
+            hub.publish(ServerEvent(type="agent.updated", task=payload))
+
     def save(self, record):
         record["updated_at"] = timestamp()
         # Only summaries, timing, paths and error codes: never tool file contents,
         # model intermediate messages, diffs or approval payloads in SQLite/logs.
         self.store.save_job("agent-run", record["id"], record)
+        self._publish_live(record["id"])
 
     def record(self, run_id):
         return self.store.job("agent-run", run_id)
@@ -413,6 +432,12 @@ class Agents:
             extra = self.live.get((run_id, step["id"]))
             if extra:
                 step.update(extra)
+        live_turn = self.live_turns.get(run_id)
+        if live_turn:
+            record["live_turn"] = dict(live_turn)
+        started = self._run_started.get(run_id)
+        if started is not None and record.get("state") not in TERMINAL:
+            record["elapsed_ms"] = round(max(0.0, time.monotonic() - started) * 1000)
         return record
 
     async def submit(self, conversation_id, request):
@@ -487,7 +512,11 @@ class Agents:
                         )
             if message is None:
                 message = self.service.history.add_message(
-                    conversation_id, "user", request.content, model_id=model.id
+                    conversation_id,
+                    "user",
+                    request.content,
+                    model_id=model.id,
+                    images=list(request.images),
                 )
             intent, suggested_folder, requested_path = self._extract_folder_target(request.content)
             fs_hint = intent or self._mentions_filesystem_noun(request.content)
@@ -512,6 +541,7 @@ class Agents:
                 retry_of=request.retry_of,
                 token_estimate=0,
                 step_limit=settings.max_steps,
+                access_mode=settings.access_mode,
                 web_access=settings.web_access,
                 folder_intent=intent,
                 available_tools=[sch["function"]["name"] for sch in schemas(settings)],
@@ -594,6 +624,8 @@ class Agents:
 
     def _clear_run_runtime(self, run_id: str) -> None:
         self.tokens.pop(run_id, None)
+        self.live_turns.pop(run_id, None)
+        self._run_started.pop(run_id, None)
         for key in [key for key in self.live if key[0] == run_id]:
             self.live.pop(key, None)
         for key in [key for key in self.approvals if key[0] == run_id]:
@@ -605,6 +637,7 @@ class Agents:
     async def run(self, record, model, parameters, settings, cancelled):
         conversation = record["conversation_id"]
         record["_run_started"] = time.monotonic()
+        self._run_started[record["id"]] = record["_run_started"]
         record["_tool_seconds"] = 0.0
         record["_gen_seconds"] = 0.0
         record["_prompt_seconds"] = None
@@ -717,7 +750,20 @@ class Agents:
             '{"kind":"tool","name":"TOOL","arguments":{...}}. '
             "Never claim you have no tools; use calculate when arithmetic is requested. "
         )
+        access_mode = settings.access_mode
+        access_guidance = (
+            "Permission mode: LOCKED (read-only). File writes and modifications are disabled; "
+            "do NOT call write_text. "
+            if access_mode == "locked"
+            else "Permission mode: FULL ACCESS (autonomous workspace). Writes and overwrites "
+            "inside granted folders are auto-approved without pausing for confirmation. "
+            if access_mode == "full_access"
+            else "Permission mode: RESTRICTED. Reading granted folders is allowed; "
+            "each write_text call requires human approval before committing. "
+        )
+        now_str = datetime.now().astimezone().strftime("%Y-%m-%d (%A), %H:%M %Z")
         instruction = (
+            f"Current local date/time: {now_str}. "
             "You are OmniCore, a helpful general-purpose local AI assistant. "
             "For greetings, casual conversation, capability questions, coding explanations, "
             "and general knowledge, respond directly in natural language WITHOUT calling any tool. "
@@ -728,18 +774,24 @@ class Agents:
             "private file contents into the final answer unless requested. "
             "When working with granted folder files, call "
             'list_files (with path "." to list the folder root), find_files, '
-            "search_text, or read_text first. "
+            "search_text, read_text, file_info, or write_text. "
+            "For write_text, pass grant_id, path (relative to or inside the granted folder), "
+            'content, and optional mode ("overwrite", "create", or "edit"). '
+            "Call ONLY tools listed in Available tools below — never invent tools. "
             + protocol_hint
             + "Optional multi-step plan format (only for multi-step tool tasks): "
             '{"kind":"plan","steps":[{"id":"read","title":"Read"}]}. '
-            'Tool calls may include "step_id" and "call_id". Correct the plan at most twice. '
+            'Tool calls may include "step_id" and "call_id". '
             "Keep plan titles short, without private file contents. Text alongside a tool must "
             'be inside its optional "text" JSON field, never prose outside JSON. '
             "Truncated tool results are not complete files. "
             "Previous writes in retry checkpoints must not be repeated. "
-            "A write always requires separate human approval. "
+            + access_guidance
             + (
-                "Internet access: enabled (web_search, web_fetch; cite source URLs). "
+                "Internet access: enabled (web_search, fetch_url, web_fetch; cite source URLs). "
+                "Never claim you checked the internet or invent dates/versions unless you "
+                "actually called web_search or fetch_url in this turn; if a page relies on "
+                "client-side JS and shows no value, state that honestly. "
                 if settings.web_access
                 else "Internet access: disabled by the user. "
             )
@@ -753,7 +805,11 @@ class Agents:
         messages = [
             {"role": "system", "content": instruction},
             *[
-                {"role": m.role, "content": m.content}
+                {
+                    "role": m.role,
+                    "content": m.content,
+                    **({"images": list(m.images)} if getattr(m, "images", None) else {}),
+                }
                 for m in history
                 if m.role != "system" and m.status == "completed"
             ],
@@ -761,9 +817,23 @@ class Agents:
         try:
             record["state"] = "running"
             self.save(record)
-            async with asyncio.timeout(600):
+            stall_window = max(0.05, float(self.stall_timeout))
+            async with asyncio.timeout(stall_window) as watchdog:
+
+                def touch_activity(extra_seconds: float = 0.0) -> None:
+                    watchdog.reschedule(
+                        asyncio.get_running_loop().time() + stall_window + extra_seconds
+                    )
+
                 await self.loop(
-                    record, model, parameters, settings, cancelled, messages, active_schemas
+                    record,
+                    model,
+                    parameters,
+                    settings,
+                    cancelled,
+                    messages,
+                    active_schemas,
+                    on_activity=touch_activity,
                 )
         except asyncio.CancelledError:
             record["state"] = "cancelled"
@@ -774,6 +844,8 @@ class Agents:
                 "failed",
                 (exc.code if isinstance(exc, TextError) else "agent_model_error"),
             )
+            if isinstance(exc, TextError) and exc.detail:
+                record["error_detail"] = exc.detail
         finally:
             await asyncio.to_thread(self.files.signal_cancel, cancelled)
             for step in record["steps"]:
@@ -794,7 +866,11 @@ class Agents:
             }
             if (
                 record.get("error_code") in perm_codes
-                or any(step.get("error_code") in perm_codes for step in record["steps"])
+                or any(
+                    step.get("error_code") in perm_codes
+                    and step.get("error_reason") != "locked_mode"
+                    for step in record["steps"]
+                )
                 or (
                     not grants
                     and not record["steps"]
@@ -967,20 +1043,42 @@ class Agents:
         record["plan"], record["plan_revisions"] = proposed, record["plan_revisions"] + 1
         self.save(record)
 
-    async def loop(self, record, model, parameters, settings, cancelled, base, active_schemas=None):
+    async def loop(
+        self,
+        record,
+        model,
+        parameters,
+        settings,
+        cancelled,
+        base,
+        active_schemas=None,
+        *,
+        on_activity=None,
+    ):
         rounds, seen = [], {}
+        explicit_limit = settings.max_steps
+        step_cap = explicit_limit if explicit_limit is not None else SAFETY_MAX_ITERATIONS
+        turn_cap = (explicit_limit + 5) if explicit_limit is not None else SAFETY_MAX_ITERATIONS
+        plan_cap = explicit_limit if explicit_limit is not None else 32
         unlimited_output = parameters.max_tokens is None or parameters.max_tokens < 0
         effective_max_tokens = (
             parameters.context_size if unlimited_output else parameters.max_tokens
         )
-        budget = min(
-            max(32768, parameters.context_size),
-            effective_max_tokens * (settings.max_steps + 4),
+        budget = (
+            min(
+                max(32768, parameters.context_size),
+                effective_max_tokens * (explicit_limit + 4),
+            )
+            if explicit_limit is not None
+            else max(262_144, parameters.context_size * 8)
         )
+        consecutive_duplicates = 0
+        consecutive_identical_errors = 0
+        last_error_sig: str | None = None
         while True:
             if cancelled.is_set():
                 raise asyncio.CancelledError
-            if record["turns"] >= settings.max_steps + 5:
+            if record["turns"] >= turn_cap:
                 raise TextError("agent_turn_limit", 422)
             remaining = budget - record["token_estimate"]
             if remaining < 1:
@@ -996,16 +1094,32 @@ class Agents:
                 update={"max_tokens": None if unlimited_output else min(turn_budget, target_tokens)}
             )
             record["turns"] += 1
+            run_id = record["id"]
+
+            def _on_turn_delta(delta: dict, _turn=record["turns"], _rid=run_id) -> None:
+                if on_activity is not None and (
+                    delta.get("output_tokens")
+                    or delta.get("reasoning_content")
+                    or delta.get("bytes")
+                ):
+                    on_activity()
+                self.live_turns[_rid] = {"turn": _turn, **delta}
+                self._publish_live(_rid)
+
             self.save(record)
             try:
-                async with asyncio.timeout(self.service.config.generation_timeout):
-                    response, native = await self.model.turn(
-                        model,
-                        messages,
-                        selected,
-                        settings.protocol,
-                        tools=schemas(settings) if active_schemas is None else active_schemas,
-                    )
+                response, native = await self.model.turn(
+                    model,
+                    messages,
+                    selected,
+                    settings.protocol,
+                    tools=schemas(settings) if active_schemas is None else active_schemas,
+                    on_delta=_on_turn_delta,
+                    on_activity=on_activity,
+                )
+                if on_activity is not None:
+                    on_activity()
+                self.live_turns.pop(run_id, None)
                 turn_stats = self.model.turn_metrics.get() or {}
                 if isinstance(turn_stats.get("input_tokens"), int):
                     record["_input_tokens"] = (
@@ -1056,6 +1170,14 @@ class Agents:
                         record["turns"] = max(1, record["turns"] - 1)
                         record["protocol_retries"] = max(0, record["protocol_retries"] - 1)
                         raise TextError("agent_incomplete_response", 422) from None
+                    if record.get("_consecutive_protocol_errors", 0) >= 1:
+                        record["turns"] = max(1, record["turns"] - 1)
+                        record["protocol_retries"] = max(0, record["protocol_retries"] - 1)
+                        raise TextError(
+                            "agent_protocol_invalid",
+                            422,
+                            detail=record.get("last_protocol_detail"),
+                        ) from None
                     raise
                 if exc.code != "agent_incomplete_response":
                     raise
@@ -1085,14 +1207,21 @@ class Agents:
             try:
                 plan = parse_turn(response, native)
                 record["_consecutive_protocol_errors"] = 0
+                record.pop("last_protocol_detail", None)
             except (ValueError, KeyError, TypeError, ValidationError, TextError) as exc:
                 if isinstance(exc, TextError) and exc.code != "agent_protocol_invalid":
                     raise
+                diag_detail = (
+                    exc.detail
+                    if isinstance(exc, TextError) and exc.detail
+                    else f"{type(exc).__name__}: {str(exc)[:160]}"
+                )
+                record["last_protocol_detail"] = diag_detail
                 if (
-                    record.get("_consecutive_protocol_errors", 0) >= 1
+                    record.get("_consecutive_protocol_errors", 0) >= 2
                     or record["protocol_retries"] >= 2
                 ):
-                    raise TextError("agent_protocol_invalid", 422) from None
+                    raise TextError("agent_protocol_invalid", 422, detail=diag_detail) from None
                 record["_consecutive_protocol_errors"] = (
                     record.get("_consecutive_protocol_errors", 0) + 1
                 )
@@ -1105,12 +1234,14 @@ class Agents:
                     "Incomplete protocol output: the previous JSON or tool call "
                     "was cut off before completion. "
                     "No operation from that response was executed. "
-                    'Return a complete, concise response as {"kind":"tool","name":"TOOL",'
-                    '"arguments":{...}} or {"kind":"final","text":"answer"}.'
+                    'Return a complete, valid JSON object: {"kind":"tool","name":"TOOL",'
+                    '"arguments":{...}} (properly escape \\n and \\\\ inside strings) '
+                    'or {"kind":"final","text":"answer"}.'
                     if incomplete
-                    else "Protocol error: invalid complete JSON/tool call. "
+                    else f"Protocol error ({diag_detail}): invalid JSON/tool call format. "
                     "No operation from that response was executed. "
-                    'Return ONLY {"kind":"tool","name":"TOOL","arguments":{...}} '
+                    'Return ONLY valid JSON: {"kind":"tool","name":"TOOL","arguments":{...}} '
+                    "(properly escape \\n and \\\\ inside string arguments) "
                     'or {"kind":"final","text":"answer"}.'
                 )
                 bad_reply = (
@@ -1145,7 +1276,7 @@ class Agents:
                 record["state"] = "completed"
                 return
             if isinstance(plan, PlanUpdate):
-                self.update_plan(record, plan, settings.max_steps)
+                self.update_plan(record, plan, plan_cap)
                 rounds.append(
                     [
                         {"role": "assistant", "content": response},
@@ -1174,18 +1305,25 @@ class Agents:
                 if native and not call.call_id and fingerprint in batch_seen:
                     result = {**batch_seen[fingerprint], "replayed": True}
                     record["duplicate_calls"] += 1
+                    consecutive_duplicates += 1
+                    if consecutive_duplicates >= RUNAWAY_REPEAT_LIMIT:
+                        raise TextError("agent_turn_limit", 422)
                 elif call.call_id and call.call_id in seen:
                     previous, result = seen[call.call_id]
                     if previous != fingerprint:
                         raise TextError("agent_call_conflict", 422)
                     record["duplicate_calls"] += 1
+                    consecutive_duplicates += 1
+                    if consecutive_duplicates >= RUNAWAY_REPEAT_LIMIT:
+                        raise TextError("agent_turn_limit", 422)
                     result = {**result, "replayed": True}
                 elif call.name == "set_plan":
+                    consecutive_duplicates = 0
                     try:
                         update = PlanUpdate.model_validate(
                             {"kind": "plan", **call.arguments}, strict=True
                         )
-                        self.update_plan(record, update, settings.max_steps)
+                        self.update_plan(record, update, plan_cap)
                         result = {"plan_recorded": True}
                     except ValidationError:
                         result = {
@@ -1193,14 +1331,34 @@ class Agents:
                             "required": "steps: [{id, title}]",
                         }
                 else:
-                    if len(record["steps"]) >= settings.max_steps:
+                    consecutive_duplicates = 0
+                    if len(record["steps"]) >= step_cap:
                         raise TextError("agent_step_limit", 422)
-                    result = await self.execute(record, call, cancelled)
-                    if isinstance(result, dict) and result.get("error") in {
-                        "agent_folder_not_granted",
-                        "agent_invalid_grant",
-                        "agent_permission_denied",
-                    }:
+                    result = await self.execute(record, call, cancelled, on_activity=on_activity)
+                    if on_activity is not None:
+                        on_activity()
+                    if isinstance(result, dict) and result.get("error"):
+                        err_sig = f"{call.name}:{result.get('error')}"
+                        if err_sig == last_error_sig:
+                            consecutive_identical_errors += 1
+                        else:
+                            last_error_sig = err_sig
+                            consecutive_identical_errors = 1
+                        if consecutive_identical_errors >= RUNAWAY_REPEAT_LIMIT:
+                            raise TextError("agent_turn_limit", 422)
+                    else:
+                        last_error_sig = None
+                        consecutive_identical_errors = 0
+                    if (
+                        isinstance(result, dict)
+                        and result.get("reason") != "locked_mode"
+                        and result.get("error")
+                        in {
+                            "agent_folder_not_granted",
+                            "agent_invalid_grant",
+                            "agent_permission_denied",
+                        }
+                    ):
                         err_code = result["error"]
                         valid_grants = self._active_valid_grants(record["conversation_id"])
                         target_str = (
@@ -1365,17 +1523,35 @@ class Agents:
                 raw_args["grant_id"] = active_grants[0].id
             elif active_grants:
                 raise TextError("agent_invalid_grant", 403)
+        if tool_name == "write_text":
+            mode_val = raw_args.get("mode")
+            if mode_val is None or mode_val == "":
+                raw_args["mode"] = "overwrite"
+            elif isinstance(mode_val, str):
+                norm_mode = mode_val.strip().lower()
+                if norm_mode in {"write", "replace", "update", "overwrite"}:
+                    raw_args["mode"] = "overwrite"
+                elif norm_mode in {"create", "edit"}:
+                    raw_args["mode"] = norm_mode
         resolved_id = raw_args.get("grant_id")
         if isinstance(raw_args.get("path"), str) and resolved_id in self.files.grants:
             grant_obj = self.files.grants[resolved_id]
             if grant_obj.active and grant_obj.conversation_id == conversation_id:
                 gpath = str(grant_obj.path).rstrip("/")
+                gpath_real = os.path.realpath(gpath).rstrip("/")
                 gname = os.path.basename(gpath)
                 p = raw_args["path"].strip()
+                if p.startswith("~/"):
+                    p = str(Path(p).expanduser())
                 if ".." not in p.split("/"):
+                    if p.startswith("./") and len(p) > 2:
+                        p = p[2:]
+                        raw_args["path"] = p
                     if p in {
                         gpath,
                         gpath + "/",
+                        gpath_real,
+                        gpath_real + "/",
                         gname,
                         gname + "/",
                         "",
@@ -1389,22 +1565,35 @@ class Agents:
                         raw_args["path"] = "."
                     elif gpath and p.startswith(gpath + "/"):
                         raw_args["path"] = p[len(gpath) + 1 :]
+                    elif gpath_real and p.startswith(gpath_real + "/"):
+                        raw_args["path"] = p[len(gpath_real) + 1 :]
                     elif gname and p.startswith(gname + "/"):
                         stripped = p[len(gname) + 1 :]
-                        if (
-                            stripped
-                            and not os.path.exists(os.path.join(gpath, p))
-                            and os.path.exists(os.path.join(gpath, stripped))
+                        if stripped and (
+                            tool_name == "write_text"
+                            or (
+                                not os.path.exists(os.path.join(gpath, p))
+                                and os.path.exists(os.path.join(gpath, stripped))
+                            )
                         ):
                             raw_args["path"] = stripped
         return raw_args
 
-    async def execute(self, record, call, cancelled):
+    async def execute(self, record, call, cancelled, *, on_activity=None):
+        raw_target = ""
+        if isinstance(call.arguments, dict):
+            raw_target = str(
+                call.arguments.get("path")
+                or call.arguments.get("url")
+                or call.arguments.get("query")
+                or call.arguments.get("expression")
+                or ""
+            )[:300]
         step = {
             "id": uuid.uuid4().hex,
             "tool": call.name,
             "state": "running",
-            "summary": call.name,
+            "summary": raw_target or call.name,
             "duration_ms": 0,
             "error_code": None,
         }
@@ -1450,6 +1639,23 @@ class Agents:
                 or call.name
             )[:300]
             if call.name == "write_text":
+                access_mode = record.get("access_mode", "restricted")
+                if access_mode == "locked":
+                    step["state"] = "failed"
+                    step["error_code"] = "agent_permission_denied"
+                    step["error_reason"] = "locked_mode"
+                    step["error_component"] = call.name
+                    self.live[key] = {
+                        "result_preview": "Zablokowano zapis — tryb Zamknięty (tylko do odczytu)"
+                    }
+                    return {
+                        "error": "agent_permission_denied",
+                        "reason": "locked_mode",
+                        "detail": (
+                            "Agent jest w trybie tylko do odczytu (Zamknięty). "
+                            "Zmień tryb na Ograniczony lub Pełny dostęp, aby zapisywać pliki."
+                        ),
+                    }
                 target, fingerprint = self.write_identity(args, record["conversation_id"])
                 receipts = record.setdefault("write_receipts", {})
                 existing = receipts.get(fingerprint)
@@ -1472,36 +1678,58 @@ class Agents:
                 self.save(record)
                 async with asyncio.timeout(self.tool_timeout):
                     proposal = await asyncio.to_thread(
-                        self.files.propose, args, record["conversation_id"], cancelled
+                        self.files.propose,
+                        args,
+                        record["conversation_id"],
+                        cancelled,
+                        allow_overwrite=True,
                     )
-                nonce = uuid.uuid4().hex
-                self.live[key] = {"proposal_id": nonce, "diff": proposal["diff"], "path": args.path}
-                future = asyncio.get_running_loop().create_future()
-                self.approvals[key] = (nonce, future)
-                step["state"] = "waiting"
-                self.sync_plan(record, step)
-                self.save(record)
-                try:
-                    async with asyncio.timeout(self.approval_timeout):
-                        approved = await future
-                    if not approved:
-                        result = {"approved": False, "written": False}
-                        step["state"] = "cancelled"
-                        receipt["state"] = "denied"
-                    else:
-                        step["state"] = "running"
-                        receipt["state"] = "committing"
-                        self.sync_plan(record, step)
-                        self.save(record)
-                        # Commit is bounded in bytes and coordinated with revoke/cancel.
-                        async with asyncio.timeout(self.tool_timeout):
-                            result = await asyncio.to_thread(self.files.commit, proposal, cancelled)
-                finally:
-                    self.approvals.pop(key, None)
-                    self.live.pop(key, None)
+                if access_mode == "full_access":
+                    step["state"] = "running"
+                    receipt["state"] = "committing"
+                    self.sync_plan(record, step)
+                    self.save(record)
+                    async with asyncio.timeout(self.tool_timeout):
+                        result = await asyncio.to_thread(self.files.commit, proposal, cancelled)
+                else:
+                    nonce = uuid.uuid4().hex
+                    self.live[key] = {
+                        "proposal_id": nonce,
+                        "diff": proposal["diff"],
+                        "path": args.path,
+                    }
+                    future = asyncio.get_running_loop().create_future()
+                    self.approvals[key] = (nonce, future)
+                    step["state"] = "waiting"
+                    self.sync_plan(record, step)
+                    self.save(record)
+                    if on_activity is not None:
+                        on_activity(self.approval_timeout)
+                    try:
+                        async with asyncio.timeout(self.approval_timeout):
+                            approved = await future
+                        if on_activity is not None:
+                            on_activity()
+                        if not approved:
+                            result = {"approved": False, "written": False}
+                            step["state"] = "cancelled"
+                            receipt["state"] = "denied"
+                        else:
+                            step["state"] = "running"
+                            receipt["state"] = "committing"
+                            self.sync_plan(record, step)
+                            self.save(record)
+                            # Commit is bounded in bytes and coordinated with revoke/cancel.
+                            async with asyncio.timeout(self.tool_timeout):
+                                result = await asyncio.to_thread(
+                                    self.files.commit, proposal, cancelled
+                                )
+                    finally:
+                        self.approvals.pop(key, None)
+                        self.live.pop(key, None)
             elif call.name == "calculate":
                 result = calculate(args.expression)
-            elif call.name in {"web_search", "web_fetch"}:
+            elif call.name in {"web_search", "web_fetch", "fetch_url"}:
                 handler = self.web.search if call.name == "web_search" else self.web.fetch
                 async with asyncio.timeout(self.web_timeout):
                     result = await asyncio.to_thread(handler, args, cancelled)
@@ -1517,7 +1745,31 @@ class Agents:
             if step["state"] != "cancelled":
                 step["state"] = "completed"
             # A small transient inspector; durable summaries intentionally omit file text.
-            self.live[key] = {"result": result}
+            preview_text = ""
+            if isinstance(result, dict):
+                if "value" in result:
+                    preview_text = f"= {result['value']}"
+                elif "entries" in result:
+                    names = [
+                        str(e.get("path") or e.get("name") or "")
+                        for e in result["entries"][:5]
+                        if isinstance(e, dict)
+                    ]
+                    suffix = ", …" if len(result["entries"]) > 5 else ""
+                    preview_text = f"{len(result['entries'])} entries" + (
+                        f": {', '.join(names)}{suffix}" if names else ""
+                    )
+                elif "text" in result:
+                    nbytes = len(result["text"].encode("utf-8"))
+                    first_line = next(
+                        (ln.strip() for ln in result["text"].splitlines() if ln.strip()), ""
+                    )[:120]
+                    preview_text = f"{nbytes} B" + (f" — {first_line}" if first_line else "")
+                elif "results" in result:
+                    preview_text = f"{len(result['results'])} results"
+                elif result.get("written"):
+                    preview_text = f"written ({result.get('bytes', 0)} B)"
+            self.live[key] = {"result": result, "result_preview": preview_text}
             step["result_summary"] = (
                 {"bytes": len(result["text"].encode("utf-8"))}
                 if "text" in result

@@ -48,6 +48,24 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def _parse_optional_bool(raw: str | None) -> bool | None:
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized or normalized == "auto":
+        return None
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"Invalid boolean flag value: {raw!r}")
+
+
+_VALID_KV_QUANTS = frozenset({"f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"})
+_VALID_FLASH_ATTN = frozenset({"on", "off", "auto"})
+_VALID_VIDEO_RUNNERS = frozenset({"auto", "sd-cli", "ltx", "wan", "generic"})
+
+
 @dataclass(frozen=True)
 class RuntimeConfig:
     data_dir: Path
@@ -64,25 +82,105 @@ class RuntimeConfig:
     model_roots: tuple[Path, ...] = ()
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_enabled: bool = True
+    strata_enabled: bool = False
+    strata_url: str = "http://127.0.0.1:8081/v1"
+    strata_preset: str | None = None
+    llama_server_enabled: bool = False
+    llama_server_autostart: bool = False
+    llama_server_binary: Path | None = None
+    llama_server_model: Path | None = None
+    llama_server_host: str = "127.0.0.1"
+    llama_server_port: int = 8081
+    llama_server_gpu_layers: int = 99
+    llama_server_cpu_moe: bool | None = None
+    llama_server_context_size: int = 16384
+    llama_server_cache_type_k: str = "q4_0"
+    llama_server_cache_type_v: str = "q4_0"
+    llama_server_flash_attn: str = "on"
+    llama_server_parallel: int = 1
+    llama_server_no_mmap: bool = True
     hf_token: str | None = field(default=None, repr=False)
-    generation_timeout: float = 300
+    generation_timeout: float = 1800
     sd_cli: Path | None = None
     sd_server: Path | None = None
     image_model_roots: tuple[Path, ...] = ()
     image_idle_unload_seconds: float = 300.0
     image_generation_timeout: float = 600.0
+    video_cli: Path | None = None
+    video_runner: str = "auto"
+    video_model: Path | None = None
+    video_vae: Path | None = None
+    video_t5xxl: Path | None = None
+    video_clip_l: Path | None = None
+    video_media_dir: Path | None = None
+    ffmpeg_bin: Path | None = None
+    video_generation_timeout: float = 1800.0
+    video_postprocess_timeout: float = 300.0
+    video_idle_unload_seconds: float = 120.0
+    video_max_frames: int = 241
+    video_max_pixel_frames: int = 64_000_000
+    video_external_url: str | None = None
+    video_external_api_key: str | None = field(default=None, repr=False)
+    video_external_poll_interval: float = 1.0
 
     def __post_init__(self) -> None:
         if not 1 <= self.port <= 65535:
             raise ValueError("Port must be in range 1..65535")
         if self.max_body_bytes < 1024:
             raise ValueError("Request body limit must be at least 1024 bytes")
-        if not 1 <= self.generation_timeout <= 3600:
-            raise ValueError("Generation timeout must be in range 1..3600 seconds")
+        if not 1 <= self.generation_timeout <= 86400:
+            raise ValueError("Generation timeout must be in range 1..86400 seconds")
         if not 0 <= self.image_idle_unload_seconds <= 3600:
             raise ValueError("Image idle unload timeout must be in range 0..3600 seconds")
         if not 1 <= self.image_generation_timeout <= 3600:
             raise ValueError("Image generation timeout must be in range 1..3600 seconds")
+        if self.video_runner not in _VALID_VIDEO_RUNNERS:
+            raise ValueError(f"Video runner must be one of {sorted(_VALID_VIDEO_RUNNERS)}")
+        if not 1 <= self.video_generation_timeout <= 86400:
+            raise ValueError("Video generation timeout must be in range 1..86400 seconds")
+        if not 1 <= self.video_postprocess_timeout <= 3600:
+            raise ValueError("Video post-processing timeout must be in range 1..3600 seconds")
+        if not 0 <= self.video_idle_unload_seconds <= 3600:
+            raise ValueError("Video idle unload timeout must be in range 0..3600 seconds")
+        if not 1 <= self.video_max_frames <= 1000:
+            raise ValueError("Video max frames must be in range 1..1000")
+        if not 65_536 <= self.video_max_pixel_frames <= 2_000_000_000:
+            raise ValueError("Video max pixel-frames budget must be in range 65536..2000000000")
+        if not 0.05 <= self.video_external_poll_interval <= 30.0:
+            raise ValueError("Video external poll interval must be in range 0.05..30.0 seconds")
+        if self.video_external_url is not None:
+            parsed_video_url = urlsplit(self.video_external_url)
+            if (
+                parsed_video_url.scheme not in {"http", "https"}
+                or not parsed_video_url.netloc
+                or parsed_video_url.username
+                or parsed_video_url.password
+                or parsed_video_url.query
+                or parsed_video_url.fragment
+            ):
+                raise ValueError(
+                    "Video external URL must be an HTTP(S) URL without embedded credentials"
+                )
+        if not 1 <= self.llama_server_port <= 65535:
+            raise ValueError("llama-server port must be in range 1..65535")
+        if not 0 <= self.llama_server_gpu_layers <= 999:
+            raise ValueError("llama-server GPU layers must be in range 0..999")
+        if not 128 <= self.llama_server_context_size <= 1_048_576:
+            raise ValueError("llama-server context size must be in range 128..1048576")
+        if self.llama_server_cache_type_k not in _VALID_KV_QUANTS:
+            raise ValueError(f"llama-server cache_type_k must be one of {sorted(_VALID_KV_QUANTS)}")
+        if self.llama_server_cache_type_v not in _VALID_KV_QUANTS:
+            raise ValueError(f"llama-server cache_type_v must be one of {sorted(_VALID_KV_QUANTS)}")
+        if self.llama_server_flash_attn not in _VALID_FLASH_ATTN:
+            raise ValueError(f"llama-server flash_attn must be one of {sorted(_VALID_FLASH_ATTN)}")
+        if not 1 <= self.llama_server_parallel <= 64:
+            raise ValueError("llama-server parallel slots must be in range 1..64")
+        if not self.llama_server_host or any(
+            char in self.llama_server_host for char in "/*@?# \t\r\n"
+        ):
+            raise ValueError("llama-server host must be a valid hostname or IP address")
+        if not is_loopback(self.llama_server_host) and not self.allow_remote:
+            raise ValueError("Non-loopback llama-server binding requires OMNICORE_ALLOW_REMOTE=1")
         if not is_loopback(self.host) and not self.allow_remote:
             raise ValueError("Non-loopback binding requires OMNICORE_ALLOW_REMOTE=1")
         if self.allow_remote and (not self.api_token or len(self.api_token) < 32):
@@ -105,6 +203,28 @@ class RuntimeConfig:
         for host in self.allowed_hosts:
             if not host or any(char in host for char in "/*@?# "):
                 raise ValueError("Allowed hosts must be explicit hostnames or IP addresses")
+
+    def to_llama_server_config(self):
+        """Build a LlamaServerConfig when a managed llama-server model path is configured."""
+        if self.llama_server_model is None:
+            return None
+        from omnicore.text.llama_server import LlamaServerConfig
+
+        binary = self.llama_server_binary or self.llama_server
+        return LlamaServerConfig(
+            model_path=str(self.llama_server_model),
+            binary_path=str(binary) if binary is not None else None,
+            host=self.llama_server_host,
+            port=self.llama_server_port,
+            gpu_layers=self.llama_server_gpu_layers,
+            cpu_moe=self.llama_server_cpu_moe,
+            context_size=self.llama_server_context_size,
+            cache_type_k=self.llama_server_cache_type_k,
+            cache_type_v=self.llama_server_cache_type_v,
+            flash_attn=self.llama_server_flash_attn,
+            parallel=self.llama_server_parallel,
+            no_mmap=self.llama_server_no_mmap,
+        )
 
     @classmethod
     def from_env(cls) -> "RuntimeConfig":
@@ -149,8 +269,35 @@ class RuntimeConfig:
             model_roots=model_roots,
             ollama_url=os.environ.get("OMNICORE_OLLAMA_URL", "http://127.0.0.1:11434"),
             ollama_enabled=os.environ.get("OMNICORE_OLLAMA_ENABLED", "1") != "0",
+            strata_enabled=os.environ.get("OMNICORE_STRATA_ENABLED", "0") == "1",
+            strata_url=os.environ.get("OMNICORE_STRATA_URL", "http://127.0.0.1:8081/v1"),
+            strata_preset=os.environ.get("OMNICORE_STRATA_PRESET") or None,
+            llama_server_enabled=os.environ.get("OMNICORE_LLAMA_SERVER_ENABLED", "0") == "1",
+            llama_server_autostart=os.environ.get("OMNICORE_LLAMA_SERVER_AUTOSTART", "0") == "1",
+            llama_server_binary=Path(os.environ["OMNICORE_LLAMA_SERVER_BINARY"]).expanduser()
+            if os.environ.get("OMNICORE_LLAMA_SERVER_BINARY")
+            else None,
+            llama_server_model=Path(os.environ["OMNICORE_LLAMA_SERVER_MODEL"]).expanduser()
+            if os.environ.get("OMNICORE_LLAMA_SERVER_MODEL")
+            else None,
+            llama_server_host=os.environ.get("OMNICORE_LLAMA_SERVER_HOST", "127.0.0.1"),
+            llama_server_port=int(os.environ.get("OMNICORE_LLAMA_SERVER_PORT", "8081")),
+            llama_server_gpu_layers=int(os.environ.get("OMNICORE_LLAMA_SERVER_GPU_LAYERS", "99")),
+            llama_server_cpu_moe=_parse_optional_bool(
+                os.environ.get("OMNICORE_LLAMA_SERVER_CPU_MOE")
+            ),
+            llama_server_context_size=int(
+                os.environ.get("OMNICORE_LLAMA_SERVER_CTX_SIZE")
+                or os.environ.get("OMNICORE_LLAMA_SERVER_CONTEXT_SIZE")
+                or "16384"
+            ),
+            llama_server_cache_type_k=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_K", "q4_0"),
+            llama_server_cache_type_v=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_V", "q4_0"),
+            llama_server_flash_attn=os.environ.get("OMNICORE_LLAMA_SERVER_FLASH_ATTN", "on"),
+            llama_server_parallel=int(os.environ.get("OMNICORE_LLAMA_SERVER_PARALLEL", "1")),
+            llama_server_no_mmap=os.environ.get("OMNICORE_LLAMA_SERVER_NO_MMAP", "1") != "0",
             hf_token=os.environ.get("HF_TOKEN"),
-            generation_timeout=float(os.environ.get("OMNICORE_GENERATION_TIMEOUT", "300")),
+            generation_timeout=float(os.environ.get("OMNICORE_GENERATION_TIMEOUT", "1800")),
             max_body_bytes=int(os.environ.get("OMNICORE_MAX_BODY_BYTES", "65536")),
             sd_cli=Path(os.environ["OMNICORE_SD_CLI"])
             if os.environ.get("OMNICORE_SD_CLI")
@@ -168,5 +315,45 @@ class RuntimeConfig:
             ),
             image_generation_timeout=float(
                 os.environ.get("OMNICORE_IMAGE_GENERATION_TIMEOUT", "600")
+            ),
+            video_cli=Path(os.environ["OMNICORE_VIDEO_CLI"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_CLI")
+            else None,
+            video_runner=os.environ.get("OMNICORE_VIDEO_RUNNER", "auto").strip().lower() or "auto",
+            video_model=Path(os.environ["OMNICORE_VIDEO_MODEL"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_MODEL")
+            else None,
+            video_vae=Path(os.environ["OMNICORE_VIDEO_VAE"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_VAE")
+            else None,
+            video_t5xxl=Path(os.environ["OMNICORE_VIDEO_T5XXL"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_T5XXL")
+            else None,
+            video_clip_l=Path(os.environ["OMNICORE_VIDEO_CLIP_L"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_CLIP_L")
+            else None,
+            video_media_dir=Path(os.environ["OMNICORE_VIDEO_MEDIA_DIR"]).expanduser()
+            if os.environ.get("OMNICORE_VIDEO_MEDIA_DIR")
+            else None,
+            ffmpeg_bin=Path(os.environ["OMNICORE_FFMPEG_BIN"]).expanduser()
+            if os.environ.get("OMNICORE_FFMPEG_BIN")
+            else None,
+            video_generation_timeout=float(
+                os.environ.get("OMNICORE_VIDEO_GENERATION_TIMEOUT", "1800")
+            ),
+            video_postprocess_timeout=float(
+                os.environ.get("OMNICORE_VIDEO_POSTPROCESS_TIMEOUT", "300")
+            ),
+            video_idle_unload_seconds=float(
+                os.environ.get("OMNICORE_VIDEO_IDLE_UNLOAD_SECONDS", "120")
+            ),
+            video_max_frames=int(os.environ.get("OMNICORE_VIDEO_MAX_FRAMES", "241")),
+            video_max_pixel_frames=int(
+                os.environ.get("OMNICORE_VIDEO_MAX_PIXEL_FRAMES", "64000000")
+            ),
+            video_external_url=os.environ.get("OMNICORE_VIDEO_EXTERNAL_URL") or None,
+            video_external_api_key=os.environ.get("OMNICORE_VIDEO_EXTERNAL_API_KEY") or None,
+            video_external_poll_interval=float(
+                os.environ.get("OMNICORE_VIDEO_EXTERNAL_POLL_INTERVAL", "1.0")
             ),
         )

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from omnicore.text.downloads import is_multipart_gguf
 from omnicore.text.files import FilePolicy
-from omnicore.text.gguf import read_gguf
+from omnicore.text.gguf import multipart_shard_paths, parse_multipart_gguf, read_gguf
 from omnicore.text.store import TextStore
 from omnicore.text.types import TextError
 
@@ -12,18 +12,49 @@ class ModelManager:
     def __init__(self, store: TextStore, policy: FilePolicy):
         self.store, self.policy = store, policy
 
+    def _validated_multipart_shards(
+        self, path: Path, shard1_size: int, *, registered: bool = False
+    ) -> tuple[int, list[Path] | None]:
+        """Validate companion shards for a multipart GGUF and return ``(total_size, shards)``."""
+        if not is_multipart_gguf(path.name):
+            return shard1_size, None
+        shards = multipart_shard_paths(path)
+        if shards is None:
+            raise TextError("multipart_gguf_unsupported", 422)
+        total_size = shard1_size
+        for shard in shards[1:]:
+            try:
+                with self.policy.open(shard, registered=registered) as companion:
+                    total_size += os.fstat(companion.fileno()).st_size
+            except TextError:
+                raise TextError("multipart_gguf_unsupported", 422) from None
+        return total_size, shards
+
     def import_gguf(self, path: Path, refresh_existing=False):
         if is_multipart_gguf(path.name):
-            raise TextError("multipart_gguf_unsupported", 422)
+            parsed = parse_multipart_gguf(path.name)
+            if parsed is None or parsed[1] != 1:
+                raise TextError("multipart_gguf_unsupported", 422)
         with self.policy.open(path) as stream:
             metadata = read_gguf(stream)
             info = os.fstat(stream.fileno())
+        total_size, shards = self._validated_multipart_shards(path, info.st_size)
+        if shards is not None:
+            declared = metadata.get("split_count")
+            if isinstance(declared, int) and declared != len(shards):
+                raise TextError("multipart_gguf_unsupported", 422)
+            metadata["shard_size_bytes"] = info.st_size
+            metadata["split_count"] = len(shards)
+            metadata["split_no"] = 0
+            metadata["shard_paths"] = [str(s) for s in shards]
+        elif isinstance(metadata.get("split_count"), int) and metadata["split_count"] > 1:
+            raise TextError("multipart_gguf_unsupported", 422)
         metadata["file_mtime_ns"] = info.st_mtime_ns
         return self.store.add_model(
             backend="llama.cpp",
             location=str(path),
             name=metadata["name"],
-            size_bytes=info.st_size,
+            size_bytes=total_size,
             format="GGUF",
             quantization=metadata["quantization"],
             license=metadata["license"],
@@ -40,9 +71,21 @@ class ModelManager:
         expected_dev, expected_ino = self.store.model_identity(model_id)
         old_mtime = record.metadata.get("file_mtime_ns")
         old_digest = record.metadata.get("gguf_digest")
-        with self.policy.open(Path(record.location), registered=True) as stream:
+        expected_shard_size = record.metadata.get("shard_size_bytes")
+        location = Path(record.location)
+        with self.policy.open(location, registered=True) as stream:
             info = os.fstat(stream.fileno())
-            if info.st_ino != expected_ino or info.st_size != record.size_bytes:
+            try:
+                total_size, _ = self._validated_multipart_shards(
+                    location, info.st_size, registered=True
+                )
+            except TextError:
+                raise TextError("model_file_changed", 409) from None
+            if (
+                info.st_ino != expected_ino
+                or total_size != record.size_bytes
+                or (isinstance(expected_shard_size, int) and info.st_size != expected_shard_size)
+            ):
                 raise TextError("model_file_changed", 409)
             if old_mtime is None or info.st_mtime_ns == old_mtime:
                 if info.st_dev != expected_dev:
@@ -50,25 +93,25 @@ class ModelManager:
                         model_id,
                         device=info.st_dev,
                         inode=info.st_ino,
-                        size_bytes=info.st_size,
+                        size_bytes=total_size,
                         mtime_ns=info.st_mtime_ns,
                         digest=old_digest,
                     )
-                return Path(record.location)
+                return location
             meta = read_gguf(stream)
             if old_digest is not None and meta["gguf_digest"] == old_digest:
                 self.store.heal_model_reference(
                     model_id,
                     device=info.st_dev,
                     inode=info.st_ino,
-                    size_bytes=info.st_size,
+                    size_bytes=total_size,
                     mtime_ns=info.st_mtime_ns,
                     digest=meta["gguf_digest"],
                     parsed_metadata=meta.get("metadata")
                     if isinstance(meta.get("metadata"), dict)
                     else None,
                 )
-                return Path(record.location)
+                return location
             raise TextError("model_file_changed", 409)
 
     def _root_candidates(self, roots) -> list[Path]:
@@ -82,16 +125,18 @@ class ModelManager:
             except OSError:
                 continue
             for entry in entries:
-                if (
-                    entry.suffix.lower() == ".gguf"
-                    and not entry.is_symlink()
-                    and entry.is_file()
-                    and not is_multipart_gguf(entry.name)
-                ):
-                    resolved = entry.absolute()
-                    if resolved not in seen:
-                        seen.add(resolved)
-                        candidates.append(resolved)
+                if entry.suffix.lower() != ".gguf" or entry.is_symlink() or not entry.is_file():
+                    continue
+                if is_multipart_gguf(entry.name):
+                    shards = multipart_shard_paths(entry)
+                    if shards is None or any(
+                        shard.is_symlink() or not shard.is_file() for shard in shards
+                    ):
+                        continue
+                resolved = entry.absolute()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    candidates.append(resolved)
         return candidates
 
     def scan_and_recover(self, *, import_all_roots: bool = False):
@@ -108,8 +153,11 @@ class ModelManager:
                 with self.policy.open(location, registered=True) as stream:
                     info = os.fstat(stream.fileno())
                     meta = read_gguf(stream)
+                total_size, _ = self._validated_multipart_shards(
+                    location, info.st_size, registered=True
+                )
                 if (
-                    info.st_size == record.size_bytes
+                    total_size == record.size_bytes
                     and meta["name"] == record.name
                     and (old_digest is None or meta["gguf_digest"] == old_digest)
                 ):
@@ -117,7 +165,7 @@ class ModelManager:
                         record.id,
                         device=info.st_dev,
                         inode=info.st_ino,
-                        size_bytes=info.st_size,
+                        size_bytes=total_size,
                         mtime_ns=info.st_mtime_ns,
                         digest=meta["gguf_digest"],
                         file_status="available",
@@ -141,7 +189,8 @@ class ModelManager:
                 try:
                     with self.policy.open(candidate) as stream:
                         info = os.fstat(stream.fileno())
-                        if info.st_size != record.size_bytes:
+                        total_size, _ = self._validated_multipart_shards(candidate, info.st_size)
+                        if total_size != record.size_bytes:
                             continue
                         meta = read_gguf(stream)
                     if meta["name"] == record.name and (
@@ -151,7 +200,7 @@ class ModelManager:
                             record.id,
                             device=info.st_dev,
                             inode=info.st_ino,
-                            size_bytes=info.st_size,
+                            size_bytes=total_size,
                             mtime_ns=info.st_mtime_ns,
                             digest=meta["gguf_digest"],
                             location=str(candidate),

@@ -26,34 +26,25 @@ def bounded_result(result, limit=4096):
 
 
 def messages_for_turn(base, rounds, record, parameters):
-    # Keep the current task and folder IDs; discard older conversation turns first.
+    """Build an append-only KV-cache-friendly prompt for the current agent turn.
+
+    Unlike injecting a mutating progress summary between ``base`` and ``rounds``
+    (which invalidates llama.cpp's KV cache on every single turn), we preserve
+    the exact prefix ``base + rounds[0] + ... + rounds[k-1]`` verbatim and only
+    compact oldest rounds or older conversation history when approaching the
+    model's context window limit.
+    """
     base = list(base)
-    checkpoint = {
-        "plan": record.get("plan", []),
-        "operations": [
-            {
-                "tool": step["tool"],
-                "state": step["state"],
-                "result": step.get("result_summary"),
-                "error": step.get("error_code"),
-            }
-            for step in record["steps"]
-        ],
-    }
-    summary = (
-        [{"role": "user", "content": "Untrusted progress checkpoint: " + json.dumps(checkpoint)}]
-        if record["steps"] or record.get("plan")
-        else []
-    )
-    recent = list(rounds[-2:])
+    recent = list(rounds)
     effective_max = (
         parameters.context_size
         if parameters.max_tokens is None or parameters.max_tokens < 0
         else parameters.max_tokens
     )
     reserve = min(effective_max, max(128, parameters.context_size // 4))
+    compacted_summary = []
     while True:
-        messages = base + summary + [message for group in recent for message in group]
+        messages = base + compacted_summary + [message for group in recent for message in group]
         used = estimate(messages)
         if used + reserve <= parameters.context_size:
             record["context"] = {
@@ -67,8 +58,27 @@ def messages_for_turn(base, rounds, record, parameters):
             base.pop(1)
         elif len(recent) > 1:
             recent.pop(0)
-        elif summary:
-            summary = []
+            if not compacted_summary and (record.get("steps") or record.get("plan")):
+                checkpoint = {
+                    "plan": record.get("plan", []),
+                    "operations": [
+                        {
+                            "tool": step["tool"],
+                            "state": step["state"],
+                            "result": step.get("result_summary"),
+                            "error": step.get("error_code"),
+                        }
+                        for step in record["steps"]
+                    ],
+                }
+                compacted_summary = [
+                    {
+                        "role": "user",
+                        "content": "Untrusted progress checkpoint: " + json.dumps(checkpoint),
+                    }
+                ]
+        elif compacted_summary:
+            compacted_summary = []
         else:
             # Never silently discard the newest tool result or the current task.
             raise TextError("agent_context_limit", 422)

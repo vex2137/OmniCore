@@ -87,13 +87,24 @@ class SecurityBoundary:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path", "")
+        is_multimodal_upload = (
+            path == "/api/v1/attachments/extract"
+            or (path.startswith("/api/v1/text/conversations/") and path.endswith("/generations"))
+            or (path.startswith("/api/v1/agents/conversations/") and path.endswith("/runs"))
+        )
+        max_bytes = (
+            max(self.config.max_body_bytes, 16 * 1024 * 1024)
+            if is_multimodal_upload
+            else self.config.max_body_bytes
+        )
         body = bytearray()
         while True:
             event = await receive()
             if event["type"] == "http.disconnect":
                 return
             chunk = event.get("body", b"")
-            if len(body) + len(chunk) > self.config.max_body_bytes:
+            if len(body) + len(chunk) > max_bytes:
                 await error_response("request_too_large", 413, headers.get("accept-language"))(
                     scope, receive, send
                 )

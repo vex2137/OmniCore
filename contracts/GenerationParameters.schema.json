@@ -34,6 +34,30 @@
       "title": "Device",
       "type": "string"
     },
+    "enable_thinking": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Enable Thinking"
+    },
+    "flash_attention": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Flash Attention"
+    },
     "gpu_layers": {
       "default": 0,
       "maximum": 999,
@@ -73,6 +97,20 @@
       "default": 256,
       "title": "Max Tokens"
     },
+    "min_p": {
+      "anyOf": [
+        {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Min P"
+    },
     "repeat_penalty": {
       "default": 1.1,
       "exclusiveMinimum": 0,
@@ -104,6 +142,20 @@
       "default": false,
       "title": "Thinking",
       "type": "boolean"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Threads"
     },
     "top_k": {
       "default": 40,

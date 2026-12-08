@@ -48,6 +48,10 @@
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
           <span class="nav-label" data-i18n="nav.images">Images</span>
         </button>
+        <button class="nav-item" data-view="videos" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="23 7 17 12 23 17 23 7"/></svg>
+          <span class="nav-label" data-i18n="nav.videos">Videos</span>
+        </button>
         <button class="nav-item" data-view="models" role="tab" aria-selected="false" title="Alt+3">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
           <span class="nav-label" data-i18n="nav.models">Models</span>
@@ -88,20 +92,50 @@
 
     <!-- Main Content Column -->
     <div class="main-column">
-      <!-- Top Bar -->
+      <!-- Single Compact Top Bar -->
       <header class="topbar">
         <div class="topbar-left">
           <button id="btn-open-drawer" class="icon-btn mobile-only" type="button" aria-label="Open navigation">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
           </button>
-          <h1 id="view-title" class="view-title" data-i18n="nav.chat">Chat</h1>
+          <h1 id="view-title" class="view-title" data-i18n="nav.chat" hidden>Chat</h1>
+          <!-- Hidden backing select kept for programmatic compatibility -->
+          <select id="chat-mode-select" class="sr-only" tabindex="-1" aria-hidden="true">
+            <option value="chat" data-i18n="chat.mode_chat">Chat</option>
+            <option value="agent" data-i18n="chat.mode_agent">Agent</option>
+          </select>
+          <div id="chat-mode-switcher" class="mode-segmented" role="group" aria-label="Chat or Agent mode">
+            <button type="button" class="mode-seg-btn active" data-chat-mode="chat" aria-pressed="true" data-i18n="chat.mode_chat">Chat</button>
+            <button type="button" class="mode-seg-btn" data-chat-mode="agent" aria-pressed="false" data-i18n="chat.mode_agent">Agent</button>
+          </div>
+          <div id="topbar-chat-controls" class="topbar-chat-controls">
+            <!-- Hidden backing select kept for programmatic compatibility -->
+            <select id="chat-model-select" class="sr-only" tabindex="-1" aria-hidden="true"></select>
+            <button id="btn-model-drawer" class="model-pill-btn model-pill-compact" type="button" aria-expanded="false" aria-controls="chat-model-drawer">
+              <svg class="pill-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+              <span id="model-pill-name" class="model-pill-name" data-i18n="chat.select_model_pill">Select Model</span>
+              <span id="model-pill-quant" class="badge badge-quant" hidden></span>
+              <span id="model-pill-meta" class="mono-tag model-pill-meta"></span>
+              <svg class="pill-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="topbar-chat-actions">
+              <button id="btn-chat-clear" class="btn btn-xs btn-ghost" type="button" title="Wyczyść wszystkie wiadomości">Wyczyść</button>
+              <button id="btn-chat-export" class="btn btn-xs btn-ghost" type="button" data-i18n="chat.export">Export</button>
+              <button id="btn-chat-delete" class="btn btn-xs btn-ghost btn-danger-text" type="button" data-i18n="chat.delete">Delete</button>
+            </div>
+          </div>
         </div>
         <div class="topbar-right">
-          <button id="vram-pill" class="vram-pill" type="button" title="GPU VRAM Orchestrator status">
+          <button id="btn-notify-toggle" class="notify-toggle-btn" type="button" aria-pressed="true" title="Powiadomienia dźwiękowe i systemowe" aria-label="Powiadomienia">
+            <svg class="notify-icon-on" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <svg class="notify-icon-off" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            <span class="notify-toggle-label" data-i18n="notifications.toggle_label">Powiadomienia</span>
+          </button>
+          <button id="vram-pill" class="vram-pill vram-pill-compact" type="button" title="GPU VRAM Orchestrator status">
             <span id="vram-owner-dot" class="dot dot-idle"></span>
             <span id="vram-pill-text" data-i18n="vram.gpu_idle">GPU: Idle</span>
           </button>
-          <button id="btn-quick-unload" class="btn btn-sm btn-ghost" type="button" data-i18n-title="vram.free">
+          <button id="btn-quick-unload" class="btn btn-xs btn-ghost" type="button" data-i18n-title="vram.free">
             <span data-i18n="vram.free">Free VRAM</span>
           </button>
         </div>
@@ -111,44 +145,42 @@
       <main class="workspace">
         <!-- 1. CHAT VIEW -->
         <section id="view-chat" class="view view-chat active" aria-label="Chat workspace">
-          <div class="chat-header-wrap">
-            <div class="chat-toolbar">
-              <div class="toolbar-group chat-toolbar-main">
-                <!-- Hidden backing select kept for programmatic compatibility -->
-                <select id="chat-model-select" class="sr-only" tabindex="-1" aria-hidden="true"></select>
-                <button id="btn-model-drawer" class="model-pill-btn" type="button" aria-expanded="false" aria-controls="chat-model-drawer">
-                  <svg class="pill-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-                  <span id="model-pill-name" class="model-pill-name" data-i18n="chat.select_model_pill">Select Model</span>
-                  <span id="model-pill-quant" class="badge badge-quant" hidden></span>
-                  <span id="model-pill-meta" class="mono-tag model-pill-meta"></span>
-                  <svg class="pill-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </button>
-                <button id="btn-instructions-drawer" class="btn btn-sm btn-ghost instructions-pill-btn" type="button" aria-expanded="false" aria-controls="chat-instructions-drawer">
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                  <span data-i18n="chat.instructions_btn">Custom Instructions</span>
-                  <span id="instructions-active-dot" class="dot dot-text" hidden></span>
-                </button>
-                <select id="chat-mode-select" class="select select-compact" aria-label="Chat or Agent mode">
-                  <option value="chat" data-i18n="chat.mode_chat">Chat</option>
-                  <option value="agent" data-i18n="chat.mode_agent">Agent</option>
-                </select>
-              </div>
-              <div class="toolbar-group">
-                <button id="btn-chat-export" class="btn btn-sm btn-ghost" type="button" data-i18n="chat.export">Export</button>
-                <button id="btn-chat-delete" class="btn btn-sm btn-ghost btn-danger-text" type="button" data-i18n="chat.delete">Delete</button>
-              </div>
-            </div>
-
-            <!-- Collapsible Model, Quantization & Runtime / KV Cache Drawer -->
+          <div class="chat-header-wrap chat-header-drawers-only">
+            <!-- Collapsible Model, Quantization, Custom Instructions & Runtime / KV Cache Drawer -->
             <div id="chat-model-drawer" class="chat-drawer" hidden>
               <div class="chat-drawer-grid">
-                <div class="drawer-col">
-                  <div class="field-row-between">
-                    <span class="section-kicker" data-i18n="chat.drawer_models_title">Local Models & Quantization</span>
-                    <button id="btn-drawer-scan-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                <div class="drawer-col drawer-col-left">
+                  <div class="drawer-models-pane">
+                    <div class="field-row-between">
+                      <span class="section-kicker" data-i18n="chat.drawer_models_title">Local Models & Quantization</span>
+                      <button id="btn-drawer-scan-models" class="btn btn-xs btn-ghost" type="button" data-i18n="images.scan">Scan</button>
+                    </div>
+                    <input id="drawer-model-search" class="input input-sm" type="search" data-i18n-placeholder="chat.drawer_models_filter" placeholder="Filter local models…" />
+                    <div id="drawer-model-list" class="drawer-model-list"></div>
                   </div>
-                  <input id="drawer-model-search" class="input input-sm" type="search" data-i18n-placeholder="chat.drawer_models_filter" placeholder="Filter local models…" />
-                  <div id="drawer-model-list" class="drawer-model-list"></div>
+                  <div id="drawer-instructions-section" class="drawer-instructions-section">
+                    <div class="field-row-between drawer-instructions-header">
+                      <span class="section-kicker" data-i18n="chat.instructions_btn">Instrukcje niestandardowe</span>
+                      <span id="instructions-token-badge" class="mono-pill" title="Estimated system prompt tokens">~0 tok</span>
+                    </div>
+                    <div class="drawer-instructions-controls">
+                      <select id="instructions-scope" class="select input-xs drawer-instructions-scope" aria-label="Instruction scope">
+                        <option value="chat" data-i18n="chat.instructions_scope_chat">This chat</option>
+                        <option value="global" data-i18n="chat.instructions_scope_global">Global default</option>
+                      </select>
+                      <button id="btn-instructions-clear" class="btn btn-xs btn-ghost" type="button" data-i18n="chat.instructions_clear">Clear</button>
+                    </div>
+                    <div class="preset-chips" id="instructions-presets">
+                      <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="default" data-i18n="settings.preset_default">Default (None)</button>
+                      <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="rust_py">Senior Rust/Python Dev</button>
+                      <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="clean_code">Czysty kod bez zbędnego tekstu</button>
+                      <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="translator">Tłumacz</button>
+                      <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="dev" data-i18n="settings.preset_dev">Senior Developer</button>
+                      <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="pl" data-i18n="settings.preset_pl">Polish Assistant</button>
+                      <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="reviewer" data-i18n="chat.preset_reviewer">Critical Reviewer</button>
+                    </div>
+                    <textarea id="chat-system-prompt" class="textarea drawer-instructions-textarea" rows="3" data-i18n-placeholder="chat.instructions_placeholder" placeholder="Enter system instructions for the assistant…"></textarea>
+                  </div>
                 </div>
                 <div class="drawer-col">
                   <div class="field-row-between">
@@ -173,15 +205,25 @@
                       <input id="rt-gpu-layers" class="range" type="range" min="0" max="64" step="1" value="64" />
                     </div>
 
-                    <!-- Context Size (n_ctx) Slider + Quick Presets -->
+                    <!-- Context Size (n_ctx) Logarithmic Slider + Custom Numeric Input + Quick Presets -->
                     <div class="runtime-slider-group">
                       <div class="field-row-between">
-                        <label for="rt-ctx" class="runtime-label">
+                        <label for="rt-ctx-val" class="runtime-label">
                           <span data-i18n="chat.runtime_ctx">Context Length (n_ctx)</span>
                         </label>
-                        <span id="rt-ctx-val" class="mono-pill">4096</span>
+                        <input
+                          id="rt-ctx-val"
+                          class="mono-pill mono-pill-input"
+                          type="number"
+                          min="512"
+                          max="1048576"
+                          step="1"
+                          value="4096"
+                          inputmode="numeric"
+                          aria-label="Context Length (n_ctx)"
+                        />
                       </div>
-                      <input id="rt-ctx" class="range" type="range" min="2048" max="32768" step="512" value="4096" />
+                      <input id="rt-ctx" class="range" type="range" min="0" max="1000" step="1" value="300" aria-label="Context Length slider" />
                       <div class="runtime-presets" id="rt-ctx-presets">
                         <button type="button" class="pill-preset" data-ctx-preset="2048">2048</button>
                         <button type="button" class="pill-preset active" data-ctx-preset="4096">4096</button>
@@ -212,6 +254,15 @@
                       </div>
                     </div>
 
+                    <!-- Flash Attention Toggle -->
+                    <div class="field-row-between runtime-toggle-row">
+                      <label class="checkbox-label checkbox-compact" for="rt-flash-attn">
+                        <input id="rt-flash-attn" type="checkbox" checked />
+                        <span>Flash Attention (<code>-fa on</code>)</span>
+                      </label>
+                      <span class="muted-text" style="font-size:11px">Disable if CUDA FA kernel crashes</span>
+                    </div>
+
                     <!-- Temperature Slider + Quick Presets -->
                     <div class="runtime-slider-group">
                       <div class="field-row-between">
@@ -228,47 +279,31 @@
                       </div>
                     </div>
 
-                    <!-- Max Tokens Slider + Unlimited / Auto Toggle -->
-                    <div class="runtime-slider-group">
-                      <div class="field-row-between">
-                        <label for="rt-max-tokens" class="runtime-label">
-                          <span data-i18n="chat.runtime_max_tokens">Max Tokens</span>
-                          <span id="rt-max-tokens-val" class="mono-pill">1024</span>
-                        </label>
-                        <label class="checkbox-label checkbox-compact">
-                          <input id="rt-max-tokens-auto" type="checkbox" />
-                          <span data-i18n="chat.runtime_max_auto">Auto / Model Max</span>
-                        </label>
+                    <!-- Repeat Penalty & CPU Threads (local llama-server tuning) -->
+                    <div class="form-grid-2 runtime-tuning-grid">
+                      <div class="runtime-slider-group">
+                        <div class="field-row-between">
+                          <label for="rt-repeat-penalty" class="runtime-label">
+                            <span data-i18n="chat.runtime_repeat_penalty">Repeat Penalty</span>
+                          </label>
+                          <span id="rt-repeat-penalty-val" class="mono-pill">1.05</span>
+                        </div>
+                        <input id="rt-repeat-penalty" class="range" type="range" min="1.00" max="1.30" step="0.01" value="1.05" />
                       </div>
-                      <input id="rt-max-tokens" class="range" type="range" min="128" max="4096" step="128" value="1024" />
+                      <div class="runtime-slider-group">
+                        <div class="field-row-between">
+                          <label for="rt-threads" class="runtime-label">
+                            <span data-i18n="chat.runtime_threads">Wątki CPU</span>
+                          </label>
+                          <span id="rt-threads-val" class="mono-pill" data-i18n="chat.runtime_threads_auto">Auto</span>
+                        </div>
+                        <input id="rt-threads" class="range" type="range" min="0" max="32" step="1" value="0" aria-label="CPU Threads (0 = Auto)" />
+                      </div>
                     </div>
 
                     <button id="btn-runtime-apply" class="btn btn-sm btn-primary btn-block" type="submit" data-i18n="chat.runtime_apply">Apply & Reload Model</button>
                   </form>
                 </div>
-              </div>
-            </div>
-
-            <!-- Collapsible Custom Instructions Drawer -->
-            <div id="chat-instructions-drawer" class="chat-drawer" hidden>
-              <div class="instructions-drawer-inner">
-                <div class="field-row-between">
-                  <span class="section-kicker" data-i18n="chat.instructions_title">Custom Instructions (System Prompt)</span>
-                  <div class="toolbar-group">
-                    <select id="instructions-scope" class="select select-compact input-sm" aria-label="Instruction scope">
-                      <option value="chat" data-i18n="chat.instructions_scope_chat">This chat</option>
-                      <option value="global" data-i18n="chat.instructions_scope_global">Global default</option>
-                    </select>
-                    <button id="btn-instructions-clear" class="btn btn-xs btn-ghost" type="button" data-i18n="chat.instructions_clear">Clear</button>
-                  </div>
-                </div>
-                <div class="preset-chips" id="instructions-presets">
-                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="default" data-i18n="settings.preset_default">Default (None)</button>
-                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="dev" data-i18n="settings.preset_dev">Senior Developer</button>
-                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="pl" data-i18n="settings.preset_pl">Polish Assistant</button>
-                  <button class="btn btn-xs btn-ghost" type="button" data-sys-preset="reviewer" data-i18n="chat.preset_reviewer">Critical Reviewer</button>
-                </div>
-                <textarea id="chat-system-prompt" class="textarea" rows="3" data-i18n-placeholder="chat.instructions_placeholder" placeholder="Enter system instructions for the assistant…"></textarea>
               </div>
             </div>
           </div>
@@ -280,19 +315,80 @@
             </div>
           </div>
 
+          <button id="btn-scroll-bottom" class="btn-scroll-bottom" type="button" hidden>↓ Przewiń na dół</button>
+
           <form id="chat-form" class="chat-composer">
-            <div class="chat-composer-inner">
-              <textarea
-                id="chat-input"
-                class="composer-input"
-                rows="1"
-                data-i18n-placeholder="chat.placeholder"
-                placeholder="Message OmniCore… (Enter to send, Shift+Enter for newline)"
-                aria-label="Chat message"
-              ></textarea>
-              <div class="composer-actions">
-                <button id="btn-chat-cancel" class="btn btn-danger" type="button" hidden data-i18n="chat.stop">Stop</button>
-                <button id="btn-chat-send" class="btn btn-primary" type="submit" data-i18n="chat.send">Send</button>
+            <div class="chat-composer-shell">
+              <div id="agent-access-bar" class="agent-access-bar" hidden role="group" aria-label="Agent permission mode">
+                <span class="agent-access-label" data-i18n="agents.access_mode_label">Uprawnienia agenta:</span>
+                <div class="agent-access-pills">
+                  <button type="button" class="agent-access-pill" data-access-mode="locked" aria-pressed="false" title="Tylko odczyt — blokuje wszelkie zapisy i modyfikacje plików" data-i18n="agents.access_locked">Zamknięty</button>
+                  <button type="button" class="agent-access-pill active" data-access-mode="restricted" aria-pressed="true" title="Odczyt w udostępnionych katalogach; zapis wymaga zatwierdzenia" data-i18n="agents.access_restricted">Ograniczony</button>
+                  <button type="button" class="agent-access-pill" data-access-mode="full_access" aria-pressed="false" title="Autonomiczny zapis i nadpisywanie wewnątrz udostępnionych katalogów (katalogi systemowe zawsze chronione)" data-i18n="agents.access_full">Pełny dostęp</button>
+                </div>
+              </div>
+              <div id="chat-attachments-strip" class="composer-attachments-strip" hidden role="list" aria-label="Załączone pliki"></div>
+              <div class="chat-composer-inner">
+                <input
+                  id="chat-file-input"
+                  type="file"
+                  multiple
+                  hidden
+                  accept=".txt,.md,.py,.rs,.ts,.tsx,.js,.jsx,.json,.csv,.yaml,.yml,.toml,.html,.css,.log,.pdf,.xml,.sh,.sql,.c,.cpp,.h,.go,.java,text/*,application/pdf,image/*,video/*"
+                />
+                <button
+                  id="btn-attach-file"
+                  class="composer-pill composer-inline-pill composer-attach-btn"
+                  type="button"
+                  title="Załącz plik (tekst, kod, PDF, obraz lub wideo) — przeciągnij lub wklej Ctrl+V"
+                  aria-label="Załącz plik"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button id="btn-thinking-toggle" class="composer-pill composer-inline-pill" type="button" aria-pressed="false" title="Toggle model reasoning / thinking mode">
+                  <span class="composer-pill-dot"></span>
+                  <span>Myślenie</span>
+                </button>
+                <button id="btn-internet-toggle" class="composer-pill composer-inline-pill composer-internet-pill" type="button" aria-pressed="false" title="Włącz wyszukiwanie w internecie (DuckDuckGo + pobieranie stron)">
+                  <svg class="composer-pill-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                  <span data-i18n="chat.internet_toggle">Internet</span>
+                </button>
+                <textarea
+                  id="chat-input"
+                  class="composer-input"
+                  rows="1"
+                  data-i18n-placeholder="chat.placeholder"
+                  placeholder="Message OmniCore… (Enter to send, Shift+Enter for newline)"
+                  aria-label="Chat message"
+                ></textarea>
+                <div class="ctx-ring-anchor">
+                  <button id="ctx-ring-btn" class="ctx-ring-btn ctx-ring-btn-compact" type="button" aria-expanded="false" aria-controls="ctx-ring-popover" title="Context window usage">
+                    <svg class="ctx-ring-svg" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                      <circle class="ctx-ring-track" cx="12" cy="12" r="9" />
+                      <circle id="ctx-ring-arc" class="ctx-ring-arc" cx="12" cy="12" r="9" stroke-dasharray="56.55" stroke-dashoffset="56.55" />
+                    </svg>
+                    <span id="ctx-ring-label" class="ctx-ring-label">0%</span>
+                  </button>
+                  <div id="ctx-ring-popover" class="ctx-ring-popover" hidden>
+                    <div class="ctx-pop-header">
+                      <span id="ctx-pop-title" class="ctx-pop-title">Context · 0.00K / 8.19K</span>
+                      <span id="ctx-pop-pct" class="mono-pill">0% used</span>
+                    </div>
+                    <div class="ctx-pop-bar"><div id="ctx-pop-bar-fill" class="ctx-pop-bar-fill"></div></div>
+                    <div id="ctx-pop-rem" class="ctx-pop-rem">8.19K remaining</div>
+                    <div class="ctx-pop-section">THIS TURN · KV CACHE</div>
+                    <div class="ctx-pop-rows">
+                      <div class="ctx-pop-row"><span>Prompt</span><span id="ctx-pop-prompt" class="mono-tag">0 tok</span></div>
+                      <div class="ctx-pop-row"><span>Generated</span><span id="ctx-pop-gen" class="mono-tag">0 tok</span></div>
+                      <div class="ctx-pop-row ctx-pop-row-total"><span>KV cache total</span><span id="ctx-pop-total" class="mono-tag">0 tok</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="composer-actions">
+                  <button id="btn-chat-pause" class="btn composer-pause-btn" type="button" hidden data-mode="pause">Wstrzymaj</button>
+                  <button id="btn-chat-cancel" class="btn btn-danger composer-send-btn" type="button" hidden data-i18n="chat.stop">Stop</button>
+                  <button id="btn-chat-send" class="btn btn-primary composer-send-btn" type="submit" data-i18n="chat.send">Send</button>
+                </div>
               </div>
             </div>
           </form>
@@ -439,6 +535,152 @@
           </div>
         </section>
 
+        <!-- 2b. VIDEO GENERATION VIEW -->
+        <section id="view-videos" class="view view-images view-videos" aria-label="Video Generation studio" hidden>
+          <div class="image-studio-grid">
+            <!-- Left Controls Panel -->
+            <div class="card image-controls-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="videos.title">Video Generation</h2>
+                  <p id="video-engine-subtitle" class="muted-text" data-i18n="videos.checking_engine">Checking video generation backends and FFmpeg…</p>
+                </div>
+                <div class="toolbar-group">
+                  <span id="video-ffmpeg-badge" class="badge badge-idle" data-i18n="videos.ffmpeg_ok">FFmpeg Ready</span>
+                  <span id="video-vram-badge" class="badge badge-idle" data-i18n="vram.badge_idle">GPU Idle</span>
+                </div>
+              </div>
+
+              <form id="video-form" class="image-form">
+                <div class="image-form-scroll">
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label for="video-backend-select" data-i18n="videos.backend_label">Video Backend</label>
+                      <button id="btn-refresh-video-backends" class="btn btn-xs btn-ghost" type="button" data-i18n="videos.refresh">Refresh</button>
+                    </div>
+                    <select id="video-backend-select" class="select"></select>
+                  </div>
+
+                  <div class="field">
+                    <label for="video-prompt" data-i18n="videos.prompt_label">Prompt</label>
+                    <textarea id="video-prompt" class="textarea textarea-prompt" rows="2" data-i18n-placeholder="videos.prompt_placeholder" placeholder="Describe the motion and scene you want to generate… (Ctrl+Enter to generate)" required></textarea>
+                  </div>
+
+                  <div class="field">
+                    <label for="video-negative" data-i18n="videos.negative_label">Negative Prompt</label>
+                    <textarea id="video-negative" class="textarea textarea-negative" rows="1" data-i18n-placeholder="videos.negative_placeholder" placeholder="flickering, static, blurry, distorted, watermark…"></textarea>
+                  </div>
+
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label id="video-presets-label" data-i18n="videos.presets_label">8 GB VRAM Presets</label>
+                      <span id="video-res-readout" class="res-badge">512 × 320 · 12 fps · 25f (~2.1s)</span>
+                    </div>
+                    <div id="video-presets" class="preset-grid"></div>
+                  </div>
+
+                  <details id="video-advanced-details" class="accordion">
+                    <summary class="accordion-summary" data-i18n="videos.advanced_summary">Advanced Parameters (Resolution, FPS, Frames, Steps, Seed, Offload)</summary>
+                    <div class="accordion-body">
+                      <div class="form-grid-2">
+                        <div class="field">
+                          <label for="video-width" data-i18n="videos.width">Width</label>
+                          <input id="video-width" class="input" type="number" min="128" max="1280" step="16" value="512" />
+                        </div>
+                        <div class="field">
+                          <label for="video-height" data-i18n="videos.height">Height</label>
+                          <input id="video-height" class="input" type="number" min="128" max="1280" step="16" value="320" />
+                        </div>
+                        <div class="field">
+                          <label for="video-fps" data-i18n="videos.fps">FPS</label>
+                          <input id="video-fps" class="input" type="number" min="1" max="60" step="1" value="12" />
+                        </div>
+                        <div class="field">
+                          <label for="video-frames" data-i18n="videos.frames">Frames</label>
+                          <input id="video-frames" class="input" type="number" min="1" max="241" step="1" value="25" />
+                        </div>
+                        <div class="field">
+                          <label for="video-steps"><span data-i18n="videos.steps">Steps</span> (<span id="video-steps-val">20</span>)</label>
+                          <input id="video-steps" class="range" type="range" min="1" max="100" value="20" />
+                        </div>
+                        <div class="field">
+                          <label for="video-cfg"><span data-i18n="videos.cfg">CFG Scale</span> (<span id="video-cfg-val">6.0</span>)</label>
+                          <input id="video-cfg" class="range" type="range" min="1" max="20" step="0.5" value="6.0" />
+                        </div>
+                        <div class="field">
+                          <label for="video-seed" data-i18n="videos.seed">Seed (-1 = random)</label>
+                          <div class="input-with-btn">
+                            <input id="video-seed" class="input" type="number" min="-1" max="2147483647" value="-1" />
+                            <button id="btn-video-rand-seed" class="btn btn-sm btn-ghost" type="button" title="Random seed">🎲</button>
+                          </div>
+                        </div>
+                        <div class="field">
+                          <label for="video-device" data-i18n="videos.device">Device</label>
+                          <select id="video-device" class="select">
+                            <option value="auto" data-i18n="images.device_auto">Auto (CUDA)</option>
+                            <option value="cuda" data-i18n="images.device_cuda">CUDA Only</option>
+                            <option value="cpu" data-i18n="images.device_cpu">CPU</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="video-crf" data-i18n="videos.crf">MP4 Quality (CRF)</label>
+                          <input id="video-crf" class="input" type="number" min="14" max="35" step="1" value="23" />
+                        </div>
+                        <div class="field">
+                          <label for="video-model-input" data-i18n="videos.model_label">Model Override (optional)</label>
+                          <input id="video-model-input" class="input" type="text" data-i18n-placeholder="videos.model_placeholder" placeholder="Optional model name or configured local path…" />
+                        </div>
+                      </div>
+                      <div class="toggle-row">
+                        <label class="checkbox-label"><input id="video-offload-cpu" type="checkbox" checked /> <span data-i18n="videos.offload_cpu">Offload to CPU</span></label>
+                        <label class="checkbox-label"><input id="video-clip-cpu" type="checkbox" checked /> <span data-i18n="videos.clip_cpu">Text Encoder on CPU</span></label>
+                        <label class="checkbox-label"><input id="video-vae-tiling" type="checkbox" checked /> <span data-i18n="videos.vae_tiling">VAE Tiling</span></label>
+                        <label class="checkbox-label"><input id="video-low-vram" type="checkbox" checked /> <span data-i18n="videos.low_vram">Low VRAM Mode</span></label>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                <div class="image-form-footer">
+                  <div id="video-progress-card" class="progress-card" hidden>
+                    <div class="progress-header">
+                      <span id="video-progress-status" class="progress-status" data-i18n="videos.state_queued">Queued…</span>
+                      <span id="video-progress-metrics" class="mono-tag">Step 0/20 · Frame 0/25 · 0% · 0.0s</span>
+                    </div>
+                    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="video-progress-aria">
+                      <div id="video-progress-bar" class="progress-fill"></div>
+                    </div>
+                    <div class="progress-footer">
+                      <span id="video-progress-resources" class="muted-text">Peak VRAM: — · Peak RAM: —</span>
+                      <button id="btn-video-cancel" class="btn btn-sm btn-danger" type="button" data-i18n="videos.cancel">Cancel Render</button>
+                    </div>
+                  </div>
+
+                  <div class="action-row">
+                    <button id="btn-video-generate" class="btn btn-primary btn-lg btn-block" type="submit" data-i18n="videos.generate">Generate Video</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <!-- Right Video Gallery Panel -->
+            <div class="card gallery-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="videos.gallery_title">Video Gallery</h2>
+                  <p id="video-gallery-count" class="muted-text" data-i18n="videos.gallery_count_zero">0 generated videos</p>
+                </div>
+                <input id="video-gallery-search" class="input input-sm gallery-search" type="search" data-i18n-placeholder="videos.gallery_search" placeholder="Search prompts, backend or seed…" aria-label="Search video gallery" />
+              </div>
+              <div id="video-gallery-grid" class="video-gallery-grid">
+                <div class="empty-state">
+                  <p data-i18n="videos.gallery_empty">Generated MP4 clips will appear here with inline playback and download.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- 3. MODELS VIEW -->
         <section id="view-models" class="view view-scroll" aria-label="Model Management" hidden>
           <div class="stack-lg">
@@ -523,8 +765,16 @@
                   </select>
                 </div>
                 <div class="field">
+                  <label for="agent-access-mode" data-i18n="agents.access_mode_label">Agent Permissions</label>
+                  <select id="agent-access-mode" class="select">
+                    <option value="locked" data-i18n="agents.access_locked">Locked (Read-only)</option>
+                    <option value="restricted" selected data-i18n="agents.access_restricted">Restricted (Approve writes)</option>
+                    <option value="full_access" data-i18n="agents.access_full">Full Access (Auto-approve workspace)</option>
+                  </select>
+                </div>
+                <div class="field">
                   <label for="agent-max-steps" data-i18n="agents.max_steps">Max Tool Steps</label>
-                  <input id="agent-max-steps" class="input" type="number" min="1" max="32" value="8" />
+                  <input id="agent-max-steps" class="input" type="number" min="1" max="200" placeholder="Auto (bez limitu)" value="" />
                 </div>
                 <div class="field">
                   <label for="agent-protocol" data-i18n="agents.protocol">Tool Protocol</label>
@@ -648,6 +898,26 @@
               </form>
             </div>
 
+            <div id="settings-engine-diagnostics" class="card settings-diag-card">
+              <div class="card-header">
+                <div>
+                  <h2>Diagnostyka i błędy (Engine Diagnostics)</h2>
+                  <p class="muted-text">Stan silnika wnioskowania, aktywne parametry i ostatnie logi stderr.</p>
+                </div>
+                <div class="diag-popover-actions">
+                  <button id="btn-diag-refresh" class="btn btn-xs btn-ghost" type="button">Odśwież</button>
+                  <button id="btn-diag-copy" class="btn btn-xs btn-ghost" type="button">Kopiuj logi</button>
+                  <button id="btn-diag-force-stop" class="btn btn-xs btn-danger" type="button">Wymuś stop</button>
+                </div>
+              </div>
+              <div id="diag-meta-grid" class="diag-meta-grid"></div>
+              <div id="diag-error-box" class="diag-error-box" hidden></div>
+              <div class="diag-stderr-section">
+                <span class="section-kicker">Ostatnie linie stderr</span>
+                <pre id="diag-stderr-tail" class="diag-stderr-tail">(no stderr output)</pre>
+              </div>
+            </div>
+
             <div class="card">
               <div class="card-header">
                 <h2 data-i18n="settings.behavior_title">Behavior & Appearance</h2>
@@ -664,10 +934,13 @@
                     <option value="compact" data-i18n="settings.density_compact">Compact</option>
                   </select>
                 </div>
-                <label class="checkbox-label">
-                  <input id="set-notify-complete" type="checkbox" checked />
-                  <span data-i18n="settings.notify_complete">Play subtle sound & toast on generation complete</span>
-                </label>
+                <div class="field-row-between notify-settings-row">
+                  <label class="checkbox-label">
+                    <input id="set-notify-complete" type="checkbox" checked />
+                    <span data-i18n="settings.notify_complete">Play subtle sound & toast on generation complete</span>
+                  </label>
+                  <button id="btn-test-sound" class="btn btn-xs btn-secondary" type="button" data-i18n="settings.test_sound">Test dźwięku</button>
+                </div>
 
                 <h3 class="section-kicker" data-i18n="settings.llm_defaults_title">Default LLM Generation Parameters</h3>
                 <div class="form-grid-2">
@@ -677,7 +950,7 @@
                   </div>
                   <div class="field">
                     <label for="set-llm-max-tokens" data-i18n="settings.llm_max_tokens">Default Max Tokens</label>
-                    <input id="set-llm-max-tokens" class="input" type="number" min="64" max="8192" step="64" value="1024" />
+                    <input id="set-llm-max-tokens" class="input" type="number" min="64" max="131072" step="1" value="4096" />
                   </div>
                 </div>
                 <div class="field">

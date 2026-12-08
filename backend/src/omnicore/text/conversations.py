@@ -26,6 +26,7 @@ class MessageRecord(WireModel):
     conversation_id: str
     role: Literal["system", "user", "assistant"]
     content: str = Field(default="", max_length=1_000_000)
+    images: list[str] = Field(default_factory=list, max_length=16)
     status: Literal["completed", "running", "cancelled", "failed", "interrupted"] = "completed"
     created_at: str
     generation_id: str | None = None
@@ -160,6 +161,87 @@ class Conversations:
                 (record.id, conversation_id, record.generation_id, record.model_dump_json()),
             )
         return record
+
+    def update_message(
+        self, conversation_id: str, message_id: str, content: str, *, truncate_after: bool = False
+    ) -> MessageRecord:
+        self.get(conversation_id)
+        with self.store.db.connect() as connection, connection:
+            row = connection.execute(
+                "SELECT seq, record FROM text_messages WHERE conversation_id=? AND id=?",
+                (conversation_id, message_id),
+            ).fetchone()
+            if row is None:
+                raise TextError("not_found", 404)
+            seq, raw = row
+            updated = MessageRecord.model_validate_json(raw).model_copy(update={"content": content})
+            connection.execute(
+                "UPDATE text_messages SET record=? WHERE conversation_id=? AND id=?",
+                (updated.model_dump_json(), conversation_id, message_id),
+            )
+            if truncate_after:
+                connection.execute(
+                    "DELETE FROM text_messages WHERE conversation_id=? AND seq>?",
+                    (conversation_id, seq),
+                )
+        return updated
+
+    def delete_message(
+        self, conversation_id: str, message_id: str, *, truncate_after: bool = False
+    ) -> int:
+        self.get(conversation_id)
+        with self.store.db.connect() as connection, connection:
+            row = connection.execute(
+                "SELECT seq FROM text_messages WHERE conversation_id=? AND id=?",
+                (conversation_id, message_id),
+            ).fetchone()
+            if row is None:
+                raise TextError("not_found", 404)
+            seq = row[0]
+            if truncate_after:
+                cur = connection.execute(
+                    "DELETE FROM text_messages WHERE conversation_id=? AND seq>=?",
+                    (conversation_id, seq),
+                )
+            else:
+                cur = connection.execute(
+                    "DELETE FROM text_messages WHERE conversation_id=? AND id=?",
+                    (conversation_id, message_id),
+                )
+            return int(cur.rowcount or 0)
+
+    def clear_messages(self, conversation_id: str) -> int:
+        self.get(conversation_id)
+        with self.store.db.connect() as connection, connection:
+            cur = connection.execute(
+                "DELETE FROM text_messages WHERE conversation_id=?",
+                (conversation_id,),
+            )
+            return int(cur.rowcount or 0)
+
+    def branch(
+        self,
+        conversation_id: str,
+        *,
+        up_to_message_id: str | None = None,
+        title: str | None = None,
+    ) -> Conversation:
+        source = self.get(conversation_id)
+        msgs = self.messages(conversation_id)
+        if up_to_message_id is not None:
+            idx = next((i for i, m in enumerate(msgs) if m.id == up_to_message_id), None)
+            if idx is None:
+                raise TextError("not_found", 404)
+            msgs = msgs[: idx + 1]
+        branch_title = (title or f"{source.title or 'Chat'} (Branch)")[:256]
+        return self.import_json(
+            ConversationExport(
+                title=branch_title,
+                model_id=source.model_id,
+                parameters=source.parameters,
+                messages=msgs,
+            )
+        )
 
     def save_assistant(
         self, conversation_id, generation_id, content, status, parameters, **metadata

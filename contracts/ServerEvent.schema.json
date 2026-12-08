@@ -132,7 +132,9 @@
         "pong",
         "error",
         "generation.updated",
+        "agent.updated",
         "image.updated",
+        "video.updated",
         "vram.updated"
       ],
       "title": "Type",

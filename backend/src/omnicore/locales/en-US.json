@@ -2,6 +2,7 @@
   "app.name": "OmniCore",
   "nav.chat": "Chat",
   "nav.images": "Images",
+  "nav.videos": "Videos",
   "nav.models": "Models",
   "nav.hardware": "Hardware",
   "nav.settings": "Settings",
@@ -111,5 +112,15 @@
   "error.agent_web_search_unavailable": "Web search is temporarily unavailable or requires browser verification.",
   "error.image_engine_unavailable": "No stable-diffusion.cpp executable was found. Install sd-cli (CUDA build) or set OMNICORE_SD_CLI.",
   "error.image_generation_failed": "Image generation failed. Check the selected model, resolution, and engine logs.",
-  "error.unsupported_image_model_format": "Unsupported image model format. Supported formats: .safetensors, .gguf, .ckpt."
+  "error.unsupported_image_model_format": "Unsupported image model format. Supported formats: .safetensors, .gguf, .ckpt.",
+  "error.invalid_pdf": "File is not a valid PDF document.",
+  "error.invalid_attachment": "Attachment payload could not be decoded.",
+  "error.multimodal_unsupported": "Loaded model does not support images or video (llama-server without --mmproj). Load a vision model with mmproj or remove visual attachments.",
+  "error.video_engine_unavailable": "No video generation backend is currently available. Configure a local video CLI (OMNICORE_VIDEO_CLI) or an external video API (OMNICORE_VIDEO_EXTERNAL_URL).",
+  "error.video_backend_not_found": "The requested video generation backend is not registered.",
+  "error.video_generation_failed": "Video generation failed. Check the selected backend, parameters, and logs.",
+  "error.video_postprocess_failed": "FFmpeg failed to assemble the video output into MP4.",
+  "error.video_model_required": "A local video model path or registered model is required for this backend.",
+  "error.video_budget_exceeded": "The requested resolution and frame count exceed the configured hardware safety budget.",
+  "error.ffmpeg_unavailable": "FFmpeg executable was not found. Install ffmpeg or set OMNICORE_FFMPEG_BIN."
 }

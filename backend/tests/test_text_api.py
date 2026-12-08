@@ -842,3 +842,33 @@ def test_model_context_reports_vram_breakdown(text_app, monkeypatch):
         assert gpu["external_vram_bytes"] == 4500 * 1024**2, payload
         assert "model_estimated_vram_bytes" in gpu
         assert gpu["model_estimated_vram_bytes"] is None or gpu["model_estimated_vram_bytes"] >= 0
+
+
+def test_clear_conversation_messages_preserves_conversation_and_settings(text_app):
+    app, path = text_app
+    with TestClient(app, base_url="http://localhost") as client:
+        _, conversation = create_chat(client, path)
+        cid = conversation["id"]
+        client.patch(
+            f"/api/v1/text/conversations/{cid}",
+            json={"title": "Keep Settings", "parameters": {"temperature": 0.42}},
+        )
+        job = client.post(
+            f"/api/v1/text/conversations/{cid}/generations",
+            json={"content": "Hello clear test", "request_key": "clear-msg-1"},
+        )
+        assert job.status_code == 202
+        assert wait_job(client, job.json()["id"])["state"] == "completed"
+        assert len(client.get(f"/api/v1/text/conversations/{cid}/messages").json()) >= 2
+
+        cleared = client.delete(f"/api/v1/text/conversations/{cid}/messages")
+        assert cleared.status_code == 200
+        body = cleared.json()
+        assert body["status"] == "cleared"
+        assert body["deleted"] >= 2
+
+        assert client.get(f"/api/v1/text/conversations/{cid}/messages").json() == []
+        conv_after = client.get(f"/api/v1/text/conversations/{cid}")
+        assert conv_after.status_code == 200
+        assert conv_after.json()["title"] == "Keep Settings"
+        assert conv_after.json()["parameters"]["temperature"] == 0.42

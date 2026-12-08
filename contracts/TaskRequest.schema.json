@@ -8,7 +8,8 @@
         "image_to_image",
         "inpaint",
         "upscale",
-        "lora"
+        "lora",
+        "text_to_video"
       ],
       "title": "Capability",
       "type": "string"

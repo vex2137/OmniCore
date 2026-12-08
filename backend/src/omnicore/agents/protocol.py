@@ -35,9 +35,12 @@ class Final(WireModel):
 
 
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.DOTALL)
+_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>")
 _TOOL_CALL_RE = re.compile(
     r"^\s*(?:(?P<prefix>[\s\S]*?)\s*)?<tool_call>\s*(?P<inner>[\s\S]*?)\s*</tool_call>\s*$"
 )
+_INNER_FENCE_RE = re.compile(r"^```(?:json|xml)?\s*([\s\S]*?)\s*```$")
+_TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
 _XML_FUNC_RE = re.compile(r"^\s*<function=([a-zA-Z0-9_-]+)>\s*([\s\S]*?)\s*</function>\s*$")
 _XML_PARAM_RE = re.compile(r"<parameter=([a-zA-Z0-9_-]+)>\r?\n?([\s\S]*?)\r?\n?</parameter>")
 _FENCE_RE = re.compile(
@@ -59,10 +62,11 @@ _KNOWN_TOOL_NAMES = {
     "file_info",
     "calculate",
     "web_search",
+    "fetch_url",
     "web_fetch",
     *_FINAL_TOOL_NAMES,
 }
-_INT_PARAM_NAMES = {"max_results"}
+_INT_PARAM_NAMES = {"max_results", "max_chars"}
 
 
 def _extract_final_text(mapping: dict) -> str | None:
@@ -137,96 +141,139 @@ def is_incomplete_protocol_output(response: str, finish_reason: str | None = Non
     return False
 
 
-def _parse_non_native(response: str) -> dict:
-    if not isinstance(response, str):
-        raise TextError("agent_protocol_invalid", 422)
-    text = _THINK_BLOCK_RE.sub("", response).strip()
-    if not text or "<think>" in text or "</think>" in text:
-        raise TextError("agent_protocol_invalid", 422)
-    fence_match = _FENCE_RE.fullmatch(text)
-    if fence_match and fence_match.group("body").lstrip().startswith("<tool_call>"):
-        prefix = (fence_match.group("prefix") or "").strip()
-        if prefix and _looks_like_broken_protocol(prefix):
-            raise TextError("agent_protocol_invalid", 422)
-        text = fence_match.group("body").strip()
-    tool_match = _TOOL_CALL_RE.fullmatch(text)
-    if tool_match:
-        prefix = (tool_match.group("prefix") or "").strip()
-        if prefix and any(
-            tag in prefix for tag in ("<tool_call", "</tool_call", "<function=", "</function>")
-        ):
-            raise TextError("agent_protocol_invalid", 422)
-        inner = tool_match.group("inner").strip()
-        fn_match = _XML_FUNC_RE.fullmatch(inner)
-        if fn_match:
-            fn_name = fn_match.group(1)
-            fn_body = fn_match.group(2)
-            # Reject unclosed <parameter=...> tags or stray content outside valid parameter tags.
-            if _XML_PARAM_RE.sub("", fn_body).strip():
-                raise TextError("agent_protocol_invalid", 422)
-            params: dict = {}
-            for key, raw_val in _XML_PARAM_RE.findall(fn_body):
-                val = re.sub(r"^\r?\n|\r?\n$", "", raw_val)
-                if key in _INT_PARAM_NAMES and val.strip().isdigit():
-                    params[key] = int(val.strip())
-                else:
-                    params[key] = val
-            if fn_name in _FINAL_TOOL_NAMES:
-                final_text = _extract_final_text(params)
-                if final_text is not None:
-                    return {"kind": "final", "text": final_text}
-            return {"kind": "tool", "name": fn_name, "arguments": params}
-        text = inner
-    else:
-        fence_match = _FENCE_RE.fullmatch(text)
-        if fence_match:
-            prefix = (fence_match.group("prefix") or "").strip()
-            if prefix and _looks_like_broken_protocol(prefix):
-                raise TextError("agent_protocol_invalid", 422)
-            text = fence_match.group("body").strip()
-        elif not text.startswith("{") and not text.startswith("["):
-            trailing_final = _TRAILING_FINAL_JSON_RE.search(text)
-            if trailing_final:
-                parsed_final = _try_parse_final_json(trailing_final.group(1).strip())
-                if parsed_final is not None:
-                    return parsed_final
-            if _looks_like_broken_protocol(text):
-                raise TextError("agent_protocol_invalid", 422)
-            return {"kind": "final", "text": text}
+def _protocol_err(reason: str, raw: str = "") -> TextError:
+    snippet = re.sub(r"\s+", " ", str(raw or "")).strip()[:100]
+    detail = f"{reason} (snippet: {snippet!r})" if snippet else reason
+    return TextError("agent_protocol_invalid", 422, detail=detail[:220])
+
+
+def _strip_inner_fence(raw: str) -> str:
+    stripped = raw.strip()
+    m = _INNER_FENCE_RE.fullmatch(stripped)
+    return m.group(1).strip() if m else stripped
+
+
+def _repair_json_text(raw: str) -> str:
+    """Escape raw newlines/invalid backslashes in JSON strings and drop trailing commas."""
+    out: list[str] = []
+    in_str = False
+    i = 0
+    n = len(raw)
+    valid_escapes = {'"', "\\", "/", "b", "f", "n", "r", "t", "u"}
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            if ch == "\\":
+                if i + 1 < n:
+                    nxt = raw[i + 1]
+                    if nxt in valid_escapes:
+                        out.append(ch)
+                        out.append(nxt)
+                        i += 2
+                        continue
+                    out.append("\\\\")
+                    out.append(nxt)
+                    i += 2
+                    continue
+                out.append("\\\\")
+                i += 1
+                continue
+            if ch == '"':
+                in_str = False
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "\n":
+                out.append("\\n")
+                i += 1
+                continue
+            if ch == "\r":
+                out.append("\\r")
+                i += 1
+                continue
+            if ch == "\t":
+                out.append("\\t")
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+            i += 1
+    repaired = "".join(out)
+    return _TRAILING_COMMA_RE.sub(r"\1", repaired)
+
+
+def _loads_tolerant_json(raw: str):
+    text = _strip_inner_fence(raw)
     try:
-        data = json.loads(text)
-    except ValueError:
-        recovered = _try_parse_final_json(text) if text.startswith("{") else None
-        if recovered is None:
-            raise TextError("agent_protocol_invalid", 422) from None
-        data = recovered
+        return json.loads(text)
+    except ValueError as first_err:
+        try:
+            return json.loads(text, strict=False)
+        except ValueError:
+            pass
+        repaired = _repair_json_text(text)
+        try:
+            return json.loads(repaired, strict=False)
+        except ValueError:
+            raise first_err from None
+
+
+def _normalize_single_object(data: dict) -> dict | list[dict]:
     if not isinstance(data, dict):
-        raise TextError("agent_protocol_invalid", 422)
+        raise _protocol_err("Expected JSON object for tool call")
     if "arguments" not in data:
         for arg_alias in ("parameters", "params", "args"):
-            if isinstance(data.get(arg_alias), dict):
+            val = data.get(arg_alias)
+            if isinstance(val, (dict, str)):
                 data = {
                     **{k: v for k, v in data.items() if k != arg_alias},
-                    "arguments": data[arg_alias],
+                    "arguments": val,
                 }
                 break
+    if isinstance(data.get("arguments"), str):
+        try:
+            decoded_args = _loads_tolerant_json(data["arguments"])
+        except ValueError as exc:
+            raise _protocol_err(
+                f"Invalid JSON in tool arguments: {exc}", data["arguments"]
+            ) from None
+        if isinstance(decoded_args, dict):
+            data = {**data, "arguments": decoded_args}
     if "kind" not in data and isinstance(data.get("tool"), dict):
         t_obj = data["tool"]
         fn_obj = t_obj.get("function") if isinstance(t_obj.get("function"), dict) else t_obj
         if isinstance(fn_obj, dict) and isinstance(fn_obj.get("name"), str):
-            fn_args = fn_obj.get("arguments") or fn_obj.get("parameters")
+            fn_args = fn_obj.get("arguments") or fn_obj.get("parameters") or fn_obj.get("args")
+            if isinstance(fn_args, str):
+                fn_args = _loads_tolerant_json(fn_args)
             if isinstance(fn_args, dict):
                 data = {"kind": "tool", "name": fn_obj["name"], "arguments": fn_args}
-    if (
-        "kind" not in data
-        and isinstance(data.get("tool_calls"), list)
-        and len(data["tool_calls"]) == 1
-        and isinstance(data["tool_calls"][0], dict)
-    ):
-        tc = data["tool_calls"][0]
-        fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
-        if isinstance(fn.get("name"), str) and isinstance(fn.get("arguments"), dict):
-            data = {"kind": "tool", "name": fn["name"], "arguments": fn["arguments"]}
+    if "kind" not in data and isinstance(data.get("tool_calls"), list) and data["tool_calls"]:
+        if len(data["tool_calls"]) > 8:
+            raise _protocol_err("Too many tool_calls in a single turn")
+        normalized_list = []
+        for tc in data["tool_calls"]:
+            if not isinstance(tc, dict):
+                raise _protocol_err("Malformed tool_calls entry")
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            fn_args = fn.get("arguments")
+            if isinstance(fn_args, str):
+                fn_args = _loads_tolerant_json(fn_args)
+            if not isinstance(fn.get("name"), str) or not isinstance(fn_args, dict):
+                raise _protocol_err("Missing name or arguments in tool_calls entry")
+            normalized_list.append(
+                {
+                    "kind": "tool",
+                    "name": fn["name"],
+                    "arguments": fn_args,
+                    **({"call_id": tc["id"]} if isinstance(tc.get("id"), str) else {}),
+                }
+            )
+        return normalized_list[0] if len(normalized_list) == 1 else normalized_list
     if "kind" not in data:
         if "name" in data and isinstance(data.get("arguments"), dict):
             data = {
@@ -331,22 +378,127 @@ def _parse_non_native(response: str) -> dict:
     return data
 
 
+def _parse_non_native(response: str) -> dict | list[dict]:
+    if not isinstance(response, str):
+        raise _protocol_err("Non-string response")
+    cleaned = response
+    if "<think>" not in cleaned and "</think>" in cleaned:
+        cleaned = cleaned.rsplit("</think>", 1)[1]
+    text = _THINK_BLOCK_RE.sub("", cleaned).strip()
+    if not text or "<think>" in text or "</think>" in text:
+        raise _protocol_err("Empty response or unclosed <think> block", response)
+    fence_match = _FENCE_RE.fullmatch(text)
+    if fence_match and "<tool_call>" in fence_match.group("body"):
+        prefix = (fence_match.group("prefix") or "").strip()
+        if prefix and _looks_like_broken_protocol(prefix):
+            raise _protocol_err("Malformed prefix before fenced <tool_call>", prefix)
+        text = fence_match.group("body").strip()
+
+    # Check for one or more <tool_call>...</tool_call> blocks
+    tc_blocks = _TOOL_CALL_BLOCK_RE.findall(text)
+    if tc_blocks:
+        remainder = _TOOL_CALL_BLOCK_RE.sub("", text).strip()
+        if any(
+            tag in remainder for tag in ("<tool_call", "</tool_call", "<function=", "</function>")
+        ):
+            raise _protocol_err("Unclosed or stray XML tool tag", remainder)
+        if len(tc_blocks) > 1:
+            if len(tc_blocks) > 8:
+                raise _protocol_err("Too many <tool_call> blocks in one turn")
+            # Multiple XML <function=...> blocks remain rejected; multiple JSON blocks are allowed
+            if any("<function=" in blk for blk in tc_blocks):
+                raise _protocol_err("Multiple XML <function=...> blocks not allowed")
+            parsed_calls: list[dict] = []
+            for blk in tc_blocks:
+                try:
+                    raw_obj = _loads_tolerant_json(blk)
+                except ValueError as exc:
+                    raise _protocol_err(f"Invalid JSON inside <tool_call>: {exc}", blk) from None
+                norm = _normalize_single_object(raw_obj)
+                if isinstance(norm, list):
+                    parsed_calls.extend(norm)
+                else:
+                    parsed_calls.append(norm)
+            return parsed_calls
+        inner = tc_blocks[0].strip()
+        fn_match = _XML_FUNC_RE.fullmatch(inner)
+        if fn_match:
+            fn_name = fn_match.group(1)
+            fn_body = fn_match.group(2)
+            # Reject unclosed <parameter=...> tags or stray content outside valid parameter tags.
+            if _XML_PARAM_RE.sub("", fn_body).strip():
+                raise _protocol_err("Malformed XML <parameter> tags", fn_body)
+            params: dict = {}
+            for key, raw_val in _XML_PARAM_RE.findall(fn_body):
+                val = re.sub(r"^\r?\n|\r?\n$", "", raw_val)
+                if key in _INT_PARAM_NAMES and val.strip().isdigit():
+                    params[key] = int(val.strip())
+                else:
+                    params[key] = val
+            if fn_name in _FINAL_TOOL_NAMES:
+                final_text = _extract_final_text(params)
+                if final_text is not None:
+                    return {"kind": "final", "text": final_text}
+            return {"kind": "tool", "name": fn_name, "arguments": params}
+        text = _strip_inner_fence(inner)
+    else:
+        fence_match = _FENCE_RE.fullmatch(text)
+        if fence_match:
+            prefix = (fence_match.group("prefix") or "").strip()
+            if prefix and _looks_like_broken_protocol(prefix):
+                raise _protocol_err("Malformed prefix before fenced JSON", prefix)
+            text = fence_match.group("body").strip()
+        elif not text.startswith("{") and not text.startswith("["):
+            trailing_final = _TRAILING_FINAL_JSON_RE.search(text)
+            if trailing_final:
+                parsed_final = _try_parse_final_json(trailing_final.group(1).strip())
+                if parsed_final is not None:
+                    return parsed_final
+            if _looks_like_broken_protocol(text):
+                raise _protocol_err("Unparsed protocol markup in prose", text)
+            return {"kind": "final", "text": text}
+    try:
+        data = _loads_tolerant_json(text)
+    except ValueError as exc:
+        recovered = _try_parse_final_json(text) if text.startswith("{") else None
+        if recovered is None:
+            raise _protocol_err(f"Invalid JSON: {exc}", text) from None
+        data = recovered
+    if isinstance(data, list):
+        if not data or len(data) > 8 or not all(isinstance(item, dict) for item in data):
+            raise _protocol_err("Invalid JSON array for tool calls", text)
+        out_list: list[dict] = []
+        for item in data:
+            norm = _normalize_single_object(item)
+            if isinstance(norm, list):
+                out_list.extend(norm)
+            else:
+                out_list.append(norm)
+        return out_list
+    return _normalize_single_object(data)
+
+
 def parse_turn(response, native):
     if native:
         if not isinstance(response, dict):
-            raise TextError("agent_protocol_invalid", 422)
+            raise _protocol_err("Expected dict for native tool response")
         calls = response.get("tool_calls")
         if calls is not None and not isinstance(calls, list):
-            raise TextError("agent_protocol_invalid", 422)
+            raise _protocol_err("tool_calls must be a list")
         if calls:
             if len(calls) > 8:
-                raise TextError("agent_protocol_invalid", 422)
+                raise _protocol_err("Too many native tool_calls in one turn")
             result = []
             for call in calls:
                 fn = call["function"]
                 args = fn["arguments"]
                 if isinstance(args, str):
-                    args = json.loads(args)
+                    try:
+                        args = _loads_tolerant_json(args)
+                    except ValueError as exc:
+                        raise _protocol_err(
+                            f"Invalid JSON in native tool arguments: {exc}", args
+                        ) from None
                 result.append(
                     ToolCall.model_validate(
                         {
@@ -361,6 +513,8 @@ def parse_turn(response, native):
             return result
         return Final.model_validate({"kind": "final", "text": response.get("content")}, strict=True)
     data = _parse_non_native(response)
+    if isinstance(data, list):
+        return [ToolCall.model_validate(item, strict=True) for item in data]
     if data.get("kind") == "final":
         return Final.model_validate(data, strict=True)
     if data.get("kind") == "plan":

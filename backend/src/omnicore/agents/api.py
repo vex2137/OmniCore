@@ -1,10 +1,14 @@
 """Permission and approval endpoints belong to the human client, never the tool registry."""
 
+import asyncio
+import threading
+
 from fastapi import APIRouter
 from pydantic import Field
 
 from omnicore.agents.capabilities import capability
 from omnicore.agents.service import AgentRequest, AgentSettings
+from omnicore.agents.web import SearchArgs
 from omnicore.schemas import WireModel
 from omnicore.text.types import GenerationParameters, TextError
 
@@ -16,6 +20,7 @@ class FolderGrant(WireModel):
     allow_write: bool = True
     subfolders: bool = True
     persistent: bool = False
+    create_if_missing: bool = True
 
 
 class CompatibilityTest(WireModel):
@@ -31,6 +36,11 @@ class RetryRequest(WireModel):
 class Approval(WireModel):
     proposal_id: str = Field(min_length=1, max_length=64)
     approved: bool
+
+
+class WebSearchRequest(WireModel):
+    query: str = Field(min_length=1, max_length=256)
+    max_results: int = Field(default=5, ge=1, le=10)
 
 
 def routes(service):
@@ -85,9 +95,10 @@ def routes(service):
                 allow_write=body.allow_write,
                 subfolders=body.subfolders,
                 persistent=body.persistent,
+                create_if_missing=body.create_if_missing,
             )
-        except (OSError, ValueError, RuntimeError):
-            raise TextError("agent_permission_denied", 403) from None
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise TextError("agent_permission_denied", 403, detail=str(exc)) from None
 
     @router.delete("/conversations/{conversation_id}/folders/{grant_id}")
     async def revoke(conversation_id: str, grant_id: str):
@@ -122,5 +133,14 @@ def routes(service):
     async def approve(run_id: str, step_id: str, body: Approval):
         agents.approve(run_id, step_id, body.proposal_id, body.approved)
         return {"accepted": True}
+
+    @router.post("/web-search")
+    async def web_search(body: WebSearchRequest):
+        async with asyncio.timeout(agents.web_timeout):
+            return await asyncio.to_thread(
+                agents.web.search,
+                SearchArgs(query=body.query, max_results=body.max_results),
+                threading.Event(),
+            )
 
     return router

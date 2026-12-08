@@ -403,3 +403,134 @@ def test_gguf_parses_lfm3_kv_array_and_avoids_kv_cache_overestimate(tmp_path):
         },
     )
     assert tight_layers > naive_layers
+
+
+def _synthetic_multipart_gguf(
+    *,
+    name: str = "Qwen4-35B-A3B",
+    split_no: int | None = 0,
+    split_count: int | None = 2,
+    pad: int = 0,
+) -> bytes:
+    def string(value: str) -> bytes:
+        raw = value.encode()
+        return struct.pack("<Q", len(raw)) + raw
+
+    kv: list[bytes] = [
+        string("general.architecture") + struct.pack("<I", 8) + string("qwen3moe"),
+        string("general.name") + struct.pack("<I", 8) + string(name),
+    ]
+    if split_count is not None:
+        kv.append(string("split.count") + struct.pack("<II", 4, split_count))
+    if split_no is not None:
+        kv.append(string("split.no") + struct.pack("<II", 4, split_no))
+
+    data = b"GGUF" + struct.pack("<IQQ", 3, 1, len(kv)) + b"".join(kv)
+    data += string("test.weight") + struct.pack("<IQIQ", 1, 4, 0, 0)
+    data += b"\0" * (-len(data) % 32) + struct.pack("<ffff", 0, 0, 0, 0) + (b"\0" * pad)
+    return data
+
+
+def test_read_gguf_allows_shard_1_with_split_info_and_rejects_shard_2(tmp_path):
+    from omnicore.text.gguf import read_gguf
+
+    shard1 = tmp_path / "Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf"
+    shard1.write_bytes(_synthetic_multipart_gguf(split_no=0, split_count=2))
+    with shard1.open("rb") as handle:
+        parsed = read_gguf(handle)
+    assert parsed["name"] == "Qwen4-35B-A3B"
+    assert parsed["split_count"] == 2
+    assert parsed["split_no"] == 0
+    assert parsed["metadata"]["split.count"] == 2
+    assert parsed["metadata"]["split.no"] == 0
+
+    # Shard 1 identified by split.no == 0 also parses even without a sharded filename.
+    renamed_shard1 = tmp_path / "renamed-first.gguf"
+    renamed_shard1.write_bytes(_synthetic_multipart_gguf(split_no=0, split_count=2))
+    with renamed_shard1.open("rb") as handle:
+        parsed_renamed = read_gguf(handle)
+    assert parsed_renamed["split_count"] == 2
+    assert parsed_renamed["split_no"] == 0
+
+    # Non-first shards are rejected both by filename and by split.no > 0 metadata.
+    shard2 = tmp_path / "Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf"
+    shard2.write_bytes(_synthetic_multipart_gguf(split_no=1, split_count=2))
+    with shard2.open("rb") as handle, pytest.raises(TextError, match="multipart_gguf_unsupported"):
+        read_gguf(handle)
+
+    renamed_shard2 = tmp_path / "renamed-second.gguf"
+    renamed_shard2.write_bytes(_synthetic_multipart_gguf(split_no=1, split_count=2))
+    with (
+        renamed_shard2.open("rb") as handle,
+        pytest.raises(TextError, match="multipart_gguf_unsupported"),
+    ):
+        read_gguf(handle)
+
+    shard2_no_meta = tmp_path / "Plain-00002-of-00002.gguf"
+    shard2_no_meta.write_bytes(synthetic_gguf())
+    with (
+        shard2_no_meta.open("rb") as handle,
+        pytest.raises(TextError, match="multipart_gguf_unsupported"),
+    ):
+        read_gguf(handle)
+
+
+def test_multipart_gguf_scan_import_total_size_and_symlink_protection(tmp_path):
+    db = Database(tmp_path / "data")
+    db.initialize()
+    store = TextStore(db)
+    store.initialize()
+    root = tmp_path / "models"
+    root.mkdir()
+    manager = ModelManager(store, FilePolicy((root,)))
+
+    shard1 = root / "Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf"
+    shard2 = root / "Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf"
+    shard1.write_bytes(_synthetic_multipart_gguf(split_no=0, split_count=2, pad=1024))
+    shard2.write_bytes(_synthetic_multipart_gguf(split_no=1, split_count=2, pad=4096))
+    expected_total = shard1.stat().st_size + shard2.stat().st_size
+
+    # Incomplete 3-part set (missing shard 3) must be skipped by scanner and rejected on import.
+    inc1 = root / "Incomplete-00001-of-00003.gguf"
+    inc2 = root / "Incomplete-00002-of-00003.gguf"
+    inc1.write_bytes(_synthetic_multipart_gguf(name="Incomplete", split_no=0, split_count=3))
+    inc2.write_bytes(_synthetic_multipart_gguf(name="Incomplete", split_no=1, split_count=3))
+
+    # Symlinked companion shard must be skipped by scanner and rejected on import.
+    outside = tmp_path / "outside-shard2.gguf"
+    outside.write_bytes(_synthetic_multipart_gguf(name="Linked", split_no=1, split_count=2))
+    sym1 = root / "Linked-00001-of-00002.gguf"
+    sym2 = root / "Linked-00002-of-00002.gguf"
+    sym1.write_bytes(_synthetic_multipart_gguf(name="Linked", split_no=0, split_count=2))
+    sym2.symlink_to(outside)
+
+    # Scanner picks only shard 1 of the complete non-symlink multipart set.
+    candidates = manager._root_candidates((root,))
+    assert candidates == [shard1.absolute()]
+
+    records = manager.scan_and_recover(import_all_roots=True)
+    assert len(records) == 1
+    record = records[0]
+    assert record.name == "Qwen4-35B-A3B"
+    assert record.location == str(shard1.absolute())
+    assert record.size_bytes == expected_total
+    assert record.metadata["split_count"] == 2
+    assert record.metadata["split_no"] == 0
+    assert record.metadata["shard_size_bytes"] == shard1.stat().st_size
+
+    # Validating reference and rescanning succeeds while all shards are intact.
+    assert manager.validated_reference(record.id) == shard1.absolute()
+    rescanned = manager.scan_and_recover(import_all_roots=True)
+    assert len(rescanned) == 1
+    assert rescanned[0].size_bytes == expected_total
+    assert rescanned[0].metadata["file_status"] == "available"
+
+    # Direct import of shard 2, incomplete set, or symlinked companion is rejected.
+    for rejected in (shard2, inc1, sym1):
+        with pytest.raises(TextError, match="multipart_gguf_unsupported"):
+            manager.import_gguf(rejected)
+
+    # Removing companion shard 2 invalidates the registered model reference.
+    shard2.unlink()
+    with pytest.raises(TextError, match="model_file_changed"):
+        manager.validated_reference(record.id)
