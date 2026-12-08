@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import os
 import re
 import shlex
@@ -21,6 +22,8 @@ from pydantic import Field, field_validator
 
 from omnicore.schemas import WireModel
 from omnicore.text.strata import DEFAULT_STRATA_URL, build_strata_preset, normalize_strata_base_url
+
+logger = logging.getLogger(__name__)
 
 MAX_FIX_ATTEMPTS = 5
 MAX_TASK_TOKENS = 15_000
@@ -277,7 +280,14 @@ def append_afk_report(report_file: Path, result: AfkTaskResult, *, max_attempts:
             summary_line = f"- **Summary:** {clean_sum}\n"
     diff_stat_block = ""
     if result.commit_hash and report_file.parent.exists():
-        proc = _run_git(report_file.parent, "show", "--stat", "--format=", result.commit_hash, check=False)
+        proc = _run_git(
+            report_file.parent,
+            "show",
+            "--stat",
+            "--format=",
+            result.commit_hash,
+            check=False,
+        )
         stat_text = (proc.stdout or "").strip()
         if stat_text:
             diff_stat_block = f"```text\n{stat_text}\n```\n"
@@ -302,7 +312,10 @@ def append_afk_report(report_file: Path, result: AfkTaskResult, *, max_attempts:
 def _collect_task_file_context(repo_path: Path, *texts: str, max_total_chars: int = 48000) -> str:
     root = repo_path.resolve()
     combined = "\n".join(texts)
-    candidates = re.findall(r"(?<![\w./-])([\w./-]+\.(?:py|ts|tsx|js|jsx|rs|toml|json|yaml|yml|md))(?<![\w./-])", combined)
+    candidates = re.findall(
+        r"(?<![\w./-])([\w./-]+\.(?:py|ts|tsx|js|jsx|rs|toml|json|yaml|yml|md))(?<![\w./-])",
+        combined,
+    )
     seen: set[str] = set()
     sections: list[str] = []
     used = 0
@@ -352,12 +365,17 @@ def _apply_safe_edits(repo_path: Path, edits: list[dict]) -> int:
             if hits == 0:
                 raise ValueError(f"Search block not found in {rel}")
             if hits > 1:
-                raise ValueError(f"Search block matched {hits} times in {rel}; provide more context")
+                raise ValueError(
+                    f"Search block matched {hits} times in {rel}; provide more context"
+                )
             target.write_text(current.replace(search, replace, 1), encoding="utf-8")
             applied += 1
         elif isinstance(content, str):
             if target.exists() and target.stat().st_size > 0:
-                raise ValueError(f"Refusing full-file overwrite of existing file {rel}; use search/replace instead")
+                raise ValueError(
+                    f"Refusing full-file overwrite of existing file {rel}; "
+                    "use search/replace instead"
+                )
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             applied += 1
@@ -388,10 +406,12 @@ def build_default_executor(config: AfkRunnerConfig) -> TaskExecutor:
             return AttemptOutcome(generated_tokens=0, error="token_budget_exhausted")
         system_prompt = (
             "You are OmniCore AFK coding agent. Apply minimal, surgical edits to solve the task. "
-            "For existing files, ALWAYS use exact search/replace blocks (never overwrite existing files). "
+            "For existing files, ALWAYS use exact search/replace blocks "
+            "(never overwrite existing files). "
             "Use content ONLY when creating a brand-new file. "
             'Respond ONLY with JSON: {"summary":"...",'
-            '"edits":[{"path":"rel/path","search":"exact existing snippet","replace":"replacement snippet"}]}.'
+            '"edits":[{"path":"rel/path","search":"exact existing snippet",'
+            '"replace":"replacement snippet"}]}.'
         )
         user_parts = [f"Task: {task.title}", f"Instructions:\n{task.prompt}"]
         file_ctx = _collect_task_file_context(config.repo_path, task.title, task.prompt)
@@ -411,19 +431,21 @@ def build_default_executor(config: AfkRunnerConfig) -> TaskExecutor:
                         m_data = m_resp.json().get("data") or []
                         if m_data and isinstance(m_data[0], dict) and m_data[0].get("id"):
                             resolved_model = str(m_data[0]["id"])
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(
+                        "Failed to probe /v1/models; falling back to preset model: %s", exc
+                    )
             model_name = resolved_model or preset.model
             body = {
                 "model": model_name,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": "\n\n".join(user_parts)},
-            ],
-            "temperature": 0.2,
-            "max_tokens": min(remaining_tokens, 4096),
-            "stream": False,
-        }
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": "\n\n".join(user_parts)},
+                ],
+                "temperature": 0.2,
+                "max_tokens": min(remaining_tokens, 4096),
+                "stream": False,
+            }
             response = await client.post("/v1/chat/completions", json=body)
             response.raise_for_status()
             payload = response.json()
@@ -480,7 +502,11 @@ class AfkRunner:
         suffix = 1
         while True:
             exists = _run_git(
-                self.repo_path, "show-ref", "--verify", "--quiet", f"refs/heads/{candidate}",
+                self.repo_path,
+                "show-ref",
+                "--verify",
+                "--quiet",
+                f"refs/heads/{candidate}",
                 check=False,
             )
             if exists.returncode != 0:
@@ -506,9 +532,7 @@ class AfkRunner:
     def _stage_and_commit(self, title: str, branch: str) -> str:
         active = _current_branch(self.repo_path)
         if active in PROTECTED_BRANCHES or active != branch:
-            raise RuntimeError(
-                f"Branch isolation violation: expected '{branch}', got '{active}'"
-            )
+            raise RuntimeError(f"Branch isolation violation: expected '{branch}', got '{active}'")
         _run_git(self.repo_path, "add", "-A")
         for rel in self._protected_relative_paths():
             _run_git(self.repo_path, "reset", "HEAD", "--", rel, check=False)
@@ -623,12 +647,11 @@ class AfkRunner:
                 commit_hash=commit_hash,
                 error_summary=last_error,
             )
-            append_afk_report(
-                self.report_file, task_result, max_attempts=self.config.max_attempts
-            )
+            append_afk_report(self.report_file, task_result, max_attempts=self.config.max_attempts)
             summary.results.append(task_result)
 
         return summary
+
 
 def main() -> None:
     import argparse
@@ -659,7 +682,10 @@ def main() -> None:
     summary = asyncio.run(runner.run())
     done = sum(1 for r in summary.results if r.status == "DONE")
     failed = sum(1 for r in summary.results if r.status != "DONE")
-    print(f"AFK queue complete on branch {summary.branch}: {done} DONE, {failed} FAILED (report: {cfg.report_file})")
+    print(
+        f"AFK queue complete on branch {summary.branch}: "
+        f"{done} DONE, {failed} FAILED (report: {cfg.report_file})"
+    )
 
 
 if __name__ == "__main__":
