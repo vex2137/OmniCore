@@ -2,8 +2,11 @@
 
 import codecs
 import ipaddress
+import json
+import logging
 import re
 import socket
+import threading
 import time
 from html import unescape
 from html.parser import HTMLParser
@@ -15,8 +18,13 @@ from pydantic import Field
 from omnicore.schemas import WireModel
 from omnicore.text.types import TextError
 
+logger = logging.getLogger(__name__)
+
 MAX_BYTES = 2_000_000
 CHUNK = 3500
+MAX_FETCH_CHARS = 6000
+SEARCH_MAX_CHARS = 2400
+TRUNCATION_NOTICE = "\n[truncated — pass narrower focus_query]"
 SEARCH_URL = "https://html.duckduckgo.com/html/"
 TEXT_TYPES = ("text/html", "text/plain", "application/xhtml+xml", "application/json", "text/xml")
 USER_AGENT = "OmniCore-agent/1.0 (+https://github.com/vex2137/OmniCore; user-initiated)"
@@ -26,6 +34,7 @@ class FetchArgs(WireModel):
     url: str = Field(min_length=8, max_length=2048)
     start: int = Field(default=0, ge=0, le=MAX_BYTES)
     max_chars: int | None = Field(default=None, ge=100, le=20000)
+    focus_query: str | None = Field(default=None, max_length=512)
 
 
 class FetchUrlArgs(WireModel):
@@ -70,7 +79,18 @@ def validate_url(url):
 
 
 class _Text(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "template", "iframe", "head", "nav"}
+    SKIP = {
+        "script",
+        "style",
+        "noscript",
+        "svg",
+        "template",
+        "iframe",
+        "head",
+        "nav",
+        "footer",
+        "aside",
+    }
     BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "pre"}
 
     def __init__(self):
@@ -110,9 +130,106 @@ def _clean(value):
     return " ".join(unescape(re.sub(r"<[^>]+>", "", value)).split())
 
 
+def _trim_snippet(text: str, max_chars: int = 240) -> str:
+    cleaned = _clean(text)
+    if not cleaned:
+        return ""
+    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+    compact = " ".join(sentences[:2]).strip()
+    if len(compact) <= max_chars:
+        return compact
+    return compact[: max(0, max_chars - 1)].rstrip() + "…"
+
+
+def _budget_search_results(
+    entries: list[dict[str, str]],
+    *,
+    max_results: int = 5,
+    max_chars: int = SEARCH_MAX_CHARS,
+) -> list[dict[str, str]]:
+    kept: list[dict[str, str]] = []
+    for entry in entries[:max_results]:
+        candidate = [*kept, entry]
+        if len(json.dumps(candidate, ensure_ascii=False)) <= max_chars:
+            kept.append(entry)
+            continue
+        if not kept:
+            trimmed = {
+                "url": entry["url"],
+                "title": entry["title"][:120],
+                "snippet": entry["snippet"][:120],
+            }
+            kept.append(trimmed)
+        break
+    return kept
+
+
+def budget_fetch_text(
+    text: str,
+    *,
+    focus_query: str | None = None,
+    max_chars: int = MAX_FETCH_CHARS,
+    start: int = 0,
+) -> tuple[str, bool, int | None]:
+    """Slice or relevance-rank fetched text within ``max_chars``, appending a truncation notice."""
+    notice = TRUNCATION_NOTICE
+    query = (focus_query or "").strip()
+    if query:
+        if len(text) <= max_chars:
+            return text, False, None
+        tokens = [t for t in re.findall(r"[a-z0-9_]+", query.casefold()) if len(t) >= 2]
+        if not tokens:
+            tokens = re.findall(r"[a-z0-9_]+", query.casefold())
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+        if len(paragraphs) <= 1 and "\n" in text:
+            paragraphs = [p.strip() for p in text.splitlines() if p.strip()]
+        scored: list[tuple[int, int, int, str]] = []
+        for idx, para in enumerate(paragraphs):
+            lower = para.casefold()
+            unique_hits = sum(1 for tok in set(tokens) if tok in lower)
+            total_hits = sum(lower.count(tok) for tok in tokens)
+            scored.append((unique_hits, total_hits, -idx, para))
+        scored.sort(reverse=True)
+
+        available = max(0, max_chars - len(notice))
+        selected: list[str] = []
+        used = 0
+        for _, _, _, para in scored:
+            sep = 2 if selected else 0
+            if used + sep + len(para) <= available:
+                selected.append(para)
+                used += sep + len(para)
+            elif not selected and available > 0:
+                selected.append(para[:available].rstrip())
+                used = len(selected[0])
+                break
+        body = "\n\n".join(selected).rstrip()
+        if len(body) > available:
+            body = body[:available].rstrip()
+        return body + notice, True, None
+
+    window = text[start:]
+    if len(window) <= max_chars:
+        return window, False, None
+    available = max(0, max_chars - len(notice))
+    chunk = window[:available].rstrip() + notice
+    return chunk, True, start + available
+
+
 class WebTools:
-    def __init__(self, transport=None, resolver=public_address):
+    def __init__(
+        self,
+        transport=None,
+        resolver=public_address,
+        *,
+        searxng_url: str | None = None,
+        searxng_transport=None,
+        ddgs_search=None,
+    ):
         self.transport, self.resolver = transport, resolver
+        self.searxng_url = searxng_url
+        self.searxng_transport = searxng_transport
+        self.ddgs_search = ddgs_search
 
     def _get(self, url, cancelled, params=None):
         """GET with each redirect hop re-validated and connected to the checked address."""
@@ -171,8 +288,25 @@ class WebTools:
         except httpx.HTTPError:
             raise TextError("agent_web_unreachable", 502) from None
         title, text = html_text(body) if "html" in kind or not kind else ("", body.strip())
-        limit = args.max_chars if getattr(args, "max_chars", None) is not None else CHUNK
+        focus_query = getattr(args, "focus_query", None)
         start = getattr(args, "start", 0) or 0
+        if focus_query and str(focus_query).strip():
+            limit = (
+                args.max_chars if getattr(args, "max_chars", None) is not None else MAX_FETCH_CHARS
+            )
+            chunk, truncated, next_start = budget_fetch_text(
+                text, focus_query=str(focus_query), max_chars=limit, start=start
+            )
+            return {
+                "url": url,
+                "title": title,
+                "text": chunk,
+                "start": start,
+                "next_start": next_start,
+                "total_chars": len(text),
+                "truncated": truncated,
+            }
+        limit = args.max_chars if getattr(args, "max_chars", None) is not None else CHUNK
         chunk = text[start : start + limit]
         following = start + limit
         return {
@@ -185,13 +319,76 @@ class WebTools:
             "truncated": following < len(text),
         }
 
+    def _search_searxng(self, query: str, max_results: int) -> list[dict[str, str]]:
+        assert self.searxng_url is not None
+        with httpx.Client(
+            timeout=10,
+            follow_redirects=False,
+            trust_env=False,
+            transport=self.searxng_transport,
+        ) as client:
+            response = client.get(
+                self.searxng_url,
+                params={"q": query, "format": "json"},
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        raw_results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(raw_results, list):
+            return []
+        entries: list[dict[str, str]] = []
+        for item in raw_results:
+            if not isinstance(item, dict):
+                continue
+            href = str(item.get("url") or "").strip()
+            if urlsplit(href).scheme not in {"http", "https"}:
+                continue
+            entries.append(
+                {
+                    "url": href,
+                    "title": _clean(str(item.get("title") or ""))[:200],
+                    "snippet": _trim_snippet(str(item.get("content") or item.get("snippet") or "")),
+                }
+            )
+        return _budget_search_results(entries, max_results=max_results)
+
+    def _search_ddgs(self, query: str, max_results: int) -> list[dict[str, str]]:
+        assert self.ddgs_search is not None
+        raw_results = self.ddgs_search(query, max_results) or []
+        entries: list[dict[str, str]] = []
+        for item in raw_results:
+            if not isinstance(item, dict):
+                continue
+            href = str(item.get("href") or item.get("url") or "").strip()
+            if urlsplit(href).scheme not in {"http", "https"}:
+                continue
+            entries.append(
+                {
+                    "url": href,
+                    "title": _clean(str(item.get("title") or ""))[:200],
+                    "snippet": _trim_snippet(str(item.get("body") or item.get("snippet") or "")),
+                }
+            )
+        return _budget_search_results(entries, max_results=max_results)
+
     def search(self, args, cancelled):
+        max_results = max(1, min(getattr(args, "max_results", 5) or 5, 10))
+        if self.searxng_url:
+            try:
+                results = self._search_searxng(args.query, max_results)
+                if results:
+                    return {"query": args.query, "source": "searxng", "results": results}
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.debug("SearXNG search failed; trying fallback: %s", exc)
+        if self.ddgs_search is not None:
+            results = self._search_ddgs(args.query, max_results)
+            return {"query": args.query, "source": "ddgs", "results": results}
         try:
             _, _, body = self._get(SEARCH_URL + "?q=" + quote(args.query), cancelled)
         except httpx.HTTPError:
             raise TextError("agent_web_unreachable", 502) from None
         results = []
-        max_results = max(1, min(getattr(args, "max_results", 5) or 5, 10))
         anchor_re = re.compile(r"<a\b([^>]*\bresult__a\b[^>]*)>(.*?)</a>", re.S | re.I)
         href_re = re.compile(r'href=["\']([^"\']+)["\']', re.I)
         snippet_re = re.compile(
@@ -221,3 +418,47 @@ class WebTools:
             # Includes anti-bot interstitials: report, never attempt to bypass them.
             raise TextError("agent_web_search_unavailable", 502)
         return {"query": args.query, "results": results}
+
+
+def web_fetch(
+    url: str,
+    *,
+    start: int = 0,
+    max_chars: int = MAX_FETCH_CHARS,
+    focus_query: str | None = None,
+    tools: WebTools | None = None,
+    cancelled: threading.Event | None = None,
+) -> dict:
+    """Fetch a public web page and enforce the token-budgeted character cap."""
+    active_tools = tools or WebTools()
+    cancel = cancelled or threading.Event()
+    try:
+        resolved_url, kind, body = active_tools._get(url, cancel)
+    except httpx.HTTPError:
+        raise TextError("agent_web_unreachable", 502) from None
+    title, text = html_text(body) if "html" in kind or not kind else ("", body.strip())
+    chunk, truncated, next_start = budget_fetch_text(
+        text, focus_query=focus_query, max_chars=max_chars, start=start
+    )
+    return {
+        "url": resolved_url,
+        "title": title,
+        "text": chunk,
+        "start": start,
+        "next_start": next_start,
+        "total_chars": len(text),
+        "truncated": truncated,
+    }
+
+
+def web_search(
+    query: str,
+    *,
+    max_results: int = 5,
+    tools: WebTools | None = None,
+    cancelled: threading.Event | None = None,
+) -> dict:
+    """Search the web via configured SearXNG/DDG tools within the token budget."""
+    active_tools = tools or WebTools()
+    cancel = cancelled or threading.Event()
+    return active_tools.search(SearchArgs(query=query, max_results=max_results), cancel)
