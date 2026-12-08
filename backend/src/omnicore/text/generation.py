@@ -144,7 +144,7 @@ class GenerationManager:
             # Preserve idempotency keys created before optional fields existed.
             if not parameters.thinking:
                 parameter_fingerprint.pop("thinking", None)
-            for opt_key in ("enable_thinking", "flash_attention", "min_p"):
+            for opt_key in ("enable_thinking", "flash_attention", "min_p", "threads"):
                 if parameter_fingerprint.get(opt_key) is None:
                     parameter_fingerprint.pop(opt_key, None)
             fingerprint_payload = {
