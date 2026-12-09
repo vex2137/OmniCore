@@ -999,6 +999,7 @@ class ChatTranscript(QScrollArea):
             else:
                 self.column.insertWidget(self.column.count() - 1, card)
                 self.cards.append(card)
+            card.show()
         while len(self.cards) > len(visible):
             card = self.cards.pop()
             self.column.removeWidget(card)

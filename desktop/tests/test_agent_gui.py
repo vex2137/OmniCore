@@ -219,9 +219,10 @@ def test_model_check_and_explicit_new_retry_in_gui(agent_window, qtbot, monkeypa
                 )
             else:
                 self.attempt += 1
+                # Exhaust the 2 automatic protocol-repair retries (3 invalid turns) so run 1 fails.
                 raw = (
                     "{"
-                    if self.attempt <= 2
+                    if self.attempt <= 3
                     else json.dumps({"kind": "final", "text": "Recovered safely"})
                 )
             yield TextChunk(content=raw, finish_reason="stop")

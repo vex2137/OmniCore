@@ -160,6 +160,7 @@ class TextStore:
             created_at=timestamp(),
         )
         with self.db.connect() as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 "SELECT record,device,inode FROM text_models WHERE backend=? AND location=?",
                 (backend, location),
@@ -290,8 +291,14 @@ class TextStore:
         file_status: str = "available",
         parsed_metadata: dict[str, object] | None = None,
     ) -> ModelRecord:
-        record = self.model(model_id)
         with self.db.connect() as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT record FROM text_models WHERE id=?", (model_id,)
+            ).fetchone()
+            if row is None:
+                raise TextError("not_found", 404)
+            record = ModelRecord.model_validate_json(row[0])
             return self._heal_with_connection(
                 connection,
                 record,

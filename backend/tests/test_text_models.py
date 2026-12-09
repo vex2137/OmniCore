@@ -1,5 +1,7 @@
 import os
 import struct
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -55,6 +57,23 @@ def test_import_reference_metadata_search_and_repeatability(catalog):
     manager.store.initialize()
     assert manager.store.model(record.id) == record
     assert manager.store.db.version() == 1
+
+
+def test_concurrent_import_gguf_is_idempotent(catalog):
+    manager, path = catalog
+    workers = 4
+    for index in range(10):
+        candidate = path.parent / f"concurrent-{index}.gguf"
+        candidate.write_bytes(synthetic_gguf())
+        barrier = threading.Barrier(workers)
+
+        def run(target=candidate, sync=barrier):
+            sync.wait()
+            return manager.import_gguf(target)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            records = [future.result() for future in [pool.submit(run) for _ in range(workers)]]
+        assert len({record.id for record in records}) == 1
 
 
 @pytest.mark.parametrize(

@@ -60,3 +60,6 @@ known-first-party = ["omnicore"]
 [tool.hatch.version]
 path = "backend/src/omnicore/distribution.json"
 pattern = '"version":\s*"(?P<version>[^\"]+)"'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "backend/src/omnicore/distribution.json" }]
