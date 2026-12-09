@@ -1,0 +1,244 @@
+name: Headless Web UI package
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional existing release tag (e.g. v1.2.0) to attach verified web assets
+        required: false
+        default: ''
+        type: string
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-package-${{ github.ref }}-${{ inputs.release_tag || 'build' }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install uv
+        run: python -m pip install uv==0.12.23
+      - name: Sync headless backend dependencies
+        run: uv sync --frozen
+      - name: Run Web UI and release metadata tests
+        run: uv run --frozen pytest backend/tests/test_web_ui.py backend/tests/test_release.py -q
+      - name: Build pure-Python wheel and sdist (no Qt/desktop dependencies)
+        run: |
+          rm -rf dist/web
+          mkdir -p dist/web
+          uv build --out-dir dist/web
+      - name: Generate SHA-256 checksums and web-build.json manifest
+        shell: bash
+        run: |
+          uv run --frozen python - <<'PY'
+          import hashlib
+          import json
+          import platform
+          import subprocess
+          import zipfile
+          from datetime import UTC, datetime
+          from pathlib import Path
+
+          from omnicore.release import distribution_version, package_version, release_channel
+
+          out_dir = Path("dist/web")
+          version = distribution_version()
+          pkg_version = package_version()
+          wheel = out_dir / f"omnicore-{pkg_version}-py3-none-any.whl"
+          sdist = out_dir / f"omnicore-{pkg_version}.tar.gz"
+          for artifact in (wheel, sdist):
+              if not artifact.is_file():
+                  raise SystemExit(f"Expected artifact not found: {artifact}")
+
+          with zipfile.ZipFile(wheel) as archive:
+              names = set(archive.namelist())
+              for required in (
+                  "omnicore/web/index.html",
+                  "omnicore/web/app.js",
+                  "omnicore/web/styles.css",
+                  "omnicore/web/routes.py",
+                  "omnicore/desktop/icon.svg",
+              ):
+                  if required not in names:
+                      raise SystemExit(f"Missing required web asset in wheel: {required}")
+              meta_name = f"omnicore-{pkg_version}.dist-info/METADATA"
+              metadata = archive.read(meta_name).decode("utf-8")
+              for line in metadata.splitlines():
+                  if line.startswith("Requires-Dist:") and "pyside6" in line.lower() and "extra ==" not in line.lower():
+                      raise SystemExit(f"Unexpected non-optional Qt dependency in wheel: {line}")
+
+          def sha256_file(path: Path) -> str:
+              with path.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+          wheel_sha = sha256_file(wheel)
+          sdist_sha = sha256_file(sdist)
+          (out_dir / f"{wheel.name}.sha256").write_text(f"{wheel_sha}  {wheel.name}\n", encoding="utf-8")
+          (out_dir / f"{sdist.name}.sha256").write_text(f"{sdist_sha}  {sdist.name}\n", encoding="utf-8")
+
+          source_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          manifest = {
+              "version": version,
+              "package_version": pkg_version,
+              "channel": release_channel(),
+              "source_commit": source_commit,
+              "built_at": datetime.now(UTC).isoformat(),
+              "python": platform.python_version(),
+              "entrypoint": "omnicore",
+              "web_ui_bundled": True,
+              "desktop_qt_bundled": False,
+              "artifacts": {
+                  "wheel": {
+                      "filename": wheel.name,
+                      "size_bytes": wheel.stat().st_size,
+                      "sha256": wheel_sha,
+                  },
+                  "sdist": {
+                      "filename": sdist.name,
+                      "size_bytes": sdist.stat().st_size,
+                      "sha256": sdist_sha,
+                  },
+              },
+          }
+          (out_dir / "web-build.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(manifest, indent=2))
+          PY
+          (cd dist/web && sha256sum -c *.sha256)
+      - name: Smoke-test installed wheel in a clean temporary venv
+        shell: bash
+        run: |
+          SMOKE_VENV="$RUNNER_TEMP/web-smoke-venv"
+          SMOKE_DATA="$RUNNER_TEMP/web-smoke-data"
+          rm -rf "$SMOKE_VENV" "$SMOKE_DATA"
+          uv venv --python 3.12 "$SMOKE_VENV"
+          WHEEL_PATH=$(find dist/web -maxdepth 1 -name 'omnicore-*-py3-none-any.whl' -type f | head -n 1)
+          test -n "$WHEEL_PATH"
+          uv pip install --python "$SMOKE_VENV/bin/python" "$WHEEL_PATH"
+          if "$SMOKE_VENV/bin/python" -c 'import PySide6' 2>/dev/null; then
+            echo "ERROR: PySide6 should not be installed in the headless web venv" >&2
+            exit 1
+          fi
+          "$SMOKE_VENV/bin/python" - "$SMOKE_VENV/bin/omnicore" "$SMOKE_DATA" <<'PY'
+          import json
+          import os
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.error
+          import urllib.request
+
+          omnicore_bin, data_dir = sys.argv[1], sys.argv[2]
+          with socket.socket() as sock:
+              sock.bind(("127.0.0.1", 0))
+              port = sock.getsockname()[1]
+
+          env = {k: v for k, v in os.environ.items() if not k.startswith("OMNICORE_")}
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          base_url = f"http://127.0.0.1:{port}"
+
+          with tempfile.TemporaryFile() as log:
+              proc = subprocess.Popen(
+                  [omnicore_bin, "--host", "127.0.0.1", "--port", str(port), "--data-dir", data_dir],
+                  cwd=os.path.dirname(data_dir),
+                  env=env,
+                  stdout=log,
+                  stderr=log,
+              )
+              try:
+                  deadline = time.monotonic() + 15
+                  while time.monotonic() < deadline:
+                      if proc.poll() is not None:
+                          log.seek(0)
+                          raise RuntimeError(f"omnicore exited early:\n{log.read().decode(errors='replace')}")
+                      try:
+                          with opener.open(f"{base_url}/api/v1/health", timeout=2) as resp:
+                              if resp.status == 200:
+                                  payload = json.load(resp)
+                                  assert payload["status"] == "ok", payload
+                                  break
+                      except (urllib.error.URLError, TimeoutError):
+                          time.sleep(0.1)
+                  else:
+                      log.seek(0)
+                      raise RuntimeError(f"Timed out waiting for /api/v1/health:\n{log.read().decode(errors='replace')}")
+
+                  with opener.open(f"{base_url}/", timeout=5) as resp:
+                      assert resp.status == 200
+                      assert "text/html" in resp.headers.get("content-type", "")
+                      html = resp.read().decode("utf-8")
+                      assert "OmniCore" in html and "/ui/app.js" in html
+
+                  for asset in ("/ui/styles.css", "/ui/app.js", "/ui/icon.svg"):
+                      with opener.open(f"{base_url}{asset}", timeout=5) as resp:
+                          assert resp.status == 200, (asset, resp.status)
+
+                  print(f"PASS: wheel smoke test verified GET / and GET /api/v1/health on {base_url}")
+              finally:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait(timeout=5)
+          PY
+      - name: Upload verified web package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniCore-web-package
+          path: dist/web/*
+          if-no-files-found: error
+
+  attach-release:
+    needs: build-and-verify
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Download verified web package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: OmniCore-web-package
+          path: dist/web
+      - name: Verify release tag, checksums, and upload web assets
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          gh release view "$RELEASE_TAG" -R "$GH_REPO" --json tagName,isDraft
+          VERSION=$(jq -r .version dist/web/web-build.json)
+          WHEEL_FILE=$(jq -r .artifacts.wheel.filename dist/web/web-build.json)
+          SDIST_FILE=$(jq -r .artifacts.sdist.filename dist/web/web-build.json)
+          test "$VERSION" = "${RELEASE_TAG#v}"
+          (cd dist/web && sha256sum -c "$WHEEL_FILE.sha256" && sha256sum -c "$SDIST_FILE.sha256")
+          gh release upload "$RELEASE_TAG" -R "$GH_REPO" \
+            "dist/web/$WHEEL_FILE" \
+            "dist/web/$WHEEL_FILE.sha256" \
+            "dist/web/$SDIST_FILE" \
+            "dist/web/$SDIST_FILE.sha256" \
+            dist/web/web-build.json \
+            --clobber
+          gh release view "$RELEASE_TAG" -R "$GH_REPO" --json tagName,isDraft,assets

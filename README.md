@@ -96,6 +96,21 @@ Kolejne publiczne wydania wymagają osobnej zgody.
 - Rzeczywiste zrzuty aplikacji: [Linux](docs/images/linux-desktop.png) · [Android](docs/images/android-chat.png)
   (Android: emulator i kontrolowany backend testu interfejsu).
 
+## Uruchomienie wersji Web UI (headless, bez Qt)
+
+Wbudowany responsywny Web UI jest dołączony bezpośrednio do czystej paczki Python (`omnicore-<wersja>-py3-none-any.whl`) bez zależności desktopowych Qt/PySide6. Wymagany jest Python 3.12+:
+
+```sh
+# Jednorazowe uruchomienie z pobranego wheel (uvx):
+uvx --from ./omnicore-1.2.0-py3-none-any.whl omnicore
+
+# Lub instalacja przez pip i uruchomienie:
+pip install ./omnicore-1.2.0-py3-none-any.whl
+omnicore
+```
+
+Następnie otwórz w przeglądarce `http://127.0.0.1:8000` (sprawdzenie gotowości: `http://127.0.0.1:8000/api/v1/health`). Dla dostępu w sieci lokalnej uruchom z `--host 0.0.0.0` oraz ustaw `OMNICORE_ALLOW_REMOTE=1`, `OMNICORE_API_TOKEN` i `OMNICORE_ALLOWED_HOSTS` (szczegóły poniżej).
+
 ## Uruchomienie backendu na Linux
 
 Wymagania: Python 3.12+ i uv (weryfikowano Python 3.12.14, uv 0.12.23).
