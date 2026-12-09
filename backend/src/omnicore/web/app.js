@@ -1,5 +1,5 @@
 /**
- * OmniCore v1.1.0 Responsive Desktop & Mobile Web UI Controller
+ * OmniCore v1.2.0 Responsive Desktop & Mobile Web UI Controller
  * - Zero-framework, XSS-safe DOM updates
  * - rAF-batched token streaming (no layout thrashing or full-list re-renders)
  * - Full v1.0.0 parity (Chat, Models, HF, Agents, Hardware/CUDA, Settings) + v1.1.0 Image Studio
@@ -6552,7 +6552,7 @@ async function boot() {
       state.imageDirectories = imgDirs;
       renderImageDirectories();
     }
-    $("app-version").textContent = "v1.1.0";
+    $("app-version").textContent = "v1.2.0";
     $("app-version").title = `Backend API v${health.version}`;
     await applySettingsState(prefs);
     state.textModels = models;

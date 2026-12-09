@@ -184,6 +184,7 @@ def test_agent_controls_themes_scale_and_chat_default(desktop, qtbot):
     panel = w.agent_panel
     qtbot.waitUntil(lambda: not panel.settings_loading)
     assert panel.mode.currentData() == "chat"
+    assert panel.steps.value() == 8
     assert not panel.details.isVisible()
     panel.mode.setCurrentIndex(panel.mode.findData("agent"))
     qtbot.waitUntil(lambda: not panel.settings_saving)
