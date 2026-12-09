@@ -364,9 +364,7 @@ class AgentPanel(QWidget):
                 widget.blockSignals(True)
             self.mode.setCurrentIndex(self.mode.findData(record["mode"]))
             max_steps = record.get("max_steps")
-            self.steps.setValue(
-                DEFAULT_AGENT_MAX_STEPS if max_steps is None else max_steps
-            )
+            self.steps.setValue(DEFAULT_AGENT_MAX_STEPS if max_steps is None else max_steps)
             self.protocol.setCurrentIndex(self.protocol.findData(record["protocol"]))
             self.web_access.setChecked(bool(record.get("web_access", False)))
             for widget in (self.mode, self.steps, self.protocol, self.web_access):
