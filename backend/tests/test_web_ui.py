@@ -17,7 +17,7 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert index.headers["cache-control"] == "no-cache, must-revalidate"
     assert "/ui/styles.css" in index.text
     assert "/ui/app.js" in index.text
-    assert 'id="app-version" class="brand-version">v1.1.0<' in index.text
+    assert 'id="app-version" class="brand-version">v1.2.0<' in index.text
     assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
     assert 'rel="shortcut icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
     assert "#8b80f9" in index.text

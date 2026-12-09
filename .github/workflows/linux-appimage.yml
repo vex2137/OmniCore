@@ -2,7 +2,7 @@ name: Linux desktop and AppImage
 
 on:
   push:
-    branches: [main, feature/0.1.0-alpha]
+    branches: [main, feature/0.1.0-alpha, v1.2.0]
     tags: ['v*']
   pull_request:
     paths:

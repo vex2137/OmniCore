@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 BASE = "/api/v1/agents"
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
+DEFAULT_AGENT_MAX_STEPS = 8
 
 
 class AgentPanel(QWidget):
@@ -71,7 +72,7 @@ class AgentPanel(QWidget):
         self.steps_label = QLabel(main.tr("agent_steps_label"))
         self.steps = QSpinBox()
         self.steps.setRange(1, 32)
-        self.steps.setValue(8)
+        self.steps.setValue(DEFAULT_AGENT_MAX_STEPS)
         self.steps.setToolTip(main.tr("agent_step_count"))
         self.protocol_label = QLabel(main.tr("agent_protocol_label"))
         self.protocol = QComboBox()
@@ -362,7 +363,8 @@ class AgentPanel(QWidget):
             for widget in (self.mode, self.steps, self.protocol, self.web_access):
                 widget.blockSignals(True)
             self.mode.setCurrentIndex(self.mode.findData(record["mode"]))
-            self.steps.setValue(record["max_steps"])
+            max_steps = record.get("max_steps")
+            self.steps.setValue(DEFAULT_AGENT_MAX_STEPS if max_steps is None else max_steps)
             self.protocol.setCurrentIndex(self.protocol.findData(record["protocol"]))
             self.web_access.setChecked(bool(record.get("web_access", False)))
             for widget in (self.mode, self.steps, self.protocol, self.web_access):

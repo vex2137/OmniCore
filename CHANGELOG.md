@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0
+
+- Promoted the canonical distribution version to `1.2.0` and incremented the Android `versionCode` to `14`.
+
 ## 1.1.0
 
 ### Android Native Client (UI/UX Overhaul, Streaming & v1.1 Parity)

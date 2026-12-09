@@ -1,1 +1,1 @@
-"""Built-in responsive Web UI package for OmniCore v1.1.0."""
+"""Built-in responsive Web UI package for OmniCore v1.2.0."""
