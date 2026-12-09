@@ -48,27 +48,27 @@
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
           <span class="nav-label" data-i18n="nav.images">Images</span>
         </button>
-        <button class="nav-item" data-view="videos" role="tab" aria-selected="false">
+        <button class="nav-item" data-view="videos" role="tab" aria-selected="false" title="Alt+3">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="23 7 17 12 23 17 23 7"/></svg>
           <span class="nav-label" data-i18n="nav.videos">Videos</span>
         </button>
-        <button class="nav-item" data-view="audio" role="tab" aria-selected="false">
+        <button class="nav-item" data-view="audio" role="tab" aria-selected="false" title="Alt+4">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
           <span class="nav-label" data-i18n="nav.audio">Audio</span>
         </button>
-        <button class="nav-item" data-view="models" role="tab" aria-selected="false" title="Alt+3">
+        <button class="nav-item" data-view="models" role="tab" aria-selected="false" title="Alt+5">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
           <span class="nav-label" data-i18n="nav.models">Models</span>
         </button>
-        <button class="nav-item" data-view="agents" role="tab" aria-selected="false" title="Alt+4">
+        <button class="nav-item" data-view="agents" role="tab" aria-selected="false" title="Alt+6">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
           <span class="nav-label" data-i18n="nav.agents">Agents</span>
         </button>
-        <button class="nav-item" data-view="hardware" role="tab" aria-selected="false" title="Alt+5">
+        <button class="nav-item" data-view="hardware" role="tab" aria-selected="false" title="Alt+7">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
           <span class="nav-label" data-i18n="nav.hardware">Hardware</span>
         </button>
-        <button class="nav-item" data-view="settings" role="tab" aria-selected="false" title="Alt+6">
+        <button class="nav-item" data-view="settings" role="tab" aria-selected="false" title="Alt+8">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span class="nav-label" data-i18n="nav.settings">Settings</span>
         </button>
@@ -720,9 +720,29 @@
                   <div class="field">
                     <div class="field-row-between">
                       <label for="audio-backend-select" data-i18n="audio.backend_label">Audio Backend</label>
-                      <button id="btn-refresh-audio-backends" class="btn btn-xs btn-ghost" type="button" data-i18n="audio.refresh">Refresh</button>
+                      <div class="toolbar-group">
+                        <button id="btn-toggle-audio-ext" class="btn btn-xs btn-ghost" type="button" data-i18n="audio.ext_configure">Configure URL</button>
+                        <button id="btn-refresh-audio-backends" class="btn btn-xs btn-ghost" type="button" data-i18n="audio.refresh">Refresh</button>
+                      </div>
                     </div>
                     <select id="audio-backend-select" class="select"></select>
+                  </div>
+
+                  <div id="audio-external-config-box" class="audio-ext-panel" hidden>
+                    <div class="field-row-between">
+                      <span class="section-kicker" data-i18n="audio.ext_url_title">External HTTP Endpoint</span>
+                      <span id="audio-ext-source-badge" class="mono-tag" hidden></span>
+                    </div>
+                    <div class="audio-ext-row">
+                      <input id="audio-ext-url" class="input input-sm" type="url" data-i18n-placeholder="audio.ext_url_placeholder" placeholder="http://127.0.0.1:8091/v1/audio" autocomplete="off" />
+                      <select id="audio-ext-style" class="select select-compact" aria-label="External Audio API Style">
+                        <option value="auto" data-i18n="audio.ext_style_auto">Auto</option>
+                        <option value="generic" data-i18n="audio.ext_style_generic">Generic JSON / MiniMax</option>
+                        <option value="openai" data-i18n="audio.ext_style_openai">OpenAI (/v1/audio/speech)</option>
+                      </select>
+                      <button id="btn-audio-ext-save" class="btn btn-sm btn-primary" type="button" data-i18n="audio.ext_save_test">Save &amp; Test</button>
+                    </div>
+                    <p id="audio-ext-status" class="audio-ext-status muted-text" data-i18n="audio.ext_status_unset">Not configured — enter a loopback or HTTPS audio API URL.</p>
                   </div>
 
                   <div class="field">
@@ -776,7 +796,7 @@
                     <div class="form-grid-2">
                       <div class="field">
                         <label for="audio-duration"><span data-i18n="audio.duration">Duration</span> (<span id="audio-duration-val">5.0</span>s)</label>
-                        <input id="audio-duration" class="range" type="range" min="0.5" max="60" step="0.5" value="5" />
+                        <input id="audio-duration" class="range" type="range" min="0.5" max="300" step="0.5" value="5" />
                       </div>
                       <div id="audio-bpm-field" class="field">
                         <label for="audio-bpm" data-i18n="audio.bpm">BPM (optional)</label>
@@ -1112,147 +1132,190 @@
         <!-- 6. SETTINGS VIEW -->
         <section id="view-settings" class="view view-scroll" aria-label="Settings" hidden>
           <div class="stack-lg settings-wrap">
-            <div class="card">
-              <div class="card-header">
-                <h2 data-i18n="nav.settings">Settings</h2>
-              </div>
-              <form id="settings-form" class="stack-md">
-                <div class="field">
-                  <label for="set-locale" data-i18n="settings.language">Language</label>
-                  <select id="set-locale" class="select">
-                    <option value="en-US">English (en-US)</option>
-                    <option value="pl-PL">Polski (pl-PL)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="set-theme" data-i18n="settings.theme">Theme</label>
-                  <select id="set-theme" class="select">
-                    <option value="dark" data-i18n="settings.theme_dark">Dark</option>
-                    <option value="light" data-i18n="settings.theme_light">Light</option>
-                    <option value="system" data-i18n="settings.theme_system">System</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="set-mode" data-i18n="settings.mode">Interface mode</label>
-                  <select id="set-mode" class="select">
-                    <option value="simple" data-i18n="settings.mode_simple">Simple</option>
-                    <option value="advanced" data-i18n="settings.mode_advanced">Advanced</option>
-                  </select>
-                </div>
-                <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
-              </form>
-            </div>
-
-            <div id="settings-engine-diagnostics" class="card settings-diag-card">
+            <!-- 6a. General & Localization -->
+            <div class="card settings-card">
               <div class="card-header">
                 <div>
-                  <h2>Diagnostyka i błędy (Engine Diagnostics)</h2>
-                  <p class="muted-text">Stan silnika wnioskowania, aktywne parametry i ostatnie logi stderr.</p>
-                </div>
-                <div class="diag-popover-actions">
-                  <button id="btn-diag-refresh" class="btn btn-xs btn-ghost" type="button">Odśwież</button>
-                  <button id="btn-diag-copy" class="btn btn-xs btn-ghost" type="button">Kopiuj logi</button>
-                  <button id="btn-diag-force-stop" class="btn btn-xs btn-danger" type="button">Wymuś stop</button>
+                  <h2 data-i18n="settings.general_title">General &amp; Localization</h2>
+                  <p class="muted-text" data-i18n="settings.general_desc">Choose interface language, color theme, and workspace complexity.</p>
                 </div>
               </div>
-              <div id="diag-meta-grid" class="diag-meta-grid"></div>
-              <div id="diag-error-box" class="diag-error-box" hidden></div>
-              <div class="diag-stderr-section">
-                <span class="section-kicker">Ostatnie linie stderr</span>
-                <pre id="diag-stderr-tail" class="diag-stderr-tail">(no stderr output)</pre>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-header">
-                <h2 data-i18n="settings.behavior_title">Behavior & Appearance</h2>
-              </div>
-              <form id="local-prefs-form" class="stack-md">
-                <label class="checkbox-label">
-                  <input id="set-auto-title" type="checkbox" checked />
-                  <span data-i18n="settings.auto_title">Automatically name new chats from first prompt</span>
-                </label>
-                <div class="field">
-                  <label for="set-density" data-i18n="settings.density">UI Density</label>
-                  <select id="set-density" class="select">
-                    <option value="comfortable" data-i18n="settings.density_comfortable">Comfortable</option>
-                    <option value="compact" data-i18n="settings.density_compact">Compact</option>
-                  </select>
-                </div>
-                <div class="field-row-between notify-settings-row">
-                  <label class="checkbox-label">
-                    <input id="set-notify-complete" type="checkbox" checked />
-                    <span data-i18n="settings.notify_complete">Play subtle sound & toast on generation complete</span>
-                  </label>
-                  <button id="btn-test-sound" class="btn btn-xs btn-secondary" type="button" data-i18n="settings.test_sound">Test dźwięku</button>
-                </div>
-
-                <h3 class="section-kicker" data-i18n="settings.llm_defaults_title">Default LLM Generation Parameters</h3>
-                <div class="form-grid-2">
+              <form id="settings-form" class="stack-md">
+                <div class="settings-grid-3">
                   <div class="field">
-                    <label for="set-llm-temp"><span data-i18n="settings.llm_temp">Default Temperature</span> (<span id="set-llm-temp-val">0.7</span>)</label>
-                    <input id="set-llm-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                    <label for="set-locale" data-i18n="settings.language">Language</label>
+                    <select id="set-locale" class="select">
+                      <option value="en-US">English (en-US)</option>
+                      <option value="pl-PL">Polski (pl-PL)</option>
+                    </select>
                   </div>
                   <div class="field">
-                    <label for="set-llm-max-tokens" data-i18n="settings.llm_max_tokens">Default Max Tokens</label>
-                    <input id="set-llm-max-tokens" class="input" type="number" min="64" max="131072" step="1" value="4096" />
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="set-llm-preset" data-i18n="settings.llm_preset">System Prompt Preset</label>
-                  <select id="set-llm-preset" class="select">
-                    <option value="default" data-i18n="settings.preset_default">Default (None)</option>
-                    <option value="concise" data-i18n="settings.preset_concise">Concise Assistant</option>
-                    <option value="dev" data-i18n="settings.preset_dev">Senior Developer</option>
-                    <option value="pl" data-i18n="settings.preset_pl">Polish Assistant</option>
-                    <option value="custom" data-i18n="settings.preset_custom">Custom</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="set-llm-system" data-i18n="settings.llm_system_prompt">System Prompt</label>
-                  <textarea id="set-llm-system" class="textarea" rows="2" data-i18n-placeholder="settings.llm_system_placeholder" placeholder="Optional default system instructions for new messages…"></textarea>
-                </div>
-
-                <h3 class="section-kicker" data-i18n="settings.img_defaults_title">Default Image Studio Parameters</h3>
-                <div class="form-grid-2">
-                  <div class="field">
-                    <label for="set-img-steps" data-i18n="settings.img_default_steps">Default Steps</label>
-                    <input id="set-img-steps" class="input" type="number" min="1" max="80" value="20" />
+                    <label for="set-theme" data-i18n="settings.theme">Theme</label>
+                    <select id="set-theme" class="select">
+                      <option value="dark" data-i18n="settings.theme_dark">Dark</option>
+                      <option value="light" data-i18n="settings.theme_light">Light</option>
+                      <option value="system" data-i18n="settings.theme_system">System</option>
+                    </select>
                   </div>
                   <div class="field">
-                    <label for="set-img-cfg" data-i18n="settings.img_default_cfg">Default CFG Scale</label>
-                    <input id="set-img-cfg" class="input" type="number" min="1" max="20" step="0.5" value="7.0" />
+                    <label for="set-mode" data-i18n="settings.mode">Interface mode</label>
+                    <select id="set-mode" class="select">
+                      <option value="simple" data-i18n="settings.mode_simple">Simple</option>
+                      <option value="advanced" data-i18n="settings.mode_advanced">Advanced</option>
+                    </select>
                   </div>
                 </div>
-                <div class="field-row-between">
-                  <span id="set-vram-idle-info" class="muted-text"></span>
-                  <button id="btn-open-hw-vram" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_idle_edit">Configure in Hardware</button>
+                <div class="settings-card-footer">
+                  <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
                 </div>
-
-                <div class="field">
-                  <div class="field-row-between">
-                    <span class="section-kicker" data-i18n="settings.img_dirs_title">Image Model Scan Directories</span>
-                    <button id="btn-set-manage-img-dirs" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_dirs_manage">Manage Directories</button>
-                  </div>
-                  <div id="set-img-dirs-list" class="img-dirs-bar"></div>
-                </div>
-
-                <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
               </form>
             </div>
 
-            <div class="card">
+            <!-- 6b. External Audio HTTP API -->
+            <div class="card settings-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="settings.audio_api_title">External Audio HTTP API</h2>
+                  <p class="muted-text" data-i18n="settings.audio_api_desc">Connect Audio Studio to a local runner (e.g. MiniMax Music 3.0 on http://127.0.0.1:8091/v1/audio) or remote HTTPS speech/music endpoint without evicting local GPU models.</p>
+                </div>
+                <span id="set-audio-ext-badge" class="badge badge-idle" data-i18n="audio.ext_source_env">From Environment</span>
+              </div>
+              <form id="audio-config-form" class="stack-md">
+                <div class="settings-audio-grid">
+                  <div class="field">
+                    <label for="set-audio-ext-url" data-i18n="audio.ext_url_label">External Audio API URL</label>
+                    <input id="set-audio-ext-url" class="input" type="url" data-i18n-placeholder="audio.ext_url_placeholder" placeholder="http://127.0.0.1:8091/v1/audio" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="set-audio-ext-style" data-i18n="audio.ext_style_label">API Style</label>
+                    <select id="set-audio-ext-style" class="select">
+                      <option value="auto" data-i18n="audio.ext_style_auto">Auto</option>
+                      <option value="generic" data-i18n="audio.ext_style_generic">Generic JSON / MiniMax</option>
+                      <option value="openai" data-i18n="audio.ext_style_openai">OpenAI (/v1/audio/speech)</option>
+                    </select>
+                  </div>
+                </div>
+                <label class="checkbox-label">
+                  <input id="set-audio-ext-allow-private" type="checkbox" />
+                  <span data-i18n="audio.ext_allow_private">Allow private LAN IP addresses (e.g. 192.168.x.x)</span>
+                </label>
+                <p id="set-audio-ext-status" class="audio-ext-status muted-text" data-i18n="audio.ext_status_unset">Not configured — enter a loopback or HTTPS audio API URL.</p>
+                <div class="settings-card-footer">
+                  <button id="btn-set-audio-ext-reset" class="btn btn-ghost" type="button" data-i18n="audio.ext_reset_env" hidden>Use Env Default</button>
+                  <button class="btn btn-primary" type="submit" data-i18n="audio.ext_save_test">Save &amp; Test</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- 6c. Behavior & Model Defaults -->
+            <div class="card settings-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="settings.behavior_title">Behavior &amp; Model Defaults</h2>
+                  <p class="muted-text" data-i18n="settings.behavior_desc">Personalize chat behavior, UI density, completion alerts, and default generation parameters.</p>
+                </div>
+              </div>
+              <form id="local-prefs-form" class="stack-md">
+                <div class="settings-subsection">
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="set-density" data-i18n="settings.density">UI Density</label>
+                      <select id="set-density" class="select">
+                        <option value="comfortable" data-i18n="settings.density_comfortable">Comfortable</option>
+                        <option value="compact" data-i18n="settings.density_compact">Compact</option>
+                      </select>
+                    </div>
+                    <div class="field field-align-end">
+                      <label class="checkbox-label">
+                        <input id="set-auto-title" type="checkbox" checked />
+                        <span data-i18n="settings.auto_title">Automatically name new chats from first prompt</span>
+                      </label>
+                    </div>
+                  </div>
+                  <div class="field-row-between notify-settings-row">
+                    <label class="checkbox-label">
+                      <input id="set-notify-complete" type="checkbox" checked />
+                      <span data-i18n="settings.notify_complete">Play subtle sound &amp; toast on generation complete</span>
+                    </label>
+                    <button id="btn-test-sound" class="btn btn-xs btn-secondary" type="button" data-i18n="settings.test_sound">Test sound</button>
+                  </div>
+                </div>
+
+                <div class="settings-subsection">
+                  <h3 class="section-kicker" data-i18n="settings.llm_defaults_title">Default LLM Generation Parameters</h3>
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="set-llm-temp"><span data-i18n="settings.llm_temp">Default Temperature</span> (<span id="set-llm-temp-val">0.7</span>)</label>
+                      <input id="set-llm-temp" class="range" type="range" min="0" max="2" step="0.05" value="0.7" />
+                    </div>
+                    <div class="field">
+                      <label for="set-llm-max-tokens" data-i18n="settings.llm_max_tokens">Default Max Tokens</label>
+                      <input id="set-llm-max-tokens" class="input" type="number" min="64" max="131072" step="1" value="4096" />
+                    </div>
+                  </div>
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="set-llm-preset" data-i18n="settings.llm_preset">System Prompt Preset</label>
+                      <select id="set-llm-preset" class="select">
+                        <option value="default" data-i18n="settings.preset_default">Default (None)</option>
+                        <option value="concise" data-i18n="settings.preset_concise">Concise Assistant</option>
+                        <option value="dev" data-i18n="settings.preset_dev">Senior Developer</option>
+                        <option value="pl" data-i18n="settings.preset_pl">Polish Assistant</option>
+                        <option value="custom" data-i18n="settings.preset_custom">Custom</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="set-llm-system" data-i18n="settings.llm_system_prompt">System Prompt</label>
+                      <textarea id="set-llm-system" class="textarea" rows="2" data-i18n-placeholder="settings.llm_system_placeholder" placeholder="Optional default system instructions for new messages…"></textarea>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-subsection">
+                  <h3 class="section-kicker" data-i18n="settings.img_defaults_title">Default Image Studio Parameters</h3>
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="set-img-steps" data-i18n="settings.img_default_steps">Default Steps</label>
+                      <input id="set-img-steps" class="input" type="number" min="1" max="80" value="20" />
+                    </div>
+                    <div class="field">
+                      <label for="set-img-cfg" data-i18n="settings.img_default_cfg">Default CFG Scale</label>
+                      <input id="set-img-cfg" class="input" type="number" min="1" max="20" step="0.5" value="7.0" />
+                    </div>
+                  </div>
+                  <div class="field-row-between">
+                    <span id="set-vram-idle-info" class="muted-text"></span>
+                    <button id="btn-open-hw-vram" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_idle_edit">Configure in Hardware</button>
+                  </div>
+                  <div class="field">
+                    <div class="field-row-between">
+                      <span class="section-kicker" data-i18n="settings.img_dirs_title">Image Model Scan Directories</span>
+                      <button id="btn-set-manage-img-dirs" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.img_dirs_manage">Manage Directories</button>
+                    </div>
+                    <div id="set-img-dirs-list" class="img-dirs-bar"></div>
+                  </div>
+                </div>
+
+                <div class="settings-card-footer">
+                  <button class="btn btn-primary" type="submit" data-i18n="settings.save">Save settings</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- 6d. Keyboard Shortcuts -->
+            <div class="card settings-card">
               <div class="card-header">
                 <div>
                   <h2 data-i18n="settings.shortcuts_title">Keyboard Shortcuts (Customizable)</h2>
-                  <p class="muted-text" data-i18n="settings.shortcuts_desc">Click any key binding to record a new shortcut. Press Esc to cancel.</p>
+                  <p class="muted-text" data-i18n="settings.shortcuts_desc">Click any key binding to record a new shortcut (Ctrl/Alt/Shift + key or F1–F12). Press Esc to cancel. Typing inside inputs and AltGr diacritics are never hijacked.</p>
                 </div>
                 <button id="btn-shortcuts-reset" class="btn btn-sm btn-ghost" type="button" data-i18n="settings.shortcuts_reset">Reset to Defaults</button>
               </div>
-              <div id="shortcuts-editor-list" class="shortcuts-list"></div>
+              <div id="shortcuts-editor-list" class="shortcuts-list shortcuts-grid-2"></div>
             </div>
 
-            <div class="card">
+            <!-- 6e. Remote LAN Access Token -->
+            <div class="card settings-card">
               <div class="card-header">
                 <div>
                   <h2 data-i18n="settings.token_title">Remote LAN Access Token</h2>
@@ -1264,6 +1327,27 @@
                 <button class="btn btn-primary" type="submit" data-i18n="settings.token_apply">Apply Token</button>
                 <button id="btn-clear-token" class="btn btn-ghost" type="button" data-i18n="settings.token_clear">Clear</button>
               </form>
+            </div>
+
+            <!-- 6f. Engine Diagnostics -->
+            <div id="settings-engine-diagnostics" class="card settings-card settings-diag-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="settings.diag_title">Engine Diagnostics &amp; Logs</h2>
+                  <p class="muted-text" data-i18n="settings.diag_desc">Active inference runtime status, launch parameters, and recent stderr output.</p>
+                </div>
+                <div class="diag-popover-actions">
+                  <button id="btn-diag-refresh" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.diag_refresh">Refresh</button>
+                  <button id="btn-diag-copy" class="btn btn-xs btn-ghost" type="button" data-i18n="settings.diag_copy">Copy logs</button>
+                  <button id="btn-diag-force-stop" class="btn btn-xs btn-danger" type="button" data-i18n="settings.diag_force_stop">Force stop</button>
+                </div>
+              </div>
+              <div id="diag-meta-grid" class="diag-meta-grid"></div>
+              <div id="diag-error-box" class="diag-error-box" hidden></div>
+              <div class="diag-stderr-section">
+                <span class="section-kicker" data-i18n="settings.diag_stderr_label">Recent stderr lines</span>
+                <pre id="diag-stderr-tail" class="diag-stderr-tail">(no stderr output)</pre>
+              </div>
             </div>
           </div>
         </section>

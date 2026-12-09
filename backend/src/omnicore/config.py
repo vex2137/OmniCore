@@ -134,7 +134,7 @@ class RuntimeConfig:
     audio_generation_timeout: float = 600.0
     audio_postprocess_timeout: float = 180.0
     audio_idle_unload_seconds: float = 120.0
-    audio_max_duration_seconds: float = 120.0
+    audio_max_duration_seconds: float = 300.0
     audio_external_url: str | None = None
     audio_external_api_key: str | None = field(default=None, repr=False)
     audio_external_api_style: str = "auto"
@@ -424,9 +424,13 @@ class RuntimeConfig:
                 os.environ.get("OMNICORE_AUDIO_IDLE_UNLOAD_SECONDS", "120")
             ),
             audio_max_duration_seconds=float(
-                os.environ.get("OMNICORE_AUDIO_MAX_DURATION_SECONDS", "120")
+                os.environ.get("OMNICORE_AUDIO_MAX_DURATION_SECONDS", "300")
             ),
-            audio_external_url=os.environ.get("OMNICORE_AUDIO_EXTERNAL_URL") or None,
+            audio_external_url=(
+                os.environ.get("OMNICORE_AUDIO_EXTERNAL_URL")
+                or os.environ.get("OMNICORE_AUDIO_HTTP_URL")
+                or None
+            ),
             audio_external_api_key=os.environ.get("OMNICORE_AUDIO_EXTERNAL_API_KEY") or None,
             audio_external_api_style=(
                 os.environ.get("OMNICORE_AUDIO_EXTERNAL_API_STYLE", "auto").strip().lower()

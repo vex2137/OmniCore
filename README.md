@@ -120,6 +120,8 @@ Następnie otwórz w przeglądarce `http://127.0.0.1:8000` (sprawdzenie gotowoś
 
 Wbudowane **Audio Studio** (TTS, SFX i generowanie muzyki/ambient) obsługuje zarówno lokalne narzędzia CLI (`OMNICORE_AUDIO_CLI`, `OMNICORE_AUDIO_RUNNER=piper|kokoro|bark|audiocraft|musicgen|generic` lub `OMNICORE_AUDIO_COMMAND_TEMPLATE`), jak i zewnętrzne API HTTP zgodne z OpenAI `/v1/audio/speech` lub generycznym JSON (`OMNICORE_AUDIO_EXTERNAL_URL`, `OMNICORE_AUDIO_EXTERNAL_API_KEY`, bez zwalniania lokalnego VRAM). Dostępne endpointy: `GET /api/v1/audio/capabilities`, `POST/GET/DELETE /api/v1/audio/jobs`, `POST /api/v1/audio/jobs/{id}/cancel`, `GET /api/v1/audio/jobs/{id}/file` (z obsługą nagłówka `Range` i formatami `wav`/`mp3`/`ogg`/`flac`, opcjonalnie przez `ffmpeg` z bezpiecznym fallbackiem WAV) oraz strumień SSE `GET /api/v1/audio/events`.
 
+Dla lokalnego **MiniMax Music 3.0** (`MiniMaxAI/MiniMax-Music3`, 8 GB VRAM z layer-streamingiem przez izolowany runner w `/home/lunex/Projekty/minimax-music3-runner` bez ciężkich zależności w paczce `omnicore`) dostępny jest preset `minimax_music_3` (44,1 kHz stereo WAV, domyślnie 30 s, limit do 300 s) oraz skrypt pomocniczy `scripts/run_minimax_music3.sh`.
+
 ## Uruchomienie backendu na Linux
 
 Wymagania: Python 3.12+ i uv (weryfikowano Python 3.12.14, uv 0.12.23).

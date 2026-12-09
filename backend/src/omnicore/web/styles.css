@@ -2961,7 +2961,95 @@ body {
 }
 
 .settings-wrap {
-  max-width: 720px;
+  max-width: 960px;
+  gap: 18px;
+  padding-bottom: 24px;
+}
+
+.settings-card {
+  padding: 20px 22px;
+  gap: 14px;
+}
+
+.settings-card .card-header {
+  align-items: flex-start;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.settings-audio-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.settings-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-subsection:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.settings-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.audio-ext-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+}
+
+.audio-ext-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.audio-ext-row .input {
+  flex: 1 1 200px;
+}
+
+.audio-ext-row .select-compact {
+  flex: 0 1 180px;
+}
+
+.audio-ext-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.audio-ext-status.status-ok {
+  color: var(--success, #22c55e);
+}
+
+.audio-ext-status.status-err {
+  color: var(--danger, #f87171);
 }
 
 .field {
@@ -3452,7 +3540,13 @@ body.density-compact .message-bubble {
 .shortcuts-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+}
+
+.shortcuts-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
 }
 
 .shortcut-row {
@@ -3460,29 +3554,38 @@ body.density-compact .message-bubble {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 10px;
+  padding: 9px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-input);
-  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .shortcut-action-label {
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .shortcut-key-btn {
-  min-width: 120px;
-  min-height: 36px;
+  flex: 0 0 auto;
+  min-width: 112px;
+  min-height: 34px;
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
+  text-align: center;
   cursor: pointer;
+}
+
+.shortcut-key-btn:hover {
+  border-color: var(--accent);
 }
 
 .shortcut-key-btn.recording {
@@ -3987,8 +4090,14 @@ kbd {
   .card {
     padding: 12px;
   }
-  .form-grid-2 {
+  .form-grid-2,
+  .settings-grid-3,
+  .settings-audio-grid,
+  .shortcuts-grid-2 {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-card {
+    padding: 14px;
   }
   .preset-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

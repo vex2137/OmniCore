@@ -167,6 +167,21 @@ AUDIO_PRESETS: tuple[AudioPreset, ...] = (
         recommended_offload_to_cpu=True,
         recommended_low_vram=True,
     ),
+    AudioPreset(
+        id="minimax_music_3",
+        label="MiniMax Music 3.0 (30s · 44.1 kHz Stereo · 8 GB Layer-Streaming)",
+        mode="music",
+        vram_tier="8gb_max",
+        output_format="wav",
+        sample_rate=44100,
+        channels=2,
+        duration_seconds=30.0,
+        bpm=96,
+        style_tags="acoustic pop, warm vocals, fingerpicked guitar, piano",
+        recommended_device="cuda",
+        recommended_offload_to_cpu=True,
+        recommended_low_vram=True,
+    ),
 )
 
 AUDIO_PRESET_MAP: dict[str, AudioPreset] = {preset.id: preset for preset in AUDIO_PRESETS}
@@ -191,7 +206,7 @@ class AudioParameters(WireModel):
         pattern=r"^[a-zA-Z0-9_-]+$",
     )
     pitch: float = Field(default=0.0, ge=-12.0, le=12.0)
-    duration_seconds: float = Field(default=5.0, ge=0.5, le=120.0)
+    duration_seconds: float = Field(default=5.0, ge=0.5, le=300.0)
     bpm: int | None = Field(default=None, ge=30, le=260)
     style_tags: str = Field(default="", max_length=512)
     guidance_scale: float = Field(default=3.5, ge=1.0, le=20.0)
@@ -253,7 +268,24 @@ class AudioBackendStatus(WireModel):
     cuda_supported: bool = False
     default_model: str | None = None
     error_code: str | None = None
+    error_detail: str | None = None
     info: BackendInfo
+
+
+class AudioExternalConfigUpdate(WireModel):
+    external_url: str | None = Field(default=None, max_length=2048)
+    api_style: AudioExternalApiStyle = "auto"
+    allow_private_network: bool = False
+    reset_to_env: bool = False
+
+
+class AudioExternalConfigResponse(WireModel):
+    external_url: str | None = None
+    api_style: AudioExternalApiStyle = "auto"
+    allow_private_network: bool = False
+    source: Literal["saved", "env", "none"] = "none"
+    env_external_url: str | None = None
+    status: AudioBackendStatus | None = None
 
 
 class AudioCapabilitiesResponse(WireModel):
@@ -263,7 +295,7 @@ class AudioCapabilitiesResponse(WireModel):
     ffmpeg_available: bool = False
     ffmpeg_path: str | None = None
     media_dir: str
-    max_duration_seconds: float = 120.0
+    max_duration_seconds: float = 300.0
     backends: list[AudioBackendStatus] = Field(default_factory=list)
     presets: list[AudioPreset] = Field(default_factory=lambda: list(AUDIO_PRESETS))
 
@@ -298,6 +330,7 @@ class AudioJobRecord(WireModel):
     postprocess_fallback: bool = False
     sequence: int = 0
     error_code: str | None = None
+    error_detail: str | None = None
     created_at: str
     updated_at: str
 

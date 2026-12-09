@@ -333,6 +333,10 @@ export class OmniClient {
 
   // Audio Generation (TTS, SFX, Music)
   audioCapabilities() { return this.request("/api/v1/audio/capabilities"); }
+  getAudioConfig() { return this.request("/api/v1/audio/config"); }
+  saveAudioConfig(body) {
+    return this.request("/api/v1/audio/config", { method: "PUT", body });
+  }
   submitAudioJob(body) {
     return this.request("/api/v1/audio/jobs", { method: "POST", body });
   }

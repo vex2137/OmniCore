@@ -53,10 +53,12 @@ const DEFAULT_SHORTCUTS = {
   toggle_sidebar: "Ctrl+B",
   view_chat: "Alt+1",
   view_images: "Alt+2",
-  view_models: "Alt+3",
-  view_agents: "Alt+4",
-  view_hardware: "Alt+5",
-  view_settings: "Alt+6",
+  view_videos: "Alt+3",
+  view_audio: "Alt+4",
+  view_models: "Alt+5",
+  view_agents: "Alt+6",
+  view_hardware: "Alt+7",
+  view_settings: "Alt+8",
   generate_image: "Ctrl+Enter",
   free_vram: "Alt+V",
   toggle_theme: "Alt+T",
@@ -70,6 +72,8 @@ const SHORTCUT_META = [
   { id: "toggle_sidebar", labelKey: "settings.shortcut_sidebar" },
   { id: "view_chat", labelKey: "settings.shortcut_view_chat" },
   { id: "view_images", labelKey: "settings.shortcut_view_images" },
+  { id: "view_videos", labelKey: "settings.shortcut_view_videos" },
+  { id: "view_audio", labelKey: "settings.shortcut_view_audio" },
   { id: "view_models", labelKey: "settings.shortcut_view_models" },
   { id: "view_agents", labelKey: "settings.shortcut_view_agents" },
   { id: "view_hardware", labelKey: "settings.shortcut_view_hardware" },
@@ -79,6 +83,47 @@ const SHORTCUT_META = [
   { id: "toggle_theme", labelKey: "settings.shortcut_toggle_theme" },
   { id: "open_help", labelKey: "settings.shortcut_open_help" },
 ];
+
+const SHORTCUT_VIEW_MAP = {
+  view_chat: "chat",
+  view_images: "images",
+  view_videos: "videos",
+  view_audio: "audio",
+  view_models: "models",
+  view_agents: "agents",
+  view_hardware: "hardware",
+  view_settings: "settings",
+};
+
+function loadShortcutsStorage() {
+  try {
+    const raw = localStorage.getItem(SHORTCUTS_KEY);
+    if (!raw) return { ...DEFAULT_SHORTCUTS };
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== "object") return { ...DEFAULT_SHORTCUTS };
+    const merged = { ...DEFAULT_SHORTCUTS, ...saved };
+    // Migrate legacy 6-tab default Alt+3..Alt+6 bindings when Videos/Audio were added
+    if (
+      saved.view_videos === undefined &&
+      saved.view_audio === undefined &&
+      saved.view_models === "Alt+3" &&
+      saved.view_agents === "Alt+4" &&
+      saved.view_hardware === "Alt+5" &&
+      saved.view_settings === "Alt+6"
+    ) {
+      merged.view_videos = DEFAULT_SHORTCUTS.view_videos;
+      merged.view_audio = DEFAULT_SHORTCUTS.view_audio;
+      merged.view_models = DEFAULT_SHORTCUTS.view_models;
+      merged.view_agents = DEFAULT_SHORTCUTS.view_agents;
+      merged.view_hardware = DEFAULT_SHORTCUTS.view_hardware;
+      merged.view_settings = DEFAULT_SHORTCUTS.view_settings;
+      saveJsonStorage(SHORTCUTS_KEY, merged);
+    }
+    return merged;
+  } catch {
+    return { ...DEFAULT_SHORTCUTS };
+  }
+}
 
 function loadJsonStorage(key, fallback) {
   try {
@@ -144,7 +189,7 @@ const state = {
   view: "chat",
   preferences: { locale: "en-US", theme: "dark", mode: "simple" },
   localPrefs: loadJsonStorage(LOCAL_PREFS_KEY, DEFAULT_LOCAL_PREFS),
-  shortcuts: loadJsonStorage(SHORTCUTS_KEY, DEFAULT_SHORTCUTS),
+  shortcuts: loadShortcutsStorage(),
   recordingShortcutId: null,
   dismissedDownloads: loadDismissedDownloads(),
   hfRepos: [],
@@ -222,6 +267,8 @@ const state = {
   activeVideoJobId: null,
   activeVideoStreamAbort: null,
   audioCapabilities: null,
+  audioConfig: null,
+  audioExtBoxExpanded: false,
   audioJobs: [],
   audioMode: "tts",
   activeAudioJobId: null,
@@ -824,7 +871,10 @@ function setView(viewName) {
   if (viewName === "models") refreshModelsView();
   if (viewName === "agents") refreshAgentsView();
   if (viewName === "hardware") refreshHardwareView();
-  if (viewName === "settings") refreshEngineDiagnostics();
+  if (viewName === "settings") {
+    refreshEngineDiagnostics();
+    refreshAudioConfig();
+  }
 }
 
 function openDrawer() {
@@ -858,17 +908,82 @@ function setupViewportAndKeyboard() {
   }
 }
 
+function isEditableTarget(target) {
+  if (!target || !(target instanceof Element)) return false;
+  const tag = (target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest("[contenteditable='true'], [contenteditable='']"));
+}
+
+function isAltGrEvent(e) {
+  if (typeof e.getModifierState === "function" && e.getModifierState("AltGraph")) {
+    return true;
+  }
+  // On Windows/X11, AltGr can surface as Ctrl+Alt producing a non-ASCII character (e.g. Polish ć/ą/ę/ł)
+  if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey && e.key && e.key.length === 1) {
+    if (!/^[a-zA-Z0-9/\\[\];',.`\-=]$/.test(e.key)) return true;
+  }
+  return false;
+}
+
 function normalizeKeyCombo(e) {
-  if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return null;
+  if (e.isComposing || e.key === "Process" || isAltGrEvent(e)) return null;
+  if (["Control", "Shift", "Alt", "Meta", "AltGraph", "Dead"].includes(e.key)) return null;
   const parts = [];
   if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
   let key = e.key;
+  const hasPrimaryMod = e.ctrlKey || e.metaKey || e.altKey;
+  if (hasPrimaryMod && typeof e.code === "string") {
+    if (/^Digit[0-9]$/.test(e.code)) {
+      key = e.code.slice(5);
+    } else if (/^Key[A-Z]$/.test(e.code)) {
+      key = e.code.slice(3);
+    } else if (e.code === "Slash") {
+      key = "/";
+    }
+  }
   if (key === " ") key = "Space";
   else if (key.length === 1) key = key.toUpperCase();
   parts.push(key);
   return parts.join("+");
+}
+
+function isValidRecordedShortcut(combo) {
+  if (!combo) return false;
+  const parts = combo.split("+");
+  const key = parts[parts.length - 1];
+  const hasCtrlOrAlt = parts.includes("Ctrl") || parts.includes("Alt");
+  if (hasCtrlOrAlt) return true;
+  return /^F([1-9]|1[0-2])$/.test(key);
+}
+
+function syncShortcutTooltips() {
+  for (const [actionId, viewName] of Object.entries(SHORTCUT_VIEW_MAP)) {
+    const key = state.shortcuts[actionId] || DEFAULT_SHORTCUTS[actionId];
+    const navBtn = document.querySelector(`.nav-item[data-view="${viewName}"]`);
+    if (navBtn) {
+      const label = i18n.t(`nav.${viewName}`);
+      navBtn.title = `${label} (${key})`;
+    }
+  }
+  const newChatBtn = $("btn-new-chat");
+  if (newChatBtn) {
+    const key = state.shortcuts.new_chat || DEFAULT_SHORTCUTS.new_chat;
+    newChatBtn.title = `${i18n.t("settings.shortcut_new_chat")} (${key})`;
+  }
+  const collapseBtn = $("btn-collapse-sidebar");
+  if (collapseBtn) {
+    const key = state.shortcuts.toggle_sidebar || DEFAULT_SHORTCUTS.toggle_sidebar;
+    collapseBtn.title = `${i18n.t("settings.shortcut_sidebar")} (${key})`;
+  }
+  const helpBtn = $("btn-shortcuts-help");
+  if (helpBtn) {
+    const key = state.shortcuts.open_help || DEFAULT_SHORTCUTS.open_help;
+    helpBtn.title = `${i18n.t("settings.shortcut_open_help")} (${key})`;
+  }
 }
 
 function renderShortcutsLists() {
@@ -919,6 +1034,7 @@ function renderShortcutsLists() {
       );
     }
   }
+  syncShortcutTooltips();
 }
 
 function openShortcutsModal() {
@@ -952,6 +1068,8 @@ async function runShortcutAction(actionId) {
       break;
     case "view_chat": setView("chat"); break;
     case "view_images": setView("images"); break;
+    case "view_videos": setView("videos"); break;
+    case "view_audio": setView("audio"); break;
     case "view_models": setView("models"); break;
     case "view_agents": setView("agents"); break;
     case "view_hardware": setView("hardware"); break;
@@ -996,6 +1114,10 @@ function setupKeyboardShortcuts() {
       }
       const combo = normalizeKeyCombo(e);
       if (!combo) return;
+      if (!isValidRecordedShortcut(combo)) {
+        toast(i18n.t("settings.shortcuts_invalid_modifier"), "error");
+        return;
+      }
       const conflictEntry = SHORTCUT_META.find(
         (m) => m.id !== state.recordingShortcutId && (state.shortcuts[m.id] || DEFAULT_SHORTCUTS[m.id]) === combo
       );
@@ -1028,8 +1150,7 @@ function setupKeyboardShortcuts() {
       return;
     }
 
-    const activeTag = (document.activeElement?.tagName || "").toLowerCase();
-    const inEditable = activeTag === "input" || activeTag === "textarea" || activeTag === "select";
+    const inEditable = isEditableTarget(e.target) || isEditableTarget(document.activeElement);
 
     if (!inEditable && e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -1040,22 +1161,38 @@ function setupKeyboardShortcuts() {
     const combo = normalizeKeyCombo(e);
     if (!combo) return;
 
-    // When inside an input/textarea, only fire modifier-based shortcuts
-    if (inEditable && !e.ctrlKey && !e.metaKey && !e.altKey) return;
+    // Never hijack typing inside inputs/textareas/selects/contenteditable.
+    // Only allow explicit studio submit (Ctrl+Enter) and stop_gen (when active) while editing.
+    const editableAllowed = new Set(["generate_image", "stop_gen"]);
 
     for (const item of SHORTCUT_META) {
       const bound = state.shortcuts[item.id] || DEFAULT_SHORTCUTS[item.id];
-      if (bound === combo) {
+      if (bound !== combo) continue;
+      if (inEditable) {
+        if (!editableAllowed.has(item.id)) return;
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
         if (
-          item.id === "generate_image" &&
-          state.view !== "images" &&
-          state.view !== "videos" &&
-          state.view !== "audio"
-        ) continue;
-        e.preventDefault();
-        runShortcutAction(item.id);
-        return;
+          item.id === "stop_gen" &&
+          !state.activeTextJobId &&
+          !state.activeAgentRunId &&
+          !state.activeImageJobId &&
+          !state.activeVideoJobId &&
+          !state.activeAudioJobId
+        ) {
+          return;
+        }
       }
+      if (
+        item.id === "generate_image" &&
+        state.view !== "images" &&
+        state.view !== "videos" &&
+        state.view !== "audio"
+      ) {
+        continue;
+      }
+      e.preventDefault();
+      runShortcutAction(item.id);
+      return;
     }
   });
 }
@@ -5088,6 +5225,9 @@ function renderAudioProgress(job) {
   let statusText;
   if (job.state === "failed") {
     statusText = i18n.t("audio.state_failed", { code: job.error_code || "error" });
+    if (job.error_detail) {
+      statusText = `${statusText} — ${job.error_detail}`;
+    }
   } else if (job.state === "queued") {
     statusText = i18n.t("audio.state_queued");
   } else if (job.state === "running") {
@@ -5132,7 +5272,10 @@ function renderAudioProgress(job) {
       loadAudioInFeaturedPlayer(job);
       loadAudioHistory();
     } else if (job.state === "failed") {
-      toast(i18n.t("audio.state_failed", { code: job.error_code || "unknown" }), "error");
+      const failMsg = job.error_detail
+        ? `${i18n.t("audio.state_failed", { code: job.error_code || "unknown" })}: ${job.error_detail}`
+        : i18n.t("audio.state_failed", { code: job.error_code || "unknown" });
+      toast(failMsg, "error");
       loadAudioHistory();
     } else if (job.state === "cancelled") {
       toast(i18n.t("audio.cancelled_toast"));
@@ -5246,6 +5389,9 @@ async function loadAudioHistory() {
         ]),
         el("div", { class: "audio-meta-row" }, formatAudioMetaPills(job)),
       ];
+      if (job.state === "failed" && job.error_detail) {
+        children.push(el("p", { class: "audio-ext-status status-err", text: job.error_detail }));
+      }
 
       if (job.state === "completed" && job.audio_url) {
         const inlineAudio = el("audio", {
@@ -5359,20 +5505,141 @@ async function loadAudioHistory() {
   }
 }
 
+function syncAudioConfigUI(cfg) {
+  if (!cfg) return;
+  state.audioConfig = cfg;
+  const urlVal = cfg.external_url || "";
+  const styleVal = cfg.api_style || "auto";
+  const allowPriv = Boolean(cfg.allow_private_network);
+  const status = cfg.status || null;
+
+  if ($("audio-ext-url") && document.activeElement !== $("audio-ext-url")) {
+    $("audio-ext-url").value = urlVal;
+  }
+  if ($("audio-ext-style")) $("audio-ext-style").value = styleVal;
+  if ($("set-audio-ext-url") && document.activeElement !== $("set-audio-ext-url")) {
+    $("set-audio-ext-url").value = urlVal;
+  }
+  if ($("set-audio-ext-style")) $("set-audio-ext-style").value = styleVal;
+  if ($("set-audio-ext-allow-private")) $("set-audio-ext-allow-private").checked = allowPriv;
+
+  const sourceLabel =
+    cfg.source === "saved"
+      ? i18n.t("audio.ext_source_saved")
+      : cfg.source === "env"
+        ? i18n.t("audio.ext_source_env")
+        : "";
+  if ($("audio-ext-source-badge")) {
+    $("audio-ext-source-badge").textContent = sourceLabel;
+    $("audio-ext-source-badge").hidden = !sourceLabel;
+  }
+  if ($("set-audio-ext-badge")) {
+    $("set-audio-ext-badge").textContent = sourceLabel || i18n.t("audio.ext_status_unset");
+    $("set-audio-ext-badge").className = status?.available
+      ? "badge badge-active"
+      : urlVal
+        ? "badge badge-error"
+        : "badge badge-idle";
+  }
+  if ($("btn-set-audio-ext-reset")) {
+    $("btn-set-audio-ext-reset").hidden = !(cfg.source === "saved" && cfg.env_external_url);
+  }
+
+  let statusText = i18n.t("audio.ext_status_unset");
+  let statusClass = "audio-ext-status muted-text";
+  if (urlVal) {
+    if (status?.available) {
+      statusText = i18n.t("audio.ext_status_ready", { url: urlVal });
+      statusClass = "audio-ext-status status-ok";
+    } else {
+      const detail = status?.error_detail || status?.error_code || "unreachable";
+      statusText = i18n.t("audio.ext_status_offline", { detail });
+      statusClass = "audio-ext-status status-err";
+    }
+  }
+  for (const id of ["audio-ext-status", "set-audio-ext-status"]) {
+    const node = $(id);
+    if (node) {
+      node.textContent = statusText;
+      node.className = statusClass;
+    }
+  }
+  syncAudioExtPanelVisibility();
+}
+
+function syncAudioExtPanelVisibility() {
+  const box = $("audio-external-config-box");
+  if (!box) return;
+  const selVal = $("audio-backend-select")?.value || "";
+  const available = (state.audioCapabilities?.backends || []).filter((b) => b.available);
+  const shouldShow =
+    state.audioExtBoxExpanded || selVal === "external-http" || available.length === 0;
+  box.hidden = !shouldShow;
+}
+
+async function refreshAudioConfig() {
+  try {
+    const cfg = await api.getAudioConfig();
+    syncAudioConfigUI(cfg);
+  } catch {
+    // Ignore when auth is pending
+  }
+}
+
+async function saveExternalAudioConfigFrom({ url, apiStyle, allowPrivate, resetToEnv = false }) {
+  try {
+    const body = resetToEnv
+      ? { reset_to_env: true }
+      : {
+          external_url: (url || "").trim() || null,
+          api_style: apiStyle || "auto",
+          allow_private_network: Boolean(allowPrivate),
+        };
+    const saved = await api.saveAudioConfig(body);
+    syncAudioConfigUI(saved);
+    if (saved.status?.available) {
+      toast(i18n.t("audio.ext_saved_ready"), "success");
+    } else if (saved.external_url) {
+      const detail = saved.status?.error_detail;
+      toast(
+        detail
+          ? `${i18n.t("audio.ext_saved_offline")} (${detail})`
+          : i18n.t("audio.ext_saved_offline"),
+        "error"
+      );
+    } else {
+      toast(i18n.t("settings.local_saved"), "success");
+    }
+    if (state.view === "audio") {
+      await refreshAudioView();
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
 async function refreshAudioView() {
   try {
-    const info = await api.audioCapabilities();
+    const [info, audioCfg] = await Promise.all([
+      api.audioCapabilities(),
+      api.getAudioConfig().catch(() => null),
+    ]);
     state.audioCapabilities = info;
 
     const available = (info.backends || []).filter((b) => b.available);
+    const extBackend = (info.backends || []).find((b) => b.id === "external-http");
     const sub = $("audio-engine-subtitle");
     if (sub) {
-      sub.textContent = available.length
-        ? i18n.t("audio.backend_ready", {
-            count: available.length,
-            name: info.default_backend || available[0].id,
-          })
-        : i18n.t("audio.backend_missing");
+      if (available.length) {
+        sub.textContent = i18n.t("audio.backend_ready", {
+          count: available.length,
+          name: info.default_backend || available[0].id,
+        });
+      } else if (extBackend?.endpoint && extBackend?.error_detail) {
+        sub.textContent = i18n.t("audio.ext_status_offline", { detail: extBackend.error_detail });
+      } else {
+        sub.textContent = i18n.t("audio.backend_missing");
+      }
     }
 
     const ffBadge = $("audio-ffmpeg-badge");
@@ -5414,7 +5681,15 @@ async function refreshAudioView() {
         sel.append(el("option", { value: "", text: i18n.t("audio.backend_none") }));
       } else if (prev && info.backends.some((b) => b.id === prev)) {
         sel.value = prev;
+      } else if (!available.length && extBackend) {
+        sel.value = "external-http";
       }
+    }
+
+    if (audioCfg) {
+      syncAudioConfigUI(audioCfg);
+    } else {
+      syncAudioExtPanelVisibility();
     }
 
     setAudioMode(state.audioMode || "tts");
@@ -5995,6 +6270,8 @@ async function applySettingsState(prefs) {
   updateRuntimeVramEstimate(false);
   updateImagePresetsHeader();
   renderImageDirectories();
+  renderShortcutsLists();
+  if (state.audioConfig) syncAudioConfigUI(state.audioConfig);
   if (!$("chat-model-drawer").hidden) renderDrawerModelList();
   renderShortcutsLists();
   updateResolutionReadout();
@@ -6238,7 +6515,8 @@ function bindEvents() {
   $("conv-search").addEventListener("input", renderConversationList);
   $("chat-form").addEventListener("submit", handleChatSubmit);
   $("chat-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       $("chat-form").requestSubmit();
     }
@@ -6646,14 +6924,8 @@ function bindEvents() {
     }
   });
 
-  // Image Generation
+  // Image Generation (Ctrl+Enter is handled centrally in setupKeyboardShortcuts to avoid double-submit)
   $("image-form").addEventListener("submit", handleImageSubmit);
-  $("img-prompt").addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      $("image-form").requestSubmit();
-    }
-  });
   $("img-steps").addEventListener("input", (e) => ($("img-steps-val").textContent = e.target.value));
   $("img-cfg").addEventListener("input", (e) => ($("img-cfg-val").textContent = Number(e.target.value).toFixed(1)));
   $("img-width").addEventListener("input", updateResolutionReadout);
@@ -6821,6 +7093,27 @@ function bindEvents() {
       }
     });
     $("btn-refresh-audio-backends").addEventListener("click", refreshAudioView);
+    $("audio-backend-select")?.addEventListener("change", syncAudioExtPanelVisibility);
+    $("btn-toggle-audio-ext")?.addEventListener("click", () => {
+      state.audioExtBoxExpanded = !state.audioExtBoxExpanded;
+      syncAudioExtPanelVisibility();
+      if (!$("audio-external-config-box")?.hidden) {
+        $("audio-ext-url")?.focus();
+      }
+    });
+    $("btn-audio-ext-save")?.addEventListener("click", () => {
+      saveExternalAudioConfigFrom({
+        url: $("audio-ext-url")?.value || "",
+        apiStyle: $("audio-ext-style")?.value || "auto",
+        allowPrivate: state.audioConfig?.allow_private_network ?? false,
+      });
+    });
+    $("audio-ext-url")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        $("btn-audio-ext-save")?.click();
+      }
+    });
     $("audio-history-mode-filter").addEventListener("change", loadAudioHistory);
     $("audio-history-search").addEventListener("input", loadAudioHistory);
 
@@ -7128,6 +7421,18 @@ function bindEvents() {
   });
 
   // Settings & Auth Token
+  $("audio-config-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await saveExternalAudioConfigFrom({
+      url: $("set-audio-ext-url")?.value || "",
+      apiStyle: $("set-audio-ext-style")?.value || "auto",
+      allowPrivate: Boolean($("set-audio-ext-allow-private")?.checked),
+    });
+  });
+  $("btn-set-audio-ext-reset")?.addEventListener("click", async () => {
+    await saveExternalAudioConfigFrom({ resetToEnv: true });
+  });
+
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {

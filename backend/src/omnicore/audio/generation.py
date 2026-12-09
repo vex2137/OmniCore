@@ -354,6 +354,7 @@ class AudioGenerationManager:
             record.state = "cancelled"
             record.phase = "cancelled"
             record.error_code = None
+            record.error_detail = None
             if started is not None:
                 record.elapsed_seconds = round(time.monotonic() - started, 3)
             if self._active_job_id == job_id:
@@ -372,6 +373,7 @@ class AudioGenerationManager:
             record.state = "failed"
             record.phase = "failed"
             record.error_code = exc.code
+            record.error_detail = exc.detail
             if started is not None:
                 record.elapsed_seconds = round(time.monotonic() - started, 3)
             if final_output is not None:
@@ -380,11 +382,12 @@ class AudioGenerationManager:
                 sidecar_path.unlink(missing_ok=True)
             await self._persist(record)
             self._log_job_telemetry(record)
-        except Exception:
+        except Exception as exc:
             logger.exception("Unexpected error in audio generation job %s", job_id)
             record.state = "failed"
             record.phase = "failed"
             record.error_code = "audio_generation_failed"
+            record.error_detail = str(exc)[:300] or None
             if started is not None:
                 record.elapsed_seconds = round(time.monotonic() - started, 3)
             if final_output is not None:

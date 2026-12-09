@@ -384,6 +384,16 @@ def test_web_ui_audio_studio_shell_assets_and_i18n_parity(client):
         'data-audio-mode="sfx"',
         'data-audio-mode="music"',
         'id="audio-backend-select"',
+        'id="audio-external-config-box"',
+        'id="audio-ext-url"',
+        'id="audio-ext-style"',
+        'id="btn-audio-ext-save"',
+        'id="audio-config-form"',
+        'id="set-audio-ext-url"',
+        'id="set-audio-ext-style"',
+        'id="set-audio-ext-allow-private"',
+        'data-i18n="settings.diag_title"',
+        'class="shortcuts-list shortcuts-grid-2"',
         'id="audio-format"',
         'id="audio-progress-bar"',
         'id="audio-featured-player"',
@@ -391,16 +401,24 @@ def test_web_ui_audio_studio_shell_assets_and_i18n_parity(client):
         'id="audio-history-list"',
     ):
         assert marker in index.text
+    assert "Diagnostyka i błędy" not in index.text
 
     api_js = client.get("/ui/api.js")
     assert api_js.status_code == 200
     assert "/api/v1/audio/capabilities" in api_js.text
+    assert "/api/v1/audio/config" in api_js.text
     assert "/api/v1/audio/jobs" in api_js.text
 
     app_js = client.get("/ui/app.js")
     assert app_js.status_code == 200
     assert "/api/v1/audio/events?job_id=" in app_js.text
     assert "loadAudioInFeaturedPlayer" in app_js.text
+    assert "isEditableTarget" in app_js.text
+    assert "isAltGrEvent" in app_js.text
+    assert "syncShortcutTooltips" in app_js.text
+    assert 'view_videos: "Alt+3"' in app_js.text
+    assert 'view_audio: "Alt+4"' in app_js.text
+    assert 'view_settings: "Alt+8"' in app_js.text
 
     i18n_js = client.get("/ui/i18n.js")
     assert i18n_js.status_code == 200
@@ -412,6 +430,11 @@ def test_web_ui_audio_studio_shell_assets_and_i18n_parity(client):
     assert "nav.audio" in en_keys
     assert "audio.title" in en_keys
     assert "audio.mode_music" in en_keys
+    assert "audio.ext_url_label" in en_keys
+    assert "settings.audio_api_title" in en_keys
+    assert "settings.shortcut_view_audio" in en_keys
+    assert "settings.shortcut_view_videos" in en_keys
+    assert "settings.diag_title" in en_keys
 
     caps = client.get("/api/v1/audio/capabilities")
     assert caps.status_code == 200
@@ -419,3 +442,7 @@ def test_web_ui_audio_studio_shell_assets_and_i18n_parity(client):
     assert body["modes"] == ["tts", "sfx", "music"]
     assert body["formats"] == ["wav", "mp3", "ogg", "flac"]
     assert len(body["presets"]) >= 6
+
+    cfg = client.get("/api/v1/audio/config")
+    assert cfg.status_code == 200
+    assert "external_url" in cfg.json()

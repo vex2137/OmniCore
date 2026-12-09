@@ -24,7 +24,10 @@ from pydantic import ValidationError
 
 from omnicore.app import create_app
 from omnicore.audio.backends import (
+    AudioGenerationContext,
     ExternalHttpAudioBackend,
+    LocalSubprocessAudioBackend,
+    is_valid_audio_cli_help,
     parse_audio_progress,
     validate_command_template,
     validate_external_audio_url,
@@ -814,3 +817,206 @@ def test_audio_store_concurrent_writes_and_restart_interruption(tmp_path):
     for job in store.jobs():
         assert job.state == "interrupted"
         assert job.error_code == "backend_restarted"
+
+
+def test_minimax_music3_preset_and_external_timeout_wiring(tmp_path):
+    presets = {preset.id: preset for preset in AUDIO_PRESETS}
+    assert "minimax_music_3" in presets
+    mm3 = presets["minimax_music_3"]
+    assert mm3.mode == "music"
+    assert mm3.vram_tier == "8gb_max"
+    assert mm3.output_format == "wav"
+    assert mm3.sample_rate == 44100
+    assert mm3.channels == 2
+    assert mm3.duration_seconds == 30.0
+    assert mm3.recommended_offload_to_cpu is True
+    assert mm3.recommended_low_vram is True
+
+    # Full-length MiniMax Music 3 tracks up to 300s are accepted by schema & config
+    params = AudioParameters(
+        mode="music",
+        prompt="acoustic pop, warm vocals\n\n[Verse]\nMorning light on the floor",
+        duration_seconds=180.0,
+        output_format="wav",
+        sample_rate=44100,
+        channels=2,
+    )
+    assert params.duration_seconds == 180.0
+
+    # ExternalHttpAudioBackend honors long request_timeout rather than capping read at 60s
+    captured_timeouts: list[float | httpx.Timeout] = []
+    wav_bytes = make_wav_bytes(duration_seconds=0.25, sample_rate=44100, channels=2)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/audio/generations"
+        return httpx.Response(200, content=wav_bytes, headers={"content-type": "audio/wav"})
+
+    backend = ExternalHttpAudioBackend(
+        endpoint_url="http://127.0.0.1:8091/v1/audio",
+        api_style="generic",
+        request_timeout=900.0,
+        transport=httpx.MockTransport(handler),
+    )
+    orig_client = backend._client
+
+    def spy_client(*, timeout: float | httpx.Timeout) -> httpx.AsyncClient:
+        captured_timeouts.append(timeout)
+        return orig_client(timeout=timeout)
+
+    backend._client = spy_client  # type: ignore[method-assign]
+    work = tmp_path / "mm3_work"
+    work.mkdir()
+    ctx = AudioGenerationContext(
+        job_id="mm3-timeout-check",
+        parameters=params,
+        resolved_seed=42,
+    )
+    artifact = asyncio.run(backend.generate(ctx, work))
+    assert artifact.audio_path.is_file()
+    assert len(captured_timeouts) == 1
+    recorded = captured_timeouts[0]
+    assert isinstance(recorded, httpx.Timeout)
+    assert recorded.read == 900.0
+
+
+def test_piper_gtk_gui_utility_rejected_during_discovery(tmp_path):
+    gtk_piper = tmp_path / "piper"
+    gtk_piper.write_text(
+        "#!/bin/sh\necho 'Usage: piper [OPTION] --help-gtk --help-gapplication --display'\n",
+        encoding="utf-8",
+    )
+    gtk_piper.chmod(0o755)
+    assert (
+        is_valid_audio_cli_help(gtk_piper, "--help-gtk --help-gapplication", explicit=False)
+        is False
+    )
+    assert (
+        is_valid_audio_cli_help(gtk_piper, "piper-tts --output_file FILE --model M", explicit=False)
+        is True
+    )
+    assert is_valid_audio_cli_help(gtk_piper, "generic mouse tool", explicit=False) is False
+
+    backend = LocalSubprocessAudioBackend(gtk_piper, runner="auto")
+    status = asyncio.run(backend.probe())
+    assert status.available is False
+    assert status.error_code == "audio_engine_unavailable"
+    assert status.error_detail is not None and "GUI utility" in status.error_detail
+
+
+def test_audio_external_config_api_persistence_ssrf_and_error_detail(tmp_path, monkeypatch):
+    # 1. OMNICORE_AUDIO_HTTP_URL fallback alias is recognized by RuntimeConfig.from_env()
+    monkeypatch.delenv("OMNICORE_AUDIO_EXTERNAL_URL", raising=False)
+    monkeypatch.setenv("OMNICORE_AUDIO_HTTP_URL", "http://127.0.0.1:8091/v1/audio")
+    env_cfg = RuntimeConfig.from_env()
+    assert env_cfg.audio_external_url == "http://127.0.0.1:8091/v1/audio"
+
+    # 2. Config API validates SSRF, probes full endpoint URLs (/v1/audio/generations -> /health),
+    # persists across restarts, surfaces error_detail on 503 OOM / 500, and supports reset_to_env.
+    fail_mode = {"mode": "ok"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path in {"/health", "/v1/audio/health"}:
+            return httpx.Response(200, json={"status": "ok", "version": "1.0.0"})
+        if request.method == "POST" and request.url.path == "/v1/audio/generations":
+            if fail_mode["mode"] == "oom":
+                return httpx.Response(
+                    503,
+                    json={
+                        "state": "failed",
+                        "error_code": "out_of_memory",
+                        "detail": "CUDA OOM 8GB",
+                    },
+                )
+            if fail_mode["mode"] == "err500":
+                return httpx.Response(500, json={"detail": "Model weights not cached"})
+            return httpx.Response(
+                200,
+                content=make_wav_bytes(duration_seconds=0.2, sample_rate=44100, channels=2),
+                headers={"content-type": "audio/wav"},
+            )
+        return httpx.Response(404)
+
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_ext_cfg",
+        audio_external_url="http://127.0.0.1:8091/v1/audio",
+        audio_external_api_style="generic",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    app.state.audio.external_backend._transport = httpx.MockTransport(handler)
+
+    with TestClient(app, base_url="http://localhost") as client:
+        initial = client.get("/api/v1/audio/config")
+        assert initial.status_code == 200
+        init_body = initial.json()
+        assert init_body["source"] == "env"
+        assert init_body["external_url"] == "http://127.0.0.1:8091/v1/audio"
+        assert init_body["status"]["available"] is True
+
+        # SSRF blocked on PUT /api/v1/audio/config
+        for blocked_url in (
+            "file:///etc/passwd",
+            "http://169.254.169.254/latest/meta-data",
+            "http://192.168.1.50:8091/v1/audio",
+        ):
+            bad = client.put(
+                "/api/v1/audio/config",
+                json={"external_url": blocked_url, "api_style": "generic"},
+            )
+            assert bad.status_code in {403, 422}
+            assert bad.json()["error"]["code"] == "audio_invalid_endpoint"
+
+        # Save full /v1/audio/generations URL -> probe falls back to /v1/audio/health & /health
+        saved = client.put(
+            "/api/v1/audio/config",
+            json={
+                "external_url": "http://127.0.0.1:8091/v1/audio/generations",
+                "api_style": "generic",
+                "allow_private_network": False,
+            },
+        )
+        assert saved.status_code == 200
+        saved_body = saved.json()
+        assert saved_body["source"] == "saved"
+        assert saved_body["external_url"] == "http://127.0.0.1:8091/v1/audio/generations"
+        assert saved_body["status"]["available"] is True
+
+        # HTTP 503 with out_of_memory preserves error_code + error_detail on AudioJobRecord
+        fail_mode["mode"] = "oom"
+        r_oom = client.post(
+            "/api/v1/audio/jobs",
+            json={"backend_id": "external-http", "mode": "music", "prompt": "Synth beat"},
+        )
+        assert r_oom.status_code == 202
+        done_oom = wait_audio_job(client, r_oom.json()["id"])
+        assert done_oom["state"] == "failed"
+        assert done_oom["error_code"] == "out_of_memory"
+        assert "CUDA OOM 8GB" in (done_oom.get("error_detail") or "")
+
+        # HTTP 500 surfaces detail clearly instead of swallowing it
+        fail_mode["mode"] = "err500"
+        r_500 = client.post(
+            "/api/v1/audio/jobs",
+            json={"backend_id": "external-http", "mode": "music", "prompt": "Synth beat"},
+        )
+        assert r_500.status_code == 202
+        done_500 = wait_audio_job(client, r_500.json()["id"])
+        assert done_500["state"] == "failed"
+        assert done_500["error_code"] == "audio_generation_failed"
+        assert "Model weights not cached" in (done_500.get("error_detail") or "")
+
+    # Persistence across restart
+    app2 = create_app(cfg)
+    app2.state.audio.external_backend._transport = httpx.MockTransport(handler)
+    with TestClient(app2, base_url="http://localhost") as client2:
+        reloaded = client2.get("/api/v1/audio/config").json()
+        assert reloaded["source"] == "saved"
+        assert reloaded["external_url"] == "http://127.0.0.1:8091/v1/audio/generations"
+
+        # Reset back to env default
+        reset = client2.put("/api/v1/audio/config", json={"reset_to_env": True})
+        assert reset.status_code == 200
+        reset_body = reset.json()
+        assert reset_body["source"] == "env"
+        assert reset_body["external_url"] == "http://127.0.0.1:8091/v1/audio"

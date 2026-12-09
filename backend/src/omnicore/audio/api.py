@@ -22,6 +22,9 @@ from omnicore.audio.types import (
     AUDIO_PRESETS,
     AUDIO_TERMINAL,
     AudioCapabilitiesResponse,
+    AudioExternalApiStyle,
+    AudioExternalConfigResponse,
+    AudioExternalConfigUpdate,
     AudioGenerationRequest,
     AudioJobRecord,
     AudioStats,
@@ -91,10 +94,77 @@ class AudioService:
             self.registry.unload_local,
             self.registry.loaded_local_model,
         )
+        self._external_config_source: str = "env" if config.audio_external_url else "none"
 
     def initialize(self) -> None:
         self.store.initialize()
+        self._apply_stored_external_config()
         self.generations.initialize()
+
+    def _apply_stored_external_config(self) -> None:
+        saved = self.store.get_external_config()
+        if saved is None:
+            self._external_config_source = "env" if self.config.audio_external_url else "none"
+            return
+        saved_url = saved.get("external_url")
+        saved_style = str(saved.get("api_style") or "auto")
+        if saved_style not in {"auto", "openai", "generic"}:
+            saved_style = "auto"
+        saved_allow_private = bool(saved.get("allow_private_network"))
+        try:
+            self.external_backend.configure(
+                str(saved_url) if saved_url else None,
+                api_style=saved_style,  # type: ignore[arg-type]
+                allow_private_network=saved_allow_private,
+            )
+            self._external_config_source = "saved"
+        except Exception:
+            self._external_config_source = "env" if self.config.audio_external_url else "none"
+
+    def external_config_snapshot(self) -> AudioExternalConfigResponse:
+        source = (
+            "saved"
+            if self._external_config_source == "saved"
+            else ("env" if self.external_backend.endpoint_url else "none")
+        )
+        return AudioExternalConfigResponse(
+            external_url=self.external_backend.endpoint_url,
+            api_style=self.external_backend.api_style,
+            allow_private_network=self.external_backend.allow_private_network,
+            source=source,
+            env_external_url=self.config.audio_external_url,
+        )
+
+    async def update_external_config(
+        self, payload: AudioExternalConfigUpdate
+    ) -> AudioExternalConfigResponse:
+        if payload.reset_to_env:
+            await run_in_threadpool(self.store.clear_external_config)
+            self.external_backend.configure(
+                self.config.audio_external_url,
+                api_style=self.config.audio_external_api_style,  # type: ignore[arg-type]
+                allow_private_network=self.config.audio_external_allow_private,
+            )
+            self._external_config_source = "env" if self.config.audio_external_url else "none"
+        else:
+            raw_url = (payload.external_url or "").strip() or None
+            api_style: AudioExternalApiStyle = payload.api_style
+            cleaned = self.external_backend.configure(
+                raw_url,
+                api_style=api_style,
+                allow_private_network=payload.allow_private_network,
+            )
+            await run_in_threadpool(
+                self.store.save_external_config,
+                external_url=cleaned,
+                api_style=api_style,
+                allow_private_network=payload.allow_private_network,
+            )
+            self._external_config_source = "saved"
+        status = await self.external_backend.probe()
+        snap = self.external_config_snapshot()
+        snap.status = status
+        return snap
 
     async def close(self) -> None:
         await self.generations.close()
@@ -239,5 +309,15 @@ def audio_routes(service: AudioService) -> APIRouter:
     @router.get("/stats", response_model=AudioStats)
     def get_audio_stats():
         return service.generations.stats()
+
+    @router.get("/config", response_model=AudioExternalConfigResponse)
+    async def get_audio_config():
+        snap = service.external_config_snapshot()
+        snap.status = await service.external_backend.probe()
+        return snap
+
+    @router.put("/config", response_model=AudioExternalConfigResponse)
+    async def update_audio_config(body: AudioExternalConfigUpdate):
+        return await service.update_external_config(body)
 
     return router

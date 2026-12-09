@@ -271,6 +271,43 @@ def audio_engine_candidates(configured_cli: Path | None = None) -> list[Path]:
     return candidates
 
 
+_NON_AUDIO_GUI_HELP_MARKERS = (
+    "--help-gtk",
+    "--help-gapplication",
+    "--gtk-module",
+    "libratbag",
+    "gaming mice",
+)
+_PIPER_TTS_HELP_MARKERS = (
+    "--output_file",
+    "--output-file",
+    "--length_scale",
+    "--length-scale",
+    "--noise_scale",
+    "--noise-scale",
+    "--model",
+    "--speaker",
+    "piper-tts",
+    "rhasspy",
+)
+
+
+def is_valid_audio_cli_help(
+    executable: Path,
+    help_text: str,
+    *,
+    explicit: bool = False,
+) -> bool:
+    """Reject unrelated system tools that share a binary name (e.g. Arch/CachyOS GTK `piper`)."""
+    lower = help_text.casefold()
+    if any(marker in lower for marker in _NON_AUDIO_GUI_HELP_MARKERS):
+        return False
+    name = executable.name.casefold()
+    if not explicit and name in {"piper", "piper.exe"}:
+        return any(marker in lower for marker in _PIPER_TTS_HELP_MARKERS)
+    return True
+
+
 def detect_audio_runner(executable: Path, help_text: str = "") -> AudioRunnerKind:
     name = executable.name.casefold()
     lower = help_text.casefold()
@@ -438,14 +475,39 @@ class LocalSubprocessAudioBackend:
 
     async def probe(self) -> AudioBackendStatus:
         exe: Path | None = None
+        help_text = ""
+        error_detail: str | None = None
         if self.command_template:
             try:
                 resolved = self._resolve_template_executable()
                 exe = resolved[0] if resolved else None
-            except AudioError:
+            except AudioError as exc:
                 exe = None
+                error_detail = exc.detail
+            if exe is not None:
+                help_text = await self._run_help(exe)
+        elif self.configured_cli is not None:
+            candidate = self._resolve_executable()
+            if candidate is not None:
+                candidate_help = await self._run_help(candidate)
+                if is_valid_audio_cli_help(candidate, candidate_help, explicit=True):
+                    exe = candidate
+                    help_text = candidate_help
+                else:
+                    error_detail = (
+                        f"Executable {candidate} appears to be a GUI utility, not an audio CLI"
+                    )
         else:
-            exe = self._resolve_executable()
+            for candidate in audio_engine_candidates(None):
+                candidate_help = await self._run_help(candidate)
+                if is_valid_audio_cli_help(candidate, candidate_help, explicit=False):
+                    exe = candidate
+                    help_text = candidate_help
+                    break
+                logger.info(
+                    "Ignoring non-audio executable %s during audio CLI discovery",
+                    candidate,
+                )
 
         if exe is None:
             info = BackendInfo(id=self.id, available=False, capabilities=[])
@@ -458,10 +520,10 @@ class LocalSubprocessAudioBackend:
                 runner=self.runner,
                 default_model=str(self.default_model) if self.default_model else None,
                 error_code="audio_engine_unavailable",
+                error_detail=error_detail,
                 info=info,
             )
 
-        help_text = await self._run_help(exe)
         detected_runner = (
             detect_audio_runner(exe, help_text) if self.runner == "auto" else self.runner
         )
@@ -916,13 +978,39 @@ class ExternalHttpAudioBackend:
             else None
         )
 
+    def configure(
+        self,
+        endpoint_url: str | None,
+        *,
+        api_style: AudioExternalApiStyle | None = None,
+        allow_private_network: bool | None = None,
+    ) -> str | None:
+        """Validate and atomically update the live external HTTP endpoint at runtime."""
+        next_allow_private = (
+            self.allow_private_network
+            if allow_private_network is None
+            else bool(allow_private_network)
+        )
+        next_style: AudioExternalApiStyle = self.api_style if api_style is None else api_style
+        cleaned: str | None = None
+        if endpoint_url and endpoint_url.strip():
+            cleaned = validate_external_audio_url(
+                endpoint_url,
+                allow_private_network=next_allow_private,
+                resolve_dns=False,
+            )
+        self.allow_private_network = next_allow_private
+        self.api_style = next_style
+        self.endpoint_url = cleaned
+        return cleaned
+
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json, audio/*", **self._custom_headers}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
-    def _client(self, *, timeout: float) -> httpx.AsyncClient:
+    def _client(self, *, timeout: float | httpx.Timeout) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             timeout=timeout,
             transport=self._transport,
@@ -968,6 +1056,48 @@ class ExternalHttpAudioBackend:
             return mode == "tts"
         return False
 
+    def _probe_urls(self) -> list[str]:
+        assert self.endpoint_url is not None
+        parsed = urlsplit(self.endpoint_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        candidates: list[str] = []
+        if self.endpoint_url.endswith("/v1"):
+            candidates.extend([f"{self.endpoint_url}/models", f"{self.endpoint_url}/health"])
+        elif self.endpoint_url.endswith(("/generations", "/audio/speech")):
+            parent = self.endpoint_url.rsplit("/", 1)[0]
+            candidates.extend([f"{parent}/health", f"{origin}/health", f"{origin}/v1/models"])
+        else:
+            candidates.extend([f"{self.endpoint_url}/health", f"{self.endpoint_url}/v1/models"])
+        if f"{origin}/health" not in candidates:
+            candidates.append(f"{origin}/health")
+        if f"{origin}/v1/models" not in candidates:
+            candidates.append(f"{origin}/v1/models")
+        return list(dict.fromkeys(candidates))
+
+    @staticmethod
+    def _extract_http_error(resp: httpx.Response) -> tuple[str | None, str]:
+        detail = ""
+        err_code: str | None = None
+        with suppress(ValueError):
+            payload = resp.json()
+            if isinstance(payload, dict):
+                if isinstance(payload.get("error_code"), str):
+                    err_code = payload["error_code"].strip().lower() or None
+                err_obj = payload.get("error")
+                if isinstance(err_obj, dict):
+                    if isinstance(err_obj.get("code"), str) and not err_code:
+                        err_code = err_obj["code"].strip().lower() or None
+                    detail = str(err_obj.get("message") or err_obj.get("detail") or "").strip()
+                if not detail:
+                    raw_detail = payload.get("detail") or payload.get("message")
+                    if isinstance(raw_detail, str):
+                        detail = raw_detail.strip()
+                    elif raw_detail is not None:
+                        detail = str(raw_detail)[:240]
+        if not detail:
+            detail = (resp.text or resp.reason_phrase or f"HTTP {resp.status_code}").strip()
+        return err_code, detail[:300]
+
     async def probe(self) -> AudioBackendStatus:
         if not self.endpoint_url:
             info = BackendInfo(id=self.id, available=False, capabilities=[])
@@ -979,12 +1109,15 @@ class ExternalHttpAudioBackend:
                 supported_modes=list(self.supported_modes),
                 api_style=self.api_style,
                 error_code="audio_engine_unavailable",
+                error_detail="External HTTP URL is not configured",
                 info=info,
             )
 
         available = False
         version: str | None = None
         error_code: str | None = None
+        error_detail: str | None = None
+        last_status: int | None = None
         try:
             validate_external_audio_url(
                 self.endpoint_url,
@@ -992,13 +1125,9 @@ class ExternalHttpAudioBackend:
                 resolve_dns=self._transport is None,
             )
             async with self._client(timeout=5.0) as client:
-                probe_paths = (
-                    [f"{self.endpoint_url}/models", f"{self.endpoint_url}/health"]
-                    if self.endpoint_url.endswith("/v1")
-                    else [f"{self.endpoint_url}/health", f"{self.endpoint_url}/v1/models"]
-                )
-                for target in probe_paths:
+                for target in self._probe_urls():
                     resp = await client.get(target, headers=self._headers())
+                    last_status = resp.status_code
                     if resp.status_code == 200:
                         available = True
                         with suppress(ValueError):
@@ -1008,6 +1137,7 @@ class ExternalHttpAudioBackend:
                         break
                     if resp.status_code in {401, 403}:
                         error_code = "unauthorized"
+                        error_detail = f"HTTP {resp.status_code} from {target}"
                         break
                 if not available and error_code is None:
                     # OpenAI-compatible speech-only endpoints may 404 on /health but accept POST.
@@ -1015,10 +1145,23 @@ class ExternalHttpAudioBackend:
                         available = True
                     else:
                         error_code = "audio_engine_unavailable"
+                        error_detail = (
+                            f"Health check returned HTTP {last_status} at {self.endpoint_url}"
+                            if last_status is not None
+                            else f"No health response from {self.endpoint_url}"
+                        )
         except AudioError as exc:
             error_code = exc.code
-        except httpx.HTTPError:
+            error_detail = exc.detail or f"Endpoint rejected ({exc.code})"
+        except httpx.ConnectError:
             error_code = "audio_engine_unavailable"
+            error_detail = f"Cannot connect to {self.endpoint_url} — is the audio server running?"
+        except httpx.TimeoutException:
+            error_code = "audio_engine_unavailable"
+            error_detail = f"Timed out connecting to {self.endpoint_url}"
+        except httpx.HTTPError as exc:
+            error_code = "audio_engine_unavailable"
+            error_detail = f"HTTP error contacting {self.endpoint_url}: {exc.__class__.__name__}"
 
         modes: list[AudioMode] = ["tts"] if self.api_style == "openai" else ["tts", "sfx", "music"]
         info = BackendInfo(
@@ -1038,6 +1181,7 @@ class ExternalHttpAudioBackend:
             api_style=self.api_style,
             cuda_supported=False,
             error_code=error_code,
+            error_detail=error_detail,
             info=info,
         )
 
@@ -1136,14 +1280,34 @@ class ExternalHttpAudioBackend:
             }
 
         remote_job_id: str | None = None
+        http_timeout = httpx.Timeout(
+            connect=15.0,
+            read=self.request_timeout,
+            write=30.0,
+            pool=15.0,
+        )
         try:
-            async with self._client(timeout=60.0) as client:
+            async with self._client(timeout=http_timeout) as client:
                 async with asyncio.timeout(self.request_timeout):
                     resp = await client.post(target_url, json=body, headers=self._headers())
                     if resp.status_code in {401, 403}:
-                        raise AudioError("unauthorized", resp.status_code)
+                        _, err_detail = self._extract_http_error(resp)
+                        raise AudioError("unauthorized", resp.status_code, detail=err_detail)
                     if resp.status_code >= 400:
-                        raise AudioError("audio_generation_failed", 502)
+                        err_code, err_detail = self._extract_http_error(resp)
+                        logger.warning(
+                            "External audio backend POST %s failed with HTTP %d: %s",
+                            target_url,
+                            resp.status_code,
+                            err_detail,
+                        )
+                        if err_code == "out_of_memory":
+                            raise AudioError("out_of_memory", 503, detail=err_detail)
+                        raise AudioError(
+                            "audio_generation_failed",
+                            502,
+                            detail=f"HTTP {resp.status_code} from {target_url}: {err_detail}",
+                        )
 
                     ctype = (
                         (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
@@ -1223,8 +1387,20 @@ class ExternalHttpAudioBackend:
             raise
         except AudioError:
             raise
-        except (httpx.HTTPError, ValueError):
-            raise AudioError("audio_generation_failed", 502) from None
+        except httpx.ConnectError:
+            logger.warning("Cannot connect to external audio endpoint %s", target_url)
+            raise AudioError(
+                "audio_engine_unavailable",
+                503,
+                detail=f"Cannot connect to {target_url} — verify the audio server is running",
+            ) from None
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("External audio request to %s failed: %s", target_url, exc)
+            raise AudioError(
+                "audio_generation_failed",
+                502,
+                detail=f"{exc.__class__.__name__} contacting {target_url}",
+            ) from None
         finally:
             self._remote_jobs.pop(ctx.job_id, None)
 
@@ -1286,7 +1462,11 @@ class AudioBackendRegistry:
             backend = self.get(backend_id)
             status = await backend.probe()
             if not status.available:
-                raise AudioError(status.error_code or "audio_engine_unavailable", 503)
+                raise AudioError(
+                    status.error_code or "audio_engine_unavailable",
+                    503,
+                    detail=status.error_detail,
+                )
             return backend
         first_available: AudioBackend | None = None
         for backend in self._backends.values():
