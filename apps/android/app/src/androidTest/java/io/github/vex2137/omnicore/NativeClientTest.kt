@@ -217,7 +217,7 @@ class NativeClientTest {
             val capture =
                 InstrumentationRegistry.getInstrumentation()
                     .uiAutomation
-                    .executeShellCommand("screencap -p /sdcard/Download/omnicore-android-chat.png")
+                    .executeShellCommand("screencap -p /data/local/tmp/omnicore-android-chat.png")
             android.os.ParcelFileDescriptor.AutoCloseInputStream(capture).use { it.readBytes() }
             compose.onNodeWithTag("nav_2").performClick()
             compose.onNodeWithTag("hub_toggle").performScrollTo().performClick()
@@ -286,7 +286,7 @@ class NativeClientTest {
                     InstrumentationRegistry.getInstrumentation()
                         .uiAutomation
                         .executeShellCommand(
-                            "screencap -p /sdcard/Download/omnicore-android-failure.png"
+                            "screencap -p /data/local/tmp/omnicore-android-failure.png"
                         )
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(capture).use { it.readBytes() }
             }

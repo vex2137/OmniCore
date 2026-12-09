@@ -2,10 +2,11 @@ name: Native Android APK
 
 on:
   push:
-    branches: [main, feature/0.1.0-alpha, feature/android-part-2]
-    paths: ['backend/src/omnicore/distribution.json', 'apps/android/**', '.github/workflows/android.yml', 'scripts/package_android.py', 'scripts/test_android_emulator.sh']
+    branches: [main, feature/0.1.0-alpha, feature/android-part-2, v1.2.0]
+    tags: ['v*']
+    paths: ['backend/src/omnicore/distribution.json', 'apps/android/**', '.github/workflows/android.yml', 'scripts/build_android_native.py', 'scripts/package_android.py', 'scripts/test_android_emulator.sh']
   pull_request:
-    paths: ['backend/src/omnicore/distribution.json', 'apps/android/**', '.github/workflows/android.yml', 'scripts/package_android.py', 'scripts/test_android_emulator.sh']
+    paths: ['backend/src/omnicore/distribution.json', 'apps/android/**', '.github/workflows/android.yml', 'scripts/build_android_native.py', 'scripts/package_android.py', 'scripts/test_android_emulator.sh']
   workflow_dispatch:
 
 permissions:
