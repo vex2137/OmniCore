@@ -64,6 +64,10 @@ def _parse_optional_bool(raw: str | None) -> bool | None:
 _VALID_KV_QUANTS = frozenset({"f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"})
 _VALID_FLASH_ATTN = frozenset({"on", "off", "auto"})
 _VALID_VIDEO_RUNNERS = frozenset({"auto", "sd-cli", "ltx", "wan", "generic"})
+_VALID_AUDIO_RUNNERS = frozenset(
+    {"auto", "piper", "kokoro", "bark", "audiocraft", "musicgen", "generic"}
+)
+_VALID_AUDIO_EXTERNAL_STYLES = frozenset({"auto", "openai", "generic"})
 
 
 @dataclass(frozen=True)
@@ -122,6 +126,20 @@ class RuntimeConfig:
     video_external_url: str | None = None
     video_external_api_key: str | None = field(default=None, repr=False)
     video_external_poll_interval: float = 1.0
+    audio_cli: Path | None = None
+    audio_runner: str = "auto"
+    audio_command_template: str | None = None
+    audio_model: Path | None = None
+    audio_media_dir: Path | None = None
+    audio_generation_timeout: float = 600.0
+    audio_postprocess_timeout: float = 180.0
+    audio_idle_unload_seconds: float = 120.0
+    audio_max_duration_seconds: float = 120.0
+    audio_external_url: str | None = None
+    audio_external_api_key: str | None = field(default=None, repr=False)
+    audio_external_api_style: str = "auto"
+    audio_external_allow_private: bool = False
+    audio_external_poll_interval: float = 0.5
 
     def __post_init__(self) -> None:
         if not 1 <= self.port <= 65535:
@@ -160,6 +178,35 @@ class RuntimeConfig:
             ):
                 raise ValueError(
                     "Video external URL must be an HTTP(S) URL without embedded credentials"
+                )
+        if self.audio_runner not in _VALID_AUDIO_RUNNERS:
+            raise ValueError(f"Audio runner must be one of {sorted(_VALID_AUDIO_RUNNERS)}")
+        if self.audio_external_api_style not in _VALID_AUDIO_EXTERNAL_STYLES:
+            raise ValueError(
+                f"Audio external API style must be one of {sorted(_VALID_AUDIO_EXTERNAL_STYLES)}"
+            )
+        if not 1 <= self.audio_generation_timeout <= 86400:
+            raise ValueError("Audio generation timeout must be in range 1..86400 seconds")
+        if not 1 <= self.audio_postprocess_timeout <= 3600:
+            raise ValueError("Audio post-processing timeout must be in range 1..3600 seconds")
+        if not 0 <= self.audio_idle_unload_seconds <= 3600:
+            raise ValueError("Audio idle unload timeout must be in range 0..3600 seconds")
+        if not 0.5 <= self.audio_max_duration_seconds <= 600.0:
+            raise ValueError("Audio max duration must be in range 0.5..600.0 seconds")
+        if not 0.05 <= self.audio_external_poll_interval <= 30.0:
+            raise ValueError("Audio external poll interval must be in range 0.05..30.0 seconds")
+        if self.audio_external_url is not None:
+            parsed_audio_url = urlsplit(self.audio_external_url)
+            if (
+                parsed_audio_url.scheme not in {"http", "https"}
+                or not parsed_audio_url.netloc
+                or parsed_audio_url.username
+                or parsed_audio_url.password
+                or parsed_audio_url.query
+                or parsed_audio_url.fragment
+            ):
+                raise ValueError(
+                    "Audio external URL must be an HTTP(S) URL without embedded credentials"
                 )
         if not 1 <= self.llama_server_port <= 65535:
             raise ValueError("llama-server port must be in range 1..65535")
@@ -355,5 +402,40 @@ class RuntimeConfig:
             video_external_api_key=os.environ.get("OMNICORE_VIDEO_EXTERNAL_API_KEY") or None,
             video_external_poll_interval=float(
                 os.environ.get("OMNICORE_VIDEO_EXTERNAL_POLL_INTERVAL", "1.0")
+            ),
+            audio_cli=Path(os.environ["OMNICORE_AUDIO_CLI"]).expanduser()
+            if os.environ.get("OMNICORE_AUDIO_CLI")
+            else None,
+            audio_runner=os.environ.get("OMNICORE_AUDIO_RUNNER", "auto").strip().lower() or "auto",
+            audio_command_template=os.environ.get("OMNICORE_AUDIO_COMMAND_TEMPLATE") or None,
+            audio_model=Path(os.environ["OMNICORE_AUDIO_MODEL"]).expanduser()
+            if os.environ.get("OMNICORE_AUDIO_MODEL")
+            else None,
+            audio_media_dir=Path(os.environ["OMNICORE_AUDIO_MEDIA_DIR"]).expanduser()
+            if os.environ.get("OMNICORE_AUDIO_MEDIA_DIR")
+            else None,
+            audio_generation_timeout=float(
+                os.environ.get("OMNICORE_AUDIO_GENERATION_TIMEOUT", "600")
+            ),
+            audio_postprocess_timeout=float(
+                os.environ.get("OMNICORE_AUDIO_POSTPROCESS_TIMEOUT", "180")
+            ),
+            audio_idle_unload_seconds=float(
+                os.environ.get("OMNICORE_AUDIO_IDLE_UNLOAD_SECONDS", "120")
+            ),
+            audio_max_duration_seconds=float(
+                os.environ.get("OMNICORE_AUDIO_MAX_DURATION_SECONDS", "120")
+            ),
+            audio_external_url=os.environ.get("OMNICORE_AUDIO_EXTERNAL_URL") or None,
+            audio_external_api_key=os.environ.get("OMNICORE_AUDIO_EXTERNAL_API_KEY") or None,
+            audio_external_api_style=(
+                os.environ.get("OMNICORE_AUDIO_EXTERNAL_API_STYLE", "auto").strip().lower()
+                or "auto"
+            ),
+            audio_external_allow_private=(
+                os.environ.get("OMNICORE_AUDIO_EXTERNAL_ALLOW_PRIVATE", "0") == "1"
+            ),
+            audio_external_poll_interval=float(
+                os.environ.get("OMNICORE_AUDIO_EXTERNAL_POLL_INTERVAL", "0.5")
             ),
         )

@@ -17,7 +17,7 @@ def test_web_ui_shell_and_assets_served_with_safe_allowlist(client):
     assert index.headers["cache-control"] == "no-cache, must-revalidate"
     assert "/ui/styles.css" in index.text
     assert "/ui/app.js" in index.text
-    assert 'id="app-version" class="brand-version">v1.2.0<' in index.text
+    assert 'id="app-version" class="brand-version">v1.3.0<' in index.text
     assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
     assert 'rel="shortcut icon" type="image/svg+xml" href="data:image/svg+xml,' in index.text
     assert "#8b80f9" in index.text
@@ -371,3 +371,51 @@ def test_attachment_pdf_extraction_endpoint(client):
     )
     assert bad.status_code == 422
     assert bad.json()["error"]["code"] == "invalid_pdf"
+
+
+def test_web_ui_audio_studio_shell_assets_and_i18n_parity(client):
+    index = client.get("/")
+    assert index.status_code == 200
+    for marker in (
+        'data-view="audio"',
+        'id="view-audio"',
+        'id="audio-mode-switcher"',
+        'data-audio-mode="tts"',
+        'data-audio-mode="sfx"',
+        'data-audio-mode="music"',
+        'id="audio-backend-select"',
+        'id="audio-format"',
+        'id="audio-progress-bar"',
+        'id="audio-featured-player"',
+        'id="audio-waveform-canvas"',
+        'id="audio-history-list"',
+    ):
+        assert marker in index.text
+
+    api_js = client.get("/ui/api.js")
+    assert api_js.status_code == 200
+    assert "/api/v1/audio/capabilities" in api_js.text
+    assert "/api/v1/audio/jobs" in api_js.text
+
+    app_js = client.get("/ui/app.js")
+    assert app_js.status_code == 200
+    assert "/api/v1/audio/events?job_id=" in app_js.text
+    assert "loadAudioInFeaturedPlayer" in app_js.text
+
+    i18n_js = client.get("/ui/i18n.js")
+    assert i18n_js.status_code == 200
+    en_block = i18n_js.text.split("const EN = {", 1)[1].split("};", 1)[0]
+    pl_block = i18n_js.text.split("const PL = {", 1)[1].split("};", 1)[0]
+    en_keys = set(re.findall(r'"([^"]+)"\s*:', en_block))
+    pl_keys = set(re.findall(r'"([^"]+)"\s*:', pl_block))
+    assert en_keys == pl_keys
+    assert "nav.audio" in en_keys
+    assert "audio.title" in en_keys
+    assert "audio.mode_music" in en_keys
+
+    caps = client.get("/api/v1/audio/capabilities")
+    assert caps.status_code == 200
+    body = caps.json()
+    assert body["modes"] == ["tts", "sfx", "music"]
+    assert body["formats"] == ["wav", "mp3", "ogg", "flac"]
+    assert len(body["presets"]) >= 6

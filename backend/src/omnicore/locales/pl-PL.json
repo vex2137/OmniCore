@@ -3,6 +3,7 @@
   "nav.chat": "Czat",
   "nav.images": "Obrazy",
   "nav.videos": "Wideo",
+  "nav.audio": "Audio",
   "nav.models": "Modele",
   "nav.hardware": "Sprzęt",
   "nav.settings": "Ustawienia",
@@ -122,5 +123,11 @@
   "error.video_postprocess_failed": "FFmpeg nie zdołał złożyć wygenerowanego wideo do formatu MP4.",
   "error.video_model_required": "Ten backend wymaga wskazania lokalnego modelu wideo.",
   "error.video_budget_exceeded": "Wybrana rozdzielczość i liczba klatek przekraczają skonfigurowany limit bezpieczeństwa zasobów.",
-  "error.ffmpeg_unavailable": "Nie znaleziono pliku wykonywalnego FFmpeg. Zainstaluj ffmpeg lub ustaw OMNICORE_FFMPEG_BIN."
+  "error.ffmpeg_unavailable": "Nie znaleziono pliku wykonywalnego FFmpeg. Zainstaluj ffmpeg lub ustaw OMNICORE_FFMPEG_BIN.",
+  "error.audio_engine_unavailable": "Żaden backend generowania audio nie jest obecnie dostępny. Skonfiguruj lokalny plik binarny (OMNICORE_AUDIO_CLI) lub zewnętrzne API audio (OMNICORE_AUDIO_EXTERNAL_URL).",
+  "error.audio_backend_not_found": "Żądany backend generowania audio nie jest zarejestrowany.",
+  "error.audio_generation_failed": "Generowanie audio nie powiodło się. Sprawdź wybrany backend, parametry i logi.",
+  "error.audio_postprocess_failed": "Przetwarzanie końcowe lub konwersja formatu audio nie powiodła się.",
+  "error.audio_invalid_endpoint": "Skonfigurowany adres URL zewnętrznego API audio jest nieprawidłowy lub zablokowany przez politykę bezpieczeństwa.",
+  "error.audio_format_unsupported": "Nieobsługiwany format wyjściowy audio. Obsługiwane formaty: wav, mp3, ogg, flac."
 }

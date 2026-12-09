@@ -20,6 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 from omnicore import __version__
 from omnicore.adapters import AdapterRegistry
 from omnicore.agents.api import routes as agent_routes
+from omnicore.audio.api import AudioService, audio_routes
 from omnicore.config import RuntimeConfig, is_loopback
 from omnicore.database import Database
 from omnicore.events import EventHub
@@ -155,6 +156,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     text = TextService(db, config, hub, orchestrator=vram)
     image = ImageService(db, config, hub, vram)
     video = VideoService(db, config, hub, vram)
+    audio = AudioService(db, config, hub, vram)
     text.image_stats_provider = image.generations.stats
 
     @asynccontextmanager
@@ -165,6 +167,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
             await text.start_managed_engines()
             await run_in_threadpool(image.initialize)
             await run_in_threadpool(video.initialize)
+            await run_in_threadpool(audio.initialize)
             urls = _startup_urls(config)
             print("\n  OmniCore Web UI ready:", flush=True)
             for url in urls:
@@ -172,6 +175,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
             print("", flush=True)
             yield
         finally:
+            await audio.close()
             await video.close()
             await image.close()
             await text.close()
@@ -199,11 +203,13 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app.state.text = text
     app.state.image = image
     app.state.video = video
+    app.state.audio = audio
     app.include_router(routes(text))
     app.include_router(agent_routes(text))
     app.include_router(attachment_routes())
     app.include_router(image_routes(image))
     app.include_router(video_routes(video))
+    app.include_router(audio_routes(audio))
     app.include_router(vram_routes(vram))
     app.include_router(web_routes())
 
@@ -316,6 +322,9 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
         for video_status in await video.registry.probe_all():
             if video_status.available:
                 records.append(video_status.info)
+        for audio_status in await audio.registry.probe_all():
+            if audio_status.available:
+                records.append(audio_status.info)
         return records
 
     @app.websocket("/api/v1/events")

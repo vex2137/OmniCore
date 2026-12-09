@@ -28,7 +28,7 @@
           </span>
           <div class="brand-text">
             <span class="brand-name">OmniCore</span>
-            <span id="app-version" class="brand-version">v1.2.0</span>
+            <span id="app-version" class="brand-version">v1.3.0</span>
           </div>
         </div>
         <button id="btn-collapse-sidebar" class="icon-btn desktop-only" type="button" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
@@ -51,6 +51,10 @@
         <button class="nav-item" data-view="videos" role="tab" aria-selected="false">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="23 7 17 12 23 17 23 7"/></svg>
           <span class="nav-label" data-i18n="nav.videos">Videos</span>
+        </button>
+        <button class="nav-item" data-view="audio" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          <span class="nav-label" data-i18n="nav.audio">Audio</span>
         </button>
         <button class="nav-item" data-view="models" role="tab" aria-selected="false" title="Alt+3">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
@@ -675,6 +679,247 @@
               <div id="video-gallery-grid" class="video-gallery-grid">
                 <div class="empty-state">
                   <p data-i18n="videos.gallery_empty">Generated MP4 clips will appear here with inline playback and download.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2c. AUDIO GENERATION VIEW (TTS, SFX, Music) -->
+        <section id="view-audio" class="view view-images view-audio" aria-label="Audio Generation studio" hidden>
+          <div class="image-studio-grid">
+            <!-- Left Controls Panel -->
+            <div class="card image-controls-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="audio.title">Audio Studio</h2>
+                  <p id="audio-engine-subtitle" class="muted-text" data-i18n="audio.checking_engine">Checking audio backends and FFmpeg…</p>
+                </div>
+                <div class="toolbar-group">
+                  <span id="audio-ffmpeg-badge" class="badge badge-idle" data-i18n="audio.ffmpeg_ok">FFmpeg Ready</span>
+                  <span id="audio-vram-badge" class="badge badge-idle" data-i18n="vram.badge_idle">GPU Idle</span>
+                </div>
+              </div>
+
+              <form id="audio-form" class="image-form">
+                <div class="image-form-scroll">
+                  <div class="field">
+                    <label data-i18n="audio.mode_label">Generation Mode</label>
+                    <select id="audio-mode-select" class="sr-only" tabindex="-1" aria-hidden="true">
+                      <option value="tts" data-i18n="audio.mode_tts">TTS</option>
+                      <option value="sfx" data-i18n="audio.mode_sfx">SFX</option>
+                      <option value="music" data-i18n="audio.mode_music">Music</option>
+                    </select>
+                    <div id="audio-mode-switcher" class="mode-segmented audio-mode-bar" role="group" aria-label="Audio generation mode">
+                      <button type="button" class="mode-seg-btn active" data-audio-mode="tts" aria-pressed="true" data-i18n="audio.mode_tts">TTS</button>
+                      <button type="button" class="mode-seg-btn" data-audio-mode="sfx" aria-pressed="false" data-i18n="audio.mode_sfx">SFX</button>
+                      <button type="button" class="mode-seg-btn" data-audio-mode="music" aria-pressed="false" data-i18n="audio.mode_music">Music</button>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label for="audio-backend-select" data-i18n="audio.backend_label">Audio Backend</label>
+                      <button id="btn-refresh-audio-backends" class="btn btn-xs btn-ghost" type="button" data-i18n="audio.refresh">Refresh</button>
+                    </div>
+                    <select id="audio-backend-select" class="select"></select>
+                  </div>
+
+                  <div class="field">
+                    <label id="audio-prompt-label" for="audio-prompt" data-i18n="audio.prompt_tts_label">Text to Speak</label>
+                    <textarea id="audio-prompt" class="textarea textarea-prompt" rows="3" data-i18n-placeholder="audio.prompt_tts_placeholder" placeholder="Enter text to synthesize into speech… (Ctrl+Enter to generate)" required></textarea>
+                  </div>
+
+                  <div class="field">
+                    <div class="field-row-between">
+                      <label id="audio-presets-label" data-i18n="audio.presets_label">Hardware Presets</label>
+                      <span id="audio-spec-readout" class="res-badge">TTS · WAV · 1.0x</span>
+                    </div>
+                    <div id="audio-presets" class="preset-grid"></div>
+                  </div>
+
+                  <div id="audio-tts-fields" class="form-grid-2">
+                    <div class="field">
+                      <label for="audio-voice" data-i18n="audio.voice">Voice / Speaker</label>
+                      <input id="audio-voice" class="input" type="text" value="alloy" list="audio-voice-options" />
+                      <datalist id="audio-voice-options">
+                        <option value="alloy"></option>
+                        <option value="echo"></option>
+                        <option value="fable"></option>
+                        <option value="onyx"></option>
+                        <option value="nova"></option>
+                        <option value="shimmer"></option>
+                      </datalist>
+                    </div>
+                    <div class="field">
+                      <label for="audio-language" data-i18n="audio.language">Language</label>
+                      <select id="audio-language" class="select">
+                        <option value="en">English (en)</option>
+                        <option value="pl">Polski (pl)</option>
+                        <option value="de">Deutsch (de)</option>
+                        <option value="es">Español (es)</option>
+                        <option value="fr">Français (fr)</option>
+                        <option value="ja">日本語 (ja)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="audio-speed"><span data-i18n="audio.speed">Speed</span> (<span id="audio-speed-val">1.00</span>x)</label>
+                      <input id="audio-speed" class="range" type="range" min="0.25" max="4.0" step="0.05" value="1.0" />
+                    </div>
+                    <div class="field">
+                      <label for="audio-pitch"><span data-i18n="audio.pitch">Pitch</span> (<span id="audio-pitch-val">0.0</span> st)</label>
+                      <input id="audio-pitch" class="range" type="range" min="-12" max="12" step="0.5" value="0" />
+                    </div>
+                  </div>
+
+                  <div id="audio-gen-fields" class="stack-sm" hidden>
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="audio-duration"><span data-i18n="audio.duration">Duration</span> (<span id="audio-duration-val">5.0</span>s)</label>
+                        <input id="audio-duration" class="range" type="range" min="0.5" max="60" step="0.5" value="5" />
+                      </div>
+                      <div id="audio-bpm-field" class="field">
+                        <label for="audio-bpm" data-i18n="audio.bpm">BPM (optional)</label>
+                        <input id="audio-bpm" class="input" type="number" min="30" max="260" step="1" placeholder="110" />
+                      </div>
+                    </div>
+                    <div id="audio-style-field" class="field">
+                      <label for="audio-style-tags" data-i18n="audio.style_tags">Style / Instruments</label>
+                      <input id="audio-style-tags" class="input" type="text" data-i18n-placeholder="audio.style_placeholder" placeholder="ambient, cinematic, warm synth, lo-fi…" />
+                    </div>
+                    <div class="field">
+                      <label for="audio-negative" data-i18n="audio.negative_label">Negative Prompt</label>
+                      <input id="audio-negative" class="input" type="text" data-i18n-placeholder="audio.negative_placeholder" placeholder="distortion, clipping, static noise, harsh hiss…" />
+                    </div>
+                  </div>
+
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="audio-format" data-i18n="audio.format">Output Format</label>
+                      <select id="audio-format" class="select">
+                        <option value="wav">WAV (PCM lossless)</option>
+                        <option value="mp3">MP3 (compressed)</option>
+                        <option value="ogg">OGG (Vorbis)</option>
+                        <option value="flac">FLAC (lossless)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="audio-seed" data-i18n="audio.seed">Seed (-1 = random)</label>
+                      <div class="input-with-btn">
+                        <input id="audio-seed" class="input" type="number" min="-1" max="2147483647" value="-1" />
+                        <button id="btn-audio-rand-seed" class="btn btn-sm btn-ghost" type="button" title="Random seed">🎲</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <details id="audio-advanced-details" class="accordion">
+                    <summary class="accordion-summary" data-i18n="audio.advanced_summary">Advanced Parameters (Sample Rate, Channels, Device, Offload, Model)</summary>
+                    <div class="accordion-body">
+                      <div class="form-grid-2">
+                        <div class="field">
+                          <label for="audio-sample-rate" data-i18n="audio.sample_rate">Sample Rate (Hz)</label>
+                          <select id="audio-sample-rate" class="select">
+                            <option value="">Auto</option>
+                            <option value="16000">16000 Hz</option>
+                            <option value="22050">22050 Hz</option>
+                            <option value="24000">24000 Hz</option>
+                            <option value="32000">32000 Hz</option>
+                            <option value="44100">44100 Hz</option>
+                            <option value="48000">48000 Hz</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="audio-channels" data-i18n="audio.channels">Channels</label>
+                          <select id="audio-channels" class="select">
+                            <option value="">Auto</option>
+                            <option value="1" data-i18n="audio.channels_mono">Mono (1)</option>
+                            <option value="2" data-i18n="audio.channels_stereo">Stereo (2)</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="audio-device" data-i18n="audio.device">Device</label>
+                          <select id="audio-device" class="select">
+                            <option value="auto" data-i18n="images.device_auto">Auto (CUDA)</option>
+                            <option value="cuda" data-i18n="images.device_cuda">CUDA Only</option>
+                            <option value="cpu" data-i18n="images.device_cpu">CPU</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="audio-guidance"><span data-i18n="audio.guidance">Guidance</span> (<span id="audio-guidance-val">3.5</span>)</label>
+                          <input id="audio-guidance" class="range" type="range" min="1" max="20" step="0.5" value="3.5" />
+                        </div>
+                        <div class="field">
+                          <label for="audio-model-input" data-i18n="audio.model_label">Model Override (optional)</label>
+                          <input id="audio-model-input" class="input" type="text" data-i18n-placeholder="audio.model_placeholder" placeholder="e.g. tts-1, musicgen-small, or local model path…" />
+                        </div>
+                      </div>
+                      <div class="toggle-row">
+                        <label class="checkbox-label"><input id="audio-normalize" type="checkbox" checked /> <span data-i18n="audio.normalize">Loudness Normalize</span></label>
+                        <label class="checkbox-label"><input id="audio-offload-cpu" type="checkbox" checked /> <span data-i18n="audio.offload_cpu">Offload to CPU</span></label>
+                        <label class="checkbox-label"><input id="audio-low-vram" type="checkbox" checked /> <span data-i18n="audio.low_vram">Low VRAM (8 GB Safe)</span></label>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                <div class="image-form-footer">
+                  <div id="audio-progress-card" class="progress-card" hidden>
+                    <div class="progress-header">
+                      <span id="audio-progress-status" class="progress-status" data-i18n="audio.state_queued">Queued…</span>
+                      <span id="audio-progress-metrics" class="mono-tag">0% · 0.0s</span>
+                    </div>
+                    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="audio-progress-aria">
+                      <div id="audio-progress-bar" class="progress-fill"></div>
+                    </div>
+                    <div class="progress-footer">
+                      <span id="audio-progress-resources" class="muted-text">Peak VRAM: — · Peak RAM: —</span>
+                      <button id="btn-audio-cancel" class="btn btn-sm btn-danger" type="button" data-i18n="audio.cancel">Cancel</button>
+                    </div>
+                  </div>
+
+                  <div class="action-row">
+                    <button id="btn-audio-generate" class="btn btn-primary btn-lg btn-block" type="submit" data-i18n="audio.generate">Generate Audio</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <!-- Right Audio Player & History Panel -->
+            <div class="card gallery-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="audio.history_title">Audio Library</h2>
+                  <p id="audio-history-count" class="muted-text" data-i18n="audio.history_count_zero">0 audio jobs</p>
+                </div>
+                <div class="toolbar-group">
+                  <select id="audio-history-mode-filter" class="select select-compact" aria-label="Filter audio by mode">
+                    <option value="" data-i18n="audio.filter_all">All modes</option>
+                    <option value="tts" data-i18n="audio.mode_tts">TTS</option>
+                    <option value="sfx" data-i18n="audio.mode_sfx">SFX</option>
+                    <option value="music" data-i18n="audio.mode_music">Music</option>
+                  </select>
+                  <input id="audio-history-search" class="input input-sm gallery-search" type="search" data-i18n-placeholder="audio.history_search" placeholder="Search prompts, voice or backend…" aria-label="Search audio library" />
+                </div>
+              </div>
+
+              <!-- Featured Audio Player + Waveform Scrubber -->
+              <div id="audio-player-deck" class="audio-player-deck" hidden>
+                <div class="audio-player-header">
+                  <div id="audio-player-title" class="audio-player-title"></div>
+                  <div id="audio-player-badges" class="audio-meta-row"></div>
+                </div>
+                <div id="audio-waveform-wrap" class="audio-waveform-wrap" title="Click to seek">
+                  <canvas id="audio-waveform-canvas" class="audio-waveform-canvas" width="640" height="56"></canvas>
+                </div>
+                <div class="audio-player-controls">
+                  <audio id="audio-featured-player" class="audio-featured-player" controls preload="metadata"></audio>
+                  <a id="audio-featured-download" class="btn btn-sm btn-ghost" href="#" download data-i18n="audio.download">Download</a>
+                </div>
+              </div>
+
+              <div id="audio-history-list" class="audio-history-list">
+                <div class="empty-state">
+                  <p data-i18n="audio.history_empty">Generated speech, sound effects, and music clips will appear here with playback and download.</p>
                 </div>
               </div>
             </div>

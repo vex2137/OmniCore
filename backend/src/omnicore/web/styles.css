@@ -1,4 +1,4 @@
-/* OmniCore v1.2.0 — Performance-First Responsive Stylesheet
+/* OmniCore v1.3.0 — Performance-First Responsive Stylesheet
  * - Crisp high-contrast dark theme (default) + light theme support
  * - Zero expensive backdrop-filter: blur or layout-thrashing animations
  * - Strict zero horizontal overflow down to 360px viewport width
@@ -2773,6 +2773,136 @@ body {
 }
 
 .dot-video {
+  background: var(--accent);
+}
+
+/* Audio Studio Player, Waveform & History */
+.audio-mode-bar {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.audio-mode-bar .mode-seg-btn {
+  justify-content: center;
+}
+
+.audio-player-deck {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.audio-player-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.audio-player-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-waveform-wrap {
+  position: relative;
+  width: 100%;
+  height: 56px;
+  border-radius: var(--radius-sm);
+  background: rgba(139, 128, 249, 0.08);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.audio-waveform-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.audio-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.audio-featured-player {
+  flex: 1 1 220px;
+  height: 36px;
+  min-width: 0;
+}
+
+.audio-history-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.audio-job-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.15s ease;
+}
+
+.audio-job-card.selected {
+  border-color: var(--accent);
+}
+
+.audio-job-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.audio-job-prompt {
+  font-size: 0.88rem;
+  color: var(--text-primary);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.audio-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.audio-job-player {
+  width: 100%;
+  height: 34px;
+  display: block;
+}
+
+.audio-job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.dot-audio {
   background: var(--accent);
 }
 

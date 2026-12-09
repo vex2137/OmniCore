@@ -331,6 +331,30 @@ export class OmniClient {
   }
   videoStats() { return this.request("/api/v1/videos/stats"); }
 
+  // Audio Generation (TTS, SFX, Music)
+  audioCapabilities() { return this.request("/api/v1/audio/capabilities"); }
+  submitAudioJob(body) {
+    return this.request("/api/v1/audio/jobs", { method: "POST", body });
+  }
+  listAudioJobs({ mode = "", state = "", query = "", limit = 50 } = {}) {
+    const params = new URLSearchParams();
+    if (mode) params.set("mode", mode);
+    if (state) params.set("state", state);
+    if (query) params.set("query", query);
+    params.set("limit", String(limit));
+    return this.request(`/api/v1/audio/jobs?${params.toString()}`);
+  }
+  getAudioJob(jobId) {
+    return this.request(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}`);
+  }
+  cancelAudioJob(jobId) {
+    return this.request(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+  }
+  deleteAudioJob(jobId) {
+    return this.request(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+  }
+  audioStats() { return this.request("/api/v1/audio/stats"); }
+
   // Authenticated media URL loader (uses blob URL when Bearer token is configured)
   async resolveImageSrc(url) {
     if (!this.getToken()) return url;

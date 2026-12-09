@@ -1,0 +1,816 @@
+"""Comprehensive unit & integration tests for the OmniCore Audio Generation subsystem."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import math
+import shutil
+import stat
+import struct
+import sys
+import threading
+import time
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from omnicore.app import create_app
+from omnicore.audio.backends import (
+    ExternalHttpAudioBackend,
+    parse_audio_progress,
+    validate_command_template,
+    validate_external_audio_url,
+)
+from omnicore.audio.postprocess import AudioPostProcessor, detect_audio_format, probe_wav_stdlib
+from omnicore.audio.store import AudioStore
+from omnicore.audio.types import (
+    AUDIO_PRESETS,
+    AUDIO_TERMINAL,
+    AudioError,
+    AudioJobRecord,
+    AudioParameters,
+)
+from omnicore.config import RuntimeConfig
+from omnicore.database import Database
+from omnicore.events import EventHub
+from omnicore.vram import VRAMOrchestrator
+
+
+def make_wav_bytes(
+    *,
+    duration_seconds: float = 0.25,
+    sample_rate: int = 16000,
+    channels: int = 1,
+    freq_hz: float = 440.0,
+) -> bytes:
+    """Synthesize a valid PCM16 WAV buffer purely in stdlib (no GPU/FFmpeg needed)."""
+    num_frames = max(1, int(duration_seconds * sample_rate))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        samples = bytearray()
+        for i in range(num_frames):
+            val = int(12000 * math.sin(2.0 * math.pi * freq_hz * (i / sample_rate)))
+            packed = struct.pack("<h", val)
+            samples.extend(packed * channels)
+        wf.writeframes(bytes(samples))
+    return buf.getvalue()
+
+
+def make_fake_audio_cli(
+    tmp_path: Path,
+    *,
+    name: str = "fake-audio-cli",
+    mode: str = "ok",
+    sleep_seconds: float = 0.0,
+    piper_stdin: bool = False,
+) -> Path:
+    """Create an executable Python fake audio runner script for deterministic subprocess tests."""
+    script = tmp_path / name
+    wav_b64 = base64.b64encode(make_wav_bytes(duration_seconds=0.3, sample_rate=22050)).decode()
+    help_flags = "--output_file --length_scale" if piper_stdin else "--mode --prompt --output"
+    body = f"""#!{sys.executable}
+import base64, json, pathlib, sys, time
+
+args = sys.argv[1:]
+if "--help" in args:
+    print("fake-audio-cli version: 1.0.0 {help_flags}")
+    sys.exit(0)
+
+stdin_text = sys.stdin.read().strip() if {piper_stdin!r} else ""
+out_path = None
+for i, tok in enumerate(args):
+    if tok in ("--output", "--output_file", "-o") and i + 1 < len(args):
+        out_path = pathlib.Path(args[i + 1])
+
+if {mode!r} == "oom":
+    print("CUDA out of memory while allocating audio tensor", flush=True)
+    sys.exit(1)
+if {mode!r} == "fail":
+    print("synthetic runner failure", file=sys.stderr, flush=True)
+    sys.exit(2)
+if {mode!r} == "empty":
+    if out_path:
+        out_path.write_bytes(b"")
+    sys.exit(0)
+
+print("Step 1/4 25%", flush=True)
+if {sleep_seconds!r} > 0:
+    time.sleep({sleep_seconds!r})
+print("Step 3/4 75%", flush=True)
+if {sleep_seconds!r} > 0:
+    time.sleep({sleep_seconds!r})
+
+if out_path is None:
+    out_path = pathlib.Path.cwd() / "output.wav"
+out_path.parent.mkdir(parents=True, exist_ok=True)
+out_path.write_bytes(base64.b64decode({wav_b64!r}))
+(out_path.parent / "invocation.json").write_text(json.dumps({{"args": args, "stdin": stdin_text}}))
+print("100% done", flush=True)
+"""
+    script.write_text(body, encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return script
+
+
+def wait_audio_job(client: TestClient, job_id: str, timeout: float = 10.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last: dict = {}
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/v1/audio/jobs/{job_id}")
+        assert resp.status_code == 200
+        last = resp.json()
+        if last["state"] in AUDIO_TERMINAL:
+            return last
+        time.sleep(0.03)
+    raise AssertionError(f"Audio job {job_id} did not reach terminal state: {last}")
+
+
+# ---------------------------------------------------------------------------
+# 1. Schema, Config, Template & SSRF URL Validation
+# ---------------------------------------------------------------------------
+
+
+def test_audio_parameters_and_config_validation(tmp_path):
+    # Accepts prompt or text alias and normalizes both
+    p_tts = AudioParameters(mode="tts", text="  Hello OmniCore  ", voice="nova", speed=1.25)
+    assert p_tts.prompt == "Hello OmniCore"
+    assert p_tts.text == "Hello OmniCore"
+
+    p_music = AudioParameters(
+        mode="music",
+        prompt="Warm synth pad",
+        duration_seconds=12.0,
+        bpm=96,
+        style_tags="  ambient, lo-fi  ",
+        output_format="flac",
+    )
+    assert p_music.style_tags == "ambient, lo-fi"
+    assert len(AUDIO_PRESETS) >= 6
+
+    with pytest.raises(ValidationError):
+        AudioParameters(mode="tts", prompt="   ")
+    with pytest.raises(ValidationError):
+        AudioParameters(mode="tts", prompt="hi", output_format="exe")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        AudioParameters(mode="tts", prompt="hi", voice="../etc/passwd")
+    with pytest.raises(ValidationError):
+        AudioParameters(mode="sfx", prompt="boom", duration_seconds=999.0)
+
+    # RuntimeConfig validation
+    with pytest.raises(ValueError, match="Audio runner"):
+        RuntimeConfig(data_dir=tmp_path, audio_runner="unknown")
+    with pytest.raises(ValueError, match="Audio external URL"):
+        RuntimeConfig(data_dir=tmp_path, audio_external_url="https://user:pass@api.example.com")
+    with pytest.raises(ValueError, match="Audio external URL"):
+        RuntimeConfig(data_dir=tmp_path, audio_external_url="file:///etc/passwd")
+    cfg = RuntimeConfig(data_dir=tmp_path, audio_external_api_key="supersecretapikey123")
+    assert "supersecretapikey123" not in repr(cfg)
+
+
+def test_command_template_validation():
+    tokens = validate_command_template(
+        "/usr/bin/my-tts --text {prompt} --out {output} --seed {seed}"
+    )
+    assert tokens == [
+        "/usr/bin/my-tts",
+        "--text",
+        "{prompt}",
+        "--out",
+        "{output}",
+        "--seed",
+        "{seed}",
+    ]
+
+    for dangerous in (
+        "/usr/bin/tts {prompt}; rm -rf /",
+        "/usr/bin/tts {prompt} | cat",
+        "/usr/bin/tts $(whoami) {output}",
+        "/usr/bin/tts `id` {output}",
+        "/usr/bin/tts {prompt} > /tmp/pwn",
+        "/usr/bin/tts {unknown_field}",
+        "/usr/bin/tts {prompt!r}",
+        "   ",
+    ):
+        with pytest.raises(AudioError):
+            validate_command_template(dangerous)
+
+
+def test_external_audio_url_ssrf_guard():
+    # Allowed: public HTTPS and loopback local TTS server
+    assert validate_external_audio_url("https://api.openai.com/v1/") == "https://api.openai.com/v1"
+    assert validate_external_audio_url("http://127.0.0.1:8880/v1") == "http://127.0.0.1:8880/v1"
+    assert validate_external_audio_url("http://localhost:8880") == "http://localhost:8880"
+
+    # Blocked: non-HTTP, creds, cloud metadata, link-local, unspecified, private LAN by default
+    for blocked in (
+        "file:///etc/passwd",
+        "ftp://example.com/audio",
+        "https://user:secret@api.example.com",
+        "https://api.example.com?token=1",
+        "http://169.254.169.254/latest/meta-data",
+        "http://metadata.google.internal/computeMetadata/v1",
+        "http://0.0.0.0:8000",
+        "http://10.0.0.5:8000",
+        "http://192.168.1.50:8000",
+    ):
+        with pytest.raises(AudioError) as exc_info:
+            validate_external_audio_url(blocked)
+        assert exc_info.value.code == "audio_invalid_endpoint"
+
+    # Private LAN allowed only when explicitly opted in; cloud metadata remains blocked
+    assert (
+        validate_external_audio_url("http://192.168.1.50:8000", allow_private_network=True)
+        == "http://192.168.1.50:8000"
+    )
+    with pytest.raises(AudioError):
+        validate_external_audio_url("http://169.254.169.254", allow_private_network=True)
+
+
+def test_progress_line_parser():
+    assert parse_audio_progress("Step 2/4") == pytest.approx(0.5)
+    assert parse_audio_progress("Rendering 75%") == pytest.approx(0.75)
+    assert parse_audio_progress("\x1b[32m3/10 [00:01]\x1b[0m") == pytest.approx(0.3)
+    assert parse_audio_progress("no progress here") is None
+
+
+# ---------------------------------------------------------------------------
+# 2. Local Subprocess End-to-End (TTS, SFX, Music, Piper stdin, Template, Errors)
+# ---------------------------------------------------------------------------
+
+
+def test_local_subprocess_tts_sfx_music_lifecycle_range_and_cleanup(tmp_path):
+    cli = make_fake_audio_cli(tmp_path, name="fake-audio-cli")
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        audio_cli=cli,
+        audio_runner="generic",
+        ffmpeg_bin=Path(
+            "/nonexistent/ffmpeg"
+        ),  # Force graceful WAV fallback for deterministic test
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    with TestClient(app, base_url="http://localhost") as client:
+        caps = client.get("/api/v1/audio/capabilities")
+        assert caps.status_code == 200
+        caps_data = caps.json()
+        assert caps_data["default_backend"] == "local-subprocess"
+        assert caps_data["ffmpeg_available"] is False
+        assert any(b["id"] == "local-subprocess" and b["available"] for b in caps_data["backends"])
+
+        # 1. TTS job
+        r_tts = client.post(
+            "/api/v1/audio/jobs",
+            json={
+                "mode": "tts",
+                "text": "Welcome to OmniCore Audio Studio.",
+                "voice": "nova",
+                "speed": 1.15,
+                "language": "en",
+                "output_format": "wav",
+                "device": "cpu",
+            },
+        )
+        assert r_tts.status_code == 202
+        job_tts = wait_audio_job(client, r_tts.json()["id"])
+        assert job_tts["state"] == "completed"
+        assert job_tts["phase"] == "completed"
+        assert job_tts["progress"] == 1.0
+        assert job_tts["output_format"] == "wav"
+        assert job_tts["mime_type"] == "audio/wav"
+        assert job_tts["sample_rate"] == 22050
+        assert job_tts["channels"] == 1
+        assert job_tts["duration_seconds"] is not None and job_tts["duration_seconds"] > 0.2
+        assert job_tts["file_size_bytes"] > 44
+        assert job_tts["audio_url"] == f"/api/v1/audio/jobs/{job_tts['id']}/file"
+
+        # Work dir cleaned up and sidecar written atomically
+        work_dir = app.state.audio.generations.work_root / job_tts["id"]
+        assert not work_dir.exists()
+        sidecar = app.state.audio.media_dir / f"{job_tts['id']}.json"
+        assert sidecar.is_file()
+        assert json.loads(sidecar.read_text())["id"] == job_tts["id"]
+
+        # Full file download & HTTP Range 206 streaming
+        full = client.get(job_tts["audio_url"])
+        assert full.status_code == 200
+        assert full.headers["content-type"].startswith("audio/wav")
+        assert full.headers.get("accept-ranges") == "bytes"
+        assert full.content[:4] == b"RIFF"
+
+        partial = client.get(job_tts["audio_url"], headers={"Range": "bytes=0-15"})
+        assert partial.status_code == 206
+        assert len(partial.content) == 16
+        assert partial.content == full.content[:16]
+        assert partial.headers["content-range"].startswith("bytes 0-15/")
+
+        dl = client.get(f"{job_tts['audio_url']}?download=true")
+        assert dl.status_code == 200
+        assert "attachment;" in dl.headers["content-disposition"]
+
+        # 2. SFX job requesting mp3 while FFmpeg is absent -> graceful WAV fallback
+        r_sfx = client.post(
+            "/api/v1/audio/jobs",
+            json={
+                "mode": "sfx",
+                "prompt": "Heavy rain hitting a cabin window",
+                "negative_prompt": "voices, music",
+                "duration_seconds": 3.0,
+                "seed": 1234,
+                "output_format": "mp3",
+                "device": "cpu",
+            },
+        )
+        assert r_sfx.status_code == 202
+        job_sfx = wait_audio_job(client, r_sfx.json()["id"])
+        assert job_sfx["state"] == "completed"
+        assert job_sfx["output_format"] == "wav"
+        assert job_sfx["postprocess_fallback"] is True
+        assert job_sfx["resolved_seed"] == 1234
+
+        # 3. Music job using preset_id
+        r_music = client.post(
+            "/api/v1/audio/jobs",
+            json={
+                "mode": "music",
+                "prompt": "Dreamy analog arpeggio",
+                "preset_id": "music_cpu_offload",
+                "bpm": 108,
+                "style_tags": "synthwave, warm",
+            },
+        )
+        assert r_music.status_code == 202
+        job_music = wait_audio_job(client, r_music.json()["id"])
+        assert job_music["state"] == "completed"
+        assert job_music["mode"] == "music"
+        assert job_music["parameters"]["bpm"] == 108
+
+        # List & filter jobs
+        all_jobs = client.get("/api/v1/audio/jobs").json()
+        assert len(all_jobs) == 3
+        sfx_only = client.get("/api/v1/audio/jobs", params={"mode": "sfx"}).json()
+        assert [j["id"] for j in sfx_only] == [job_sfx["id"]]
+        searched = client.get("/api/v1/audio/jobs", params={"query": "arpeggio"}).json()
+        assert [j["id"] for j in searched] == [job_music["id"]]
+
+        # Delete removes DB row, audio file, and sidecar
+        audio_file = app.state.audio.media_dir / job_sfx["output_filename"]
+        sfx_sidecar = app.state.audio.media_dir / f"{job_sfx['id']}.json"
+        assert audio_file.is_file() and sfx_sidecar.is_file()
+        del_resp = client.delete(f"/api/v1/audio/jobs/{job_sfx['id']}")
+        assert del_resp.status_code == 200
+        assert not audio_file.exists() and not sfx_sidecar.exists()
+        assert client.get(f"/api/v1/audio/jobs/{job_sfx['id']}").status_code == 404
+
+
+def test_local_piper_stdin_and_custom_command_template(tmp_path):
+    piper_cli = make_fake_audio_cli(tmp_path, name="piper", piper_stdin=True)
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_piper",
+        audio_cli=piper_cli,
+        audio_runner="auto",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    with TestClient(app, base_url="http://localhost") as client:
+        caps = client.get("/api/v1/audio/capabilities").json()
+        local_status = next(b for b in caps["backends"] if b["id"] == "local-subprocess")
+        assert local_status["runner"] == "piper"
+        assert local_status["uses_local_gpu"] is False
+
+        resp = client.post("/api/v1/audio/jobs", json={"mode": "tts", "prompt": "Cześć OmniCore"})
+        assert resp.status_code == 202
+        done = wait_audio_job(client, resp.json()["id"])
+        assert done["state"] == "completed"
+        assert done["execution_device"] == "cpu"
+
+    # Custom template runner
+    tpl_cli = make_fake_audio_cli(tmp_path, name="custom-synth")
+    cfg2 = RuntimeConfig(
+        data_dir=tmp_path / "data_tpl",
+        audio_command_template=f"{tpl_cli} --mode {{mode}} --prompt {{prompt}} --output {{output}}",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app2 = create_app(cfg2)
+    with TestClient(app2, base_url="http://localhost") as client2:
+        resp2 = client2.post(
+            "/api/v1/audio/jobs",
+            json={"mode": "sfx", "prompt": "Laser zap", "device": "cpu"},
+        )
+        assert resp2.status_code == 202
+        done2 = wait_audio_job(client2, resp2.json()["id"])
+        assert done2["state"] == "completed"
+
+
+def test_local_subprocess_failures_oom_and_cancellation(tmp_path):
+    # OOM failure
+    oom_cli = make_fake_audio_cli(tmp_path, name="oom-cli", mode="oom")
+    cfg_oom = RuntimeConfig(
+        data_dir=tmp_path / "d_oom",
+        audio_cli=oom_cli,
+        audio_runner="generic",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    with TestClient(create_app(cfg_oom), base_url="http://localhost") as client:
+        job = client.post(
+            "/api/v1/audio/jobs", json={"mode": "sfx", "prompt": "boom", "device": "cpu"}
+        ).json()
+        res = wait_audio_job(client, job["id"])
+        assert res["state"] == "failed"
+        assert res["error_code"] == "out_of_memory"
+        assert not (client.app.state.audio.generations.work_root / job["id"]).exists()
+
+    # Slow job cancellation
+    slow_cli = make_fake_audio_cli(tmp_path, name="slow-cli", sleep_seconds=5.0)
+    cfg_slow = RuntimeConfig(
+        data_dir=tmp_path / "d_slow",
+        audio_cli=slow_cli,
+        audio_runner="generic",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    with TestClient(create_app(cfg_slow), base_url="http://localhost") as client:
+        job = client.post(
+            "/api/v1/audio/jobs", json={"mode": "music", "prompt": "long track", "device": "cpu"}
+        ).json()
+        time.sleep(0.2)
+        cancelled = client.post(f"/api/v1/audio/jobs/{job['id']}/cancel")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["state"] == "cancelled"
+        assert not (client.app.state.audio.generations.work_root / job["id"]).exists()
+        assert list(client.app.state.audio.media_dir.glob(f"{job['id']}.*")) == []
+
+
+# ---------------------------------------------------------------------------
+# 3. External HTTP Backend (OpenAI /v1/audio/speech, Generic Async, No VRAM Eviction)
+# ---------------------------------------------------------------------------
+
+
+def test_external_http_openai_speech_never_evicts_local_gpu_vram(tmp_path):
+    wav_payload = make_wav_bytes(duration_seconds=0.4, sample_rate=24000)
+    seen_requests: list[tuple[str, str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "tts-1"}]})
+        if request.method == "POST" and request.url.path == "/v1/audio/speech":
+            seen_requests.append(
+                (
+                    request.method,
+                    str(request.url),
+                    dict(request.headers),
+                    json.loads(request.content),
+                )
+            )
+            return httpx.Response(200, content=wav_payload, headers={"Content-Type": "audio/wav"})
+        return httpx.Response(404)
+
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_ext",
+        audio_external_url="https://audio.example.com/v1",
+        audio_external_api_key="test-key-xyz",
+        audio_external_api_style="openai",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    app.state.audio.external_backend._transport = httpx.MockTransport(handler)
+
+    # Track whether local LLM / Image unloaders are EVER called by VRAMOrchestrator
+    unloaded = {"text": 0, "image": 0}
+
+    async def fake_text_unload() -> list[int]:
+        unloaded["text"] += 1
+        return []
+
+    async def fake_image_unload() -> list[int]:
+        unloaded["image"] += 1
+        return []
+
+    app.state.vram.register_text(fake_text_unload, lambda: "loaded-local-llm.gguf")
+    app.state.vram.register_image(fake_image_unload, lambda: "loaded-flux.gguf")
+    app.state.vram.owner = "text"
+    app.state.vram.active_model = "loaded-local-llm.gguf"
+
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post(
+            "/api/v1/audio/jobs",
+            json={
+                "backend_id": "external-http",
+                "mode": "tts",
+                "text": "External speech keeps local GPU warm.",
+                "voice": "shimmer",
+                "speed": 1.2,
+                "output_format": "wav",
+                "device": "cuda",  # Even if device=cuda, external backend MUST NOT touch VRAM
+            },
+        )
+        assert resp.status_code == 202
+        done = wait_audio_job(client, resp.json()["id"])
+        assert done["state"] == "completed"
+        assert done["backend_kind"] == "external"
+        assert done["execution_device"] == "external"
+        assert done["duration_seconds"] == pytest.approx(0.4, abs=0.05)
+
+        assert len(seen_requests) == 1
+        _, url, headers, body = seen_requests[0]
+        assert url == "https://audio.example.com/v1/audio/speech"
+        assert headers.get("authorization") == "Bearer test-key-xyz"
+        assert body["input"] == "External speech keeps local GPU warm."
+        assert body["voice"] == "shimmer"
+        assert body["speed"] == 1.2
+
+        # Local LLM and Image models were NOT evicted!
+        assert unloaded == {"text": 0, "image": 0}
+        assert app.state.vram.owner == "text"
+        assert app.state.vram.active_model == "loaded-local-llm.gguf"
+
+
+def test_local_gpu_audio_coordinates_vram_while_cpu_mode_preserves_vram(tmp_path):
+    cli = make_fake_audio_cli(tmp_path, name="musicgen")
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_vram",
+        audio_cli=cli,
+        audio_runner="musicgen",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    unloaded = {"text": 0}
+
+    async def fake_text_unload() -> list[int]:
+        unloaded["text"] += 1
+        return []
+
+    text_loaded = {"model": "local-llm.gguf"}
+    app.state.vram.register_text(fake_text_unload, lambda: text_loaded["model"])
+    app.state.vram.owner = "text"
+    app.state.vram.active_model = "local-llm.gguf"
+
+    with TestClient(app, base_url="http://localhost") as client:
+        # 1. CPU-only local job leaves local LLM untouched in VRAM
+        r_cpu = client.post(
+            "/api/v1/audio/jobs",
+            json={"mode": "music", "prompt": "CPU ambient", "device": "cpu"},
+        )
+        assert wait_audio_job(client, r_cpu.json()["id"])["state"] == "completed"
+        assert unloaded["text"] == 0
+        assert app.state.vram.owner == "text"
+
+        # 2. Local GPU audio job acquires VRAMOrchestrator and unloads text model first
+        r_gpu = client.post(
+            "/api/v1/audio/jobs",
+            json={"mode": "music", "prompt": "GPU ambient", "device": "cuda"},
+        )
+        assert wait_audio_job(client, r_gpu.json()["id"])["state"] == "completed"
+        assert unloaded["text"] == 1
+
+
+def test_external_http_generic_async_polling_and_redirect_ssrf_block(tmp_path):
+    wav_payload = make_wav_bytes(duration_seconds=0.2, sample_rate=16000)
+    polls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "version": "2.3"})
+        if request.method == "POST" and request.url.path == "/generations":
+            return httpx.Response(202, json={"id": "rem-1", "state": "running", "progress": 0.25})
+        if request.method == "GET" and request.url.path == "/generations/rem-1":
+            polls["count"] += 1
+            if polls["count"] == 1:
+                return httpx.Response(
+                    200, json={"id": "rem-1", "state": "running", "progress": 0.7}
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rem-1",
+                    "state": "completed",
+                    "format": "wav",
+                    "audio_url": "/files/rem-1.wav",
+                },
+            )
+        if request.method == "GET" and request.url.path == "/files/rem-1.wav":
+            return httpx.Response(200, content=wav_payload, headers={"Content-Type": "audio/wav"})
+        return httpx.Response(404)
+
+    backend = ExternalHttpAudioBackend(
+        "https://provider.example.com",
+        api_key="tok123",
+        api_style="generic",
+        custom_headers={"X-Custom-Client": "OmniCore"},
+        poll_interval=0.05,
+        transport=httpx.MockTransport(handler),
+    )
+
+    # Cross-origin download URL must be denied
+    with pytest.raises(AudioError) as exc_info:
+        backend._validate_download_url("https://evil.attacker.example/steal.wav")
+    assert exc_info.value.code == "download_redirect_denied"
+
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_gen",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    app.state.audio.registry.register(backend, replace=True)
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post(
+            "/api/v1/audio/jobs",
+            json={"backend_id": "external-http", "mode": "music", "prompt": "Ambient chords"},
+        )
+        assert resp.status_code == 202
+        done = wait_audio_job(client, resp.json()["id"])
+        assert done["state"] == "completed"
+        assert polls["count"] == 2
+        file_resp = client.get(done["audio_url"])
+        assert file_resp.status_code == 200 and file_resp.content == wav_payload
+
+
+# ---------------------------------------------------------------------------
+# 4. Path Traversal, Symlink Rejection, Post-Processing (FFmpeg + Fallback) & SSE
+# ---------------------------------------------------------------------------
+
+
+def test_audio_path_traversal_and_symlink_rejection(tmp_path):
+    cli = make_fake_audio_cli(tmp_path, name="safe-cli")
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_sec",
+        audio_cli=cli,
+        audio_runner="generic",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post(
+            "/api/v1/audio/jobs", json={"mode": "tts", "prompt": "Security test", "device": "cpu"}
+        )
+        done = wait_audio_job(client, resp.json()["id"])
+        assert done["state"] == "completed"
+
+        # Tamper stored record with traversal path -> 403 invalid_path
+        rec = app.state.audio.store.job(done["id"])
+        rec.output_filename = "../../etc/passwd"
+        app.state.audio.store.save_job(rec)
+        bad = client.get(f"/api/v1/audio/jobs/{done['id']}/file")
+        assert bad.status_code == 403
+        assert bad.json()["error"]["code"] == "invalid_path"
+
+        # Replace output with symlink inside media_dir -> 403 invalid_path
+        outside = tmp_path / "outside.wav"
+        outside.write_bytes(make_wav_bytes())
+        link = app.state.audio.media_dir / "escape.wav"
+        link.symlink_to(outside)
+        rec.output_filename = "escape.wav"
+        app.state.audio.store.save_job(rec)
+        bad_link = client.get(f"/api/v1/audio/jobs/{done['id']}/file")
+        assert bad_link.status_code == 403
+        assert bad_link.json()["error"]["code"] == "invalid_path"
+
+
+def test_audio_postprocessor_ffmpeg_transcoding_and_fallback(tmp_path):
+    work = tmp_path / "work"
+    media = tmp_path / "media"
+    work.mkdir()
+    src = work / "raw.wav"
+    src.write_bytes(make_wav_bytes(duration_seconds=0.35, sample_rate=24000, channels=1))
+
+    assert detect_audio_format(src) == "wav"
+    meta = probe_wav_stdlib(src)
+    assert meta["sample_rate"] == 24000
+    assert meta["channels"] == 1
+    assert meta["duration_seconds"] == pytest.approx(0.35, abs=0.02)
+
+    # 1. Fallback without FFmpeg preserves WAV safely
+    pp_fallback = AudioPostProcessor(ffmpeg_bin=Path("/nonexistent/ffmpeg"))
+    res_fb = asyncio.run(
+        pp_fallback.process(
+            input_path=src,
+            work_dir=work,
+            media_dir=media,
+            job_id="job-fb",
+            requested_format="mp3",
+            sample_rate=44100,
+            channels=2,
+            normalize=True,
+        )
+    )
+    assert res_fb.fallback_used is True
+    assert res_fb.output_format == "wav"
+    assert res_fb.output_path == media / "job-fb.wav"
+    assert res_fb.sample_rate == 24000
+
+    # 2. Real FFmpeg transcode if ffmpeg is available on the machine
+    if shutil.which("ffmpeg"):
+        pp_real = AudioPostProcessor()
+        for fmt in ("mp3", "ogg", "flac"):
+            res = asyncio.run(
+                pp_real.process(
+                    input_path=src,
+                    work_dir=work,
+                    media_dir=media,
+                    job_id=f"job-{fmt}",
+                    requested_format=fmt,  # type: ignore[arg-type]
+                    sample_rate=22050,
+                    channels=2,
+                    normalize=False,
+                )
+            )
+            assert res.fallback_used is False
+            assert res.output_format == fmt
+            assert res.output_path.is_file() and res.file_size_bytes > 0
+            assert detect_audio_format(res.output_path) == fmt
+
+
+def test_audio_sse_events_job_stream_and_global_ready(tmp_path):
+    cli = make_fake_audio_cli(tmp_path, name="sse-cli")
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_sse",
+        audio_cli=cli,
+        audio_runner="generic",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    with TestClient(create_app(cfg), base_url="http://localhost") as client:
+        # Global stream initial ready snapshot
+        global_resp = client.get("/api/v1/audio/events?once=true")
+        assert global_resp.status_code == 200
+        assert global_resp.headers["content-type"].startswith("text/event-stream")
+        first_data = next(
+            line[6:] for line in global_resp.text.splitlines() if line.startswith("data: ")
+        )
+        assert json.loads(first_data)["type"] == "audio.ready"
+
+        # Single-job SSE stream reaches completed snapshot
+        job = client.post(
+            "/api/v1/audio/jobs",
+            json={"mode": "tts", "prompt": "Stream my progress", "device": "cpu"},
+        ).json()
+        stream_resp = client.get(f"/api/v1/audio/events?job_id={job['id']}")
+        assert stream_resp.status_code == 200
+        frames = [
+            json.loads(line[6:])
+            for line in stream_resp.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert frames and frames[-1]["id"] == job["id"]
+        assert frames[-1]["state"] == "completed"
+
+
+def test_audio_store_concurrent_writes_and_restart_interruption(tmp_path):
+    db = Database(tmp_path / "db")
+    db.initialize()
+    store = AudioStore(db)
+    store.initialize()
+
+    workers = 6
+    barrier = threading.Barrier(workers)
+
+    def write_job(idx: int) -> str:
+        barrier.wait()
+        rec = AudioJobRecord(
+            id=f"job-{idx:04d}",
+            mode="tts",
+            backend_id="local-subprocess",
+            backend_kind="local",
+            state="running",
+            phase="generating",
+            parameters=AudioParameters(mode="tts", prompt=f"Hello {idx}"),
+            created_at=f"2026-12-09T19:00:{idx:02d}+00:00",
+            updated_at=f"2026-12-09T19:00:{idx:02d}+00:00",
+        )
+        store.save_job(rec)
+        return rec.id
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        ids = [f.result() for f in [pool.submit(write_job, i) for i in range(workers)]]
+    assert len(ids) == workers
+    assert len(store.jobs()) == workers
+
+    # Restarting manager marks non-terminal jobs as interrupted
+    cfg = RuntimeConfig(data_dir=tmp_path / "db", ollama_enabled=False)
+    hub = EventHub()
+    vram = VRAMOrchestrator(hub)
+    from omnicore.audio.api import AudioService
+
+    svc = AudioService(db, cfg, hub, vram)
+    svc.initialize()
+    for job in store.jobs():
+        assert job.state == "interrupted"
+        assert job.error_code == "backend_restarted"

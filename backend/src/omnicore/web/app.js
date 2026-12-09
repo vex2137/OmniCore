@@ -1,5 +1,5 @@
 /**
- * OmniCore v1.2.0 Responsive Desktop & Mobile Web UI Controller
+ * OmniCore v1.3.0 Responsive Desktop & Mobile Web UI Controller
  * - Zero-framework, XSS-safe DOM updates
  * - rAF-batched token streaming (no layout thrashing or full-list re-renders)
  * - Full v1.0.0 parity (Chat, Models, HF, Agents, Hardware/CUDA, Settings) + v1.1.0 Image Studio
@@ -221,6 +221,13 @@ const state = {
   videoGallery: [],
   activeVideoJobId: null,
   activeVideoStreamAbort: null,
+  audioCapabilities: null,
+  audioJobs: [],
+  audioMode: "tts",
+  activeAudioJobId: null,
+  activeAudioStreamAbort: null,
+  selectedAudioJobId: null,
+  audioWaveformPeaks: null,
   activeTextStreamAbort: null,
   activeTextSubmitAbort: null,
   textGenerationInFlight: false,
@@ -813,6 +820,7 @@ function setView(viewName) {
 
   if (viewName === "images") refreshImagesView();
   if (viewName === "videos") refreshVideosView();
+  if (viewName === "audio") refreshAudioView();
   if (viewName === "models") refreshModelsView();
   if (viewName === "agents") refreshAgentsView();
   if (viewName === "hardware") refreshHardwareView();
@@ -831,7 +839,7 @@ function closeDrawer() {
 
 function setupViewportAndKeyboard() {
   // Start Advanced Parameters collapsed by default so the full form fits cleanly without scrolling
-  for (const id of ["img-advanced-details", "video-advanced-details"]) {
+  for (const id of ["img-advanced-details", "video-advanced-details", "audio-advanced-details"]) {
     const details = $(id);
     if (details) {
       details.open = false;
@@ -937,6 +945,7 @@ async function runShortcutAction(actionId) {
       if (state.activeTextJobId || state.activeAgentRunId) $("btn-chat-cancel").click();
       else if (state.activeImageJobId) $("btn-img-cancel").click();
       else if (state.activeVideoJobId) $("btn-video-cancel").click();
+      else if (state.activeAudioJobId) $("btn-audio-cancel").click();
       break;
     case "toggle_sidebar":
       $("app").classList.toggle("sidebar-collapsed");
@@ -950,6 +959,7 @@ async function runShortcutAction(actionId) {
     case "generate_image":
       if (state.view === "images") $("image-form").requestSubmit();
       else if (state.view === "videos") $("video-form").requestSubmit();
+      else if (state.view === "audio") $("audio-form").requestSubmit();
       break;
     case "free_vram":
       $("btn-quick-unload").click();
@@ -1036,7 +1046,12 @@ function setupKeyboardShortcuts() {
     for (const item of SHORTCUT_META) {
       const bound = state.shortcuts[item.id] || DEFAULT_SHORTCUTS[item.id];
       if (bound === combo) {
-        if (item.id === "generate_image" && state.view !== "images" && state.view !== "videos") continue;
+        if (
+          item.id === "generate_image" &&
+          state.view !== "images" &&
+          state.view !== "videos" &&
+          state.view !== "audio"
+        ) continue;
         e.preventDefault();
         runShortcutAction(item.id);
         return;
@@ -1088,6 +1103,14 @@ function renderVramPill(vram) {
       vram.idle_unload_remaining_seconds != null
         ? i18n.t("vram.badge_video_warm", { sec: Math.ceil(vram.idle_unload_remaining_seconds) })
         : i18n.t("vram.badge_video_active");
+  } else if (vram.owner === "audio") {
+    dotClass = "dot dot-audio";
+    label = vram.state === "active" ? i18n.t("vram.gpu_audio_active") : i18n.t("vram.gpu_audio_warm");
+    badgeClass = "badge badge-active";
+    badgeText =
+      vram.idle_unload_remaining_seconds != null
+        ? i18n.t("vram.badge_audio_warm", { sec: Math.ceil(vram.idle_unload_remaining_seconds) })
+        : i18n.t("vram.badge_audio_active");
   } else if (vram.owner === "text") {
     dotClass = "dot dot-text";
     label = i18n.t("vram.gpu_llm");
@@ -1112,6 +1135,11 @@ function renderVramPill(vram) {
   if (videoBadge) {
     videoBadge.className = badgeClass;
     videoBadge.textContent = badgeText;
+  }
+  const audioBadge = $("audio-vram-badge");
+  if (audioBadge) {
+    audioBadge.className = badgeClass;
+    audioBadge.textContent = badgeText;
   }
 
   if (state.view === "hardware") {
@@ -4818,6 +4846,584 @@ async function refreshVideosView() {
   }
 }
 
+/* ---------- Audio Studio (TTS, SFX, Music) ---------- */
+
+function updateAudioReadout() {
+  const readout = $("audio-spec-readout");
+  if (!readout) return;
+  const mode = state.audioMode || "tts";
+  const fmt = ($("audio-format")?.value || "wav").toUpperCase();
+  if (mode === "tts") {
+    const voice = $("audio-voice")?.value?.trim() || "alloy";
+    const speed = Number($("audio-speed")?.value || 1.0).toFixed(2);
+    readout.textContent = `TTS · ${fmt} · ${speed}x · ${voice}`;
+  } else if (mode === "sfx") {
+    const dur = Number($("audio-duration")?.value || 5.0).toFixed(1);
+    readout.textContent = `SFX · ${dur}s · ${fmt}`;
+  } else {
+    const dur = Number($("audio-duration")?.value || 8.0).toFixed(1);
+    const bpm = $("audio-bpm")?.value?.trim();
+    readout.textContent = bpm ? `MUSIC · ${dur}s · ${bpm} BPM · ${fmt}` : `MUSIC · ${dur}s · ${fmt}`;
+  }
+}
+
+function setAudioMode(mode) {
+  const normalized = ["tts", "sfx", "music"].includes(mode) ? mode : "tts";
+  state.audioMode = normalized;
+  if ($("audio-mode-select")) $("audio-mode-select").value = normalized;
+  for (const btn of document.querySelectorAll("#audio-mode-switcher .mode-seg-btn")) {
+    const active = btn.dataset.audioMode === normalized;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  const ttsFields = $("audio-tts-fields");
+  const genFields = $("audio-gen-fields");
+  if (ttsFields) ttsFields.hidden = normalized !== "tts";
+  if (genFields) genFields.hidden = normalized === "tts";
+  if ($("audio-bpm-field")) $("audio-bpm-field").hidden = normalized !== "music";
+  if ($("audio-style-field")) $("audio-style-field").hidden = normalized !== "music";
+
+  const labelEl = $("audio-prompt-label");
+  const promptEl = $("audio-prompt");
+  if (labelEl) labelEl.textContent = i18n.t(`audio.prompt_${normalized}_label`);
+  if (promptEl) promptEl.placeholder = i18n.t(`audio.prompt_${normalized}_placeholder`);
+
+  renderAudioPresets(state.audioCapabilities?.presets || []);
+  updateAudioReadout();
+}
+
+function renderAudioPresets(presets) {
+  const wrap = $("audio-presets");
+  if (!wrap) return;
+  wrap.textContent = "";
+  const mode = state.audioMode || "tts";
+  const matching = (presets || []).filter((p) => p.mode === mode);
+  const list = matching.length ? matching : presets || [];
+  for (const p of list) {
+    const tierKey = `audio.tier_${p.vram_tier || "low"}`;
+    const metaParts = [p.output_format.toUpperCase()];
+    if (p.duration_seconds != null) metaParts.push(`${p.duration_seconds}s`);
+    if (p.sample_rate) metaParts.push(`${Math.round(p.sample_rate / 1000)} kHz`);
+    metaParts.push(i18n.t(tierKey));
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        class: "preset-btn",
+        dataset: { presetId: p.id },
+        onclick: () => {
+          if (p.mode !== state.audioMode) setAudioMode(p.mode);
+          $("audio-format").value = p.output_format;
+          if ($("audio-sample-rate")) $("audio-sample-rate").value = p.sample_rate ? String(p.sample_rate) : "";
+          if ($("audio-channels")) $("audio-channels").value = p.channels ? String(p.channels) : "";
+          if (p.duration_seconds != null) {
+            $("audio-duration").value = String(p.duration_seconds);
+            $("audio-duration-val").textContent = Number(p.duration_seconds).toFixed(1);
+          }
+          if (p.voice) $("audio-voice").value = p.voice;
+          if (p.speed != null) {
+            $("audio-speed").value = String(p.speed);
+            $("audio-speed-val").textContent = Number(p.speed).toFixed(2);
+          }
+          if (p.language && $("audio-language")) $("audio-language").value = p.language;
+          if (p.bpm != null && $("audio-bpm")) $("audio-bpm").value = String(p.bpm);
+          if (p.style_tags && $("audio-style-tags")) $("audio-style-tags").value = p.style_tags;
+          if ($("audio-device")) $("audio-device").value = p.recommended_device || "auto";
+          if ($("audio-offload-cpu")) $("audio-offload-cpu").checked = Boolean(p.recommended_offload_to_cpu);
+          if ($("audio-low-vram")) $("audio-low-vram").checked = Boolean(p.recommended_low_vram);
+          updateAudioReadout();
+        },
+      },
+      [
+        el("span", { class: "preset-dims", text: p.label }),
+        el("span", { class: "preset-tier", text: metaParts.join(" · ") }),
+      ]
+    );
+    wrap.append(btn);
+  }
+}
+
+function buildFallbackWaveformPeaks(seedKey, barCount = 72) {
+  let h = 2166136261;
+  const src = String(seedKey || "omnicore-audio");
+  for (let i = 0; i < src.length; i += 1) {
+    h ^= src.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const peaks = [];
+  for (let i = 0; i < barCount; i += 1) {
+    h = Math.imul(h ^ (i + 17), 2246822519) >>> 0;
+    const envelope = Math.sin(((i + 1) / (barCount + 1)) * Math.PI);
+    const val = 0.18 + ((h % 1000) / 1000) * 0.75 * (0.45 + 0.55 * envelope);
+    peaks.push(Math.max(0.12, Math.min(1.0, val)));
+  }
+  return peaks;
+}
+
+function drawAudioWaveform(peaks, progressFrac = 0) {
+  const canvas = $("audio-waveform-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const bars = Array.isArray(peaks) && peaks.length ? peaks : buildFallbackWaveformPeaks("default");
+  const gap = 2;
+  const barW = Math.max(2, (w - gap * (bars.length - 1)) / bars.length);
+  const playedCount = Math.round(Math.max(0, Math.min(1, progressFrac)) * bars.length);
+
+  for (let i = 0; i < bars.length; i += 1) {
+    const amp = Math.max(0.1, Math.min(1, bars[i]));
+    const bh = Math.max(4, amp * (h - 10));
+    const x = i * (barW + gap);
+    const y = (h - bh) / 2;
+    ctx.fillStyle = i < playedCount ? "#8b80f9" : "rgba(139, 128, 249, 0.34)";
+    ctx.fillRect(x, y, barW, bh);
+  }
+}
+
+async function decodeWaveformPeaks(srcUrl, fallbackKey, barCount = 72) {
+  try {
+    const resp = await fetch(srcUrl, { headers: srcUrl.startsWith("blob:") ? {} : api.headers() });
+    if (!resp.ok) return buildFallbackWaveformPeaks(fallbackKey, barCount);
+    const buf = await resp.arrayBuffer();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return buildFallbackWaveformPeaks(fallbackKey, barCount);
+    const audioCtx = new AudioCtx();
+    try {
+      const decoded = await audioCtx.decodeAudioData(buf.slice(0));
+      const data = decoded.getChannelData(0);
+      const step = Math.max(1, Math.floor(data.length / barCount));
+      const peaks = [];
+      let maxPeak = 0.001;
+      for (let i = 0; i < barCount; i += 1) {
+        let localMax = 0;
+        const start = i * step;
+        const end = Math.min(data.length, start + step);
+        for (let j = start; j < end; j += 1) {
+          const v = Math.abs(data[j]);
+          if (v > localMax) localMax = v;
+        }
+        if (localMax > maxPeak) maxPeak = localMax;
+        peaks.push(localMax);
+      }
+      return peaks.map((p) => Math.max(0.1, p / maxPeak));
+    } finally {
+      audioCtx.close().catch(() => {});
+    }
+  } catch {
+    return buildFallbackWaveformPeaks(fallbackKey, barCount);
+  }
+}
+
+function formatAudioMetaPills(job) {
+  const pills = [
+    el("span", { class: "badge badge-active", text: (job.mode || "tts").toUpperCase() }),
+  ];
+  if (job.output_format) {
+    pills.push(el("span", { class: "mono-tag", text: job.output_format.toUpperCase() }));
+  }
+  if (job.duration_seconds != null) {
+    pills.push(el("span", { class: "mono-tag", text: `${Number(job.duration_seconds).toFixed(2)}s` }));
+  }
+  if (job.sample_rate) {
+    pills.push(el("span", { class: "mono-tag", text: `${Math.round(job.sample_rate / 1000 * 10) / 10} kHz` }));
+  }
+  if (job.channels) {
+    pills.push(el("span", { class: "mono-tag", text: job.channels === 2 ? "Stereo" : "Mono" }));
+  }
+  if (job.backend_id) {
+    pills.push(el("span", { class: "mono-tag", text: job.backend_id }));
+  }
+  if (job.postprocess_fallback) {
+    pills.push(el("span", { class: "badge badge-idle", text: i18n.t("audio.fallback_badge") }));
+  }
+  return pills;
+}
+
+async function loadAudioInFeaturedPlayer(job) {
+  const deck = $("audio-player-deck");
+  const player = $("audio-featured-player");
+  const dl = $("audio-featured-download");
+  if (!deck || !player || !job || !job.audio_url) return;
+
+  state.selectedAudioJobId = job.id;
+  deck.hidden = false;
+  $("audio-player-title").textContent = job.parameters?.prompt || job.output_filename || job.id;
+
+  const badgeRow = $("audio-player-badges");
+  badgeRow.textContent = "";
+  for (const pill of formatAudioMetaPills(job)) badgeRow.append(pill);
+
+  const src = await api.resolveMediaSrc(job.audio_url);
+  player.src = src;
+  if (dl) {
+    dl.href = `${job.audio_url}?download=true`;
+    dl.download = job.output_filename || `${job.id}.${job.output_format || "wav"}`;
+    if (api.getToken()) {
+      dl.href = src;
+    }
+  }
+  state.audioWaveformPeaks = buildFallbackWaveformPeaks(job.id);
+  drawAudioWaveform(state.audioWaveformPeaks, 0);
+  const peaks = await decodeWaveformPeaks(src, job.id);
+  if (state.selectedAudioJobId === job.id) {
+    state.audioWaveformPeaks = peaks;
+    const frac = player.duration ? player.currentTime / player.duration : 0;
+    drawAudioWaveform(peaks, frac);
+  }
+}
+
+function renderAudioProgress(job) {
+  const card = $("audio-progress-card");
+  if (!card) return;
+  if (!job) {
+    card.hidden = true;
+    return;
+  }
+  const terminal = ["completed", "cancelled", "failed", "interrupted"].includes(job.state);
+  card.hidden = false;
+
+  let statusText;
+  if (job.state === "failed") {
+    statusText = i18n.t("audio.state_failed", { code: job.error_code || "error" });
+  } else if (job.state === "queued") {
+    statusText = i18n.t("audio.state_queued");
+  } else if (job.state === "running") {
+    const phaseKey = `audio.phase_${job.phase || "generating"}`;
+    statusText = i18n.t(phaseKey);
+  } else {
+    statusText = i18n.t(`audio.state_${job.state}`);
+  }
+  $("audio-progress-status").textContent = statusText;
+
+  const pct = Math.max(0, Math.min(1, Number(job.progress || 0)));
+  const pctInt = Math.round(pct * 100);
+  const elapsed = Number(job.elapsed_seconds || 0);
+
+  $("audio-progress-bar").style.transform = `scaleX(${pct})`;
+  $("audio-progress-aria").setAttribute("aria-valuenow", String(pctInt));
+  $("audio-progress-metrics").textContent = i18n.t("audio.metrics_progress", {
+    pct: pctInt,
+    elapsed: elapsed.toFixed(1),
+  });
+  $("audio-progress-resources").textContent = i18n.t("audio.resources_summary", {
+    vram: job.peak_vram_bytes != null ? formatBytes(job.peak_vram_bytes) : "—",
+    ram: job.peak_ram_bytes != null ? formatBytes(job.peak_ram_bytes) : "—",
+  });
+
+  $("btn-audio-cancel").hidden = terminal;
+  $("btn-audio-generate").disabled = !terminal;
+
+  if (terminal) {
+    state.activeAudioJobId = null;
+    if (job.state === "completed") {
+      playCompletionChime();
+      toast(
+        i18n.t("audio.completed_toast", {
+          sec: Number(job.total_seconds || job.elapsed_seconds).toFixed(1),
+        }),
+        "success"
+      );
+      setTimeout(() => {
+        if (!state.activeAudioJobId) card.hidden = true;
+      }, 2400);
+      loadAudioInFeaturedPlayer(job);
+      loadAudioHistory();
+    } else if (job.state === "failed") {
+      toast(i18n.t("audio.state_failed", { code: job.error_code || "unknown" }), "error");
+      loadAudioHistory();
+    } else if (job.state === "cancelled") {
+      toast(i18n.t("audio.cancelled_toast"));
+      card.hidden = true;
+      loadAudioHistory();
+    }
+    refreshVramStatus();
+  }
+}
+
+async function handleAudioSubmit(e) {
+  e.preventDefault();
+  const prompt = $("audio-prompt").value.trim();
+  if (!prompt) return;
+
+  const mode = state.audioMode || "tts";
+  const backendId = $("audio-backend-select").value || null;
+  const modelId = $("audio-model-input").value.trim() || null;
+  const sampleRateRaw = $("audio-sample-rate").value;
+  const channelsRaw = $("audio-channels").value;
+  const bpmRaw = $("audio-bpm").value.trim();
+
+  const payload = {
+    mode,
+    prompt,
+    negative_prompt: $("audio-negative").value.trim(),
+    voice: $("audio-voice").value.trim() || "alloy",
+    speed: Number($("audio-speed").value) || 1.0,
+    language: $("audio-language").value || "en",
+    pitch: Number($("audio-pitch").value) || 0.0,
+    duration_seconds: Number($("audio-duration").value) || 5.0,
+    style_tags: $("audio-style-tags").value.trim(),
+    guidance_scale: Number($("audio-guidance").value) || 3.5,
+    seed: Number($("audio-seed").value),
+    output_format: $("audio-format").value || "wav",
+    normalize_audio: $("audio-normalize").checked,
+    device: $("audio-device").value || "auto",
+    offload_to_cpu: $("audio-offload-cpu").checked,
+    low_vram: $("audio-low-vram").checked,
+  };
+  if (sampleRateRaw) payload.sample_rate = Number(sampleRateRaw);
+  if (channelsRaw) payload.channels = Number(channelsRaw);
+  if (bpmRaw) payload.bpm = Number(bpmRaw);
+  if (backendId) payload.backend_id = backendId;
+  if (modelId) payload.model_id = modelId;
+
+  try {
+    const job = await api.submitAudioJob(payload);
+    state.activeAudioJobId = job.id;
+    renderAudioProgress(job);
+
+    if (state.activeAudioStreamAbort) state.activeAudioStreamAbort.abort();
+    const controller = new AbortController();
+    state.activeAudioStreamAbort = controller;
+    await api.streamSSE(
+      `/api/v1/audio/events?job_id=${encodeURIComponent(job.id)}`,
+      (snap) => renderAudioProgress(snap),
+      controller.signal
+    );
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      toast(err.message, "error");
+      $("btn-audio-generate").disabled = false;
+    }
+  }
+}
+
+async function loadAudioHistory() {
+  const list = $("audio-history-list");
+  if (!list) return;
+  const modeFilter = $("audio-history-mode-filter")?.value || "";
+  const query = $("audio-history-search")?.value?.trim() || "";
+  try {
+    const jobs = await api.listAudioJobs({ mode: modeFilter, query, limit: 50 });
+    state.audioJobs = jobs;
+    $("audio-history-count").textContent =
+      jobs.length === 0
+        ? i18n.t("audio.history_count_zero")
+        : jobs.length === 1
+          ? i18n.t("audio.history_count_one")
+          : i18n.t("audio.history_count_many", { count: jobs.length });
+
+    list.textContent = "";
+    if (!jobs.length) {
+      list.append(
+        el("div", { class: "empty-state" }, [
+          el("p", {
+            text: query || modeFilter ? i18n.t("audio.history_empty_search") : i18n.t("audio.history_empty"),
+          }),
+        ])
+      );
+      return;
+    }
+
+    for (const job of jobs) {
+      const stateBadgeClass =
+        job.state === "completed"
+          ? "badge badge-active"
+          : job.state === "failed"
+            ? "badge badge-error"
+            : "badge badge-idle";
+      const stateLabel =
+        job.state === "failed"
+          ? i18n.t("audio.state_failed", { code: job.error_code || "error" })
+          : i18n.t(`audio.state_${job.state}`);
+
+      const children = [
+        el("div", { class: "audio-job-top" }, [
+          el("div", { class: "audio-job-prompt", text: job.parameters?.prompt || job.id }),
+          el("span", { class: stateBadgeClass, text: stateLabel }),
+        ]),
+        el("div", { class: "audio-meta-row" }, formatAudioMetaPills(job)),
+      ];
+
+      if (job.state === "completed" && job.audio_url) {
+        const inlineAudio = el("audio", {
+          class: "audio-job-player",
+          controls: true,
+          preload: "none",
+        });
+        api.resolveMediaSrc(job.audio_url).then((src) => {
+          inlineAudio.src = src;
+        });
+        children.push(inlineAudio);
+      }
+
+      const actions = [];
+      if (job.state === "completed" && job.audio_url) {
+        actions.push(
+          el("button", {
+            type: "button",
+            class: "btn btn-xs btn-ghost",
+            text: i18n.t("audio.play"),
+            onclick: () => loadAudioInFeaturedPlayer(job),
+          })
+        );
+        const dlLink = el("a", {
+          class: "btn btn-xs btn-ghost",
+          href: `${job.audio_url}?download=true`,
+          download: job.output_filename || `${job.id}.${job.output_format || "wav"}`,
+          text: i18n.t("audio.download"),
+        });
+        if (api.getToken()) {
+          api.resolveMediaSrc(job.audio_url).then((src) => {
+            dlLink.href = src;
+          });
+        }
+        actions.push(dlLink);
+      }
+      actions.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-xs btn-ghost",
+          text: i18n.t("audio.reuse_params"),
+          onclick: () => {
+            const p = job.parameters || {};
+            setAudioMode(job.mode || p.mode || "tts");
+            $("audio-prompt").value = p.prompt || "";
+            $("audio-negative").value = p.negative_prompt || "";
+            $("audio-voice").value = p.voice || "alloy";
+            $("audio-speed").value = String(p.speed ?? 1.0);
+            $("audio-speed-val").textContent = Number(p.speed ?? 1.0).toFixed(2);
+            if (p.language && $("audio-language")) $("audio-language").value = p.language;
+            $("audio-pitch").value = String(p.pitch ?? 0.0);
+            $("audio-pitch-val").textContent = Number(p.pitch ?? 0.0).toFixed(1);
+            $("audio-duration").value = String(p.duration_seconds ?? 5.0);
+            $("audio-duration-val").textContent = Number(p.duration_seconds ?? 5.0).toFixed(1);
+            $("audio-bpm").value = p.bpm != null ? String(p.bpm) : "";
+            $("audio-style-tags").value = p.style_tags || "";
+            $("audio-guidance").value = String(p.guidance_scale ?? 3.5);
+            $("audio-guidance-val").textContent = Number(p.guidance_scale ?? 3.5).toFixed(1);
+            $("audio-format").value = p.output_format || "wav";
+            $("audio-seed").value = String(job.resolved_seed ?? p.seed ?? -1);
+            $("audio-sample-rate").value = p.sample_rate ? String(p.sample_rate) : "";
+            $("audio-channels").value = p.channels ? String(p.channels) : "";
+            $("audio-normalize").checked = Boolean(p.normalize_audio ?? true);
+            $("audio-offload-cpu").checked = Boolean(p.offload_to_cpu ?? true);
+            $("audio-low-vram").checked = Boolean(p.low_vram ?? true);
+            updateAudioReadout();
+            toast(i18n.t("audio.reused_toast"), "success");
+          },
+        })
+      );
+      actions.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-xs btn-ghost btn-danger-text",
+          text: i18n.t("audio.delete"),
+          onclick: async () => {
+            try {
+              await api.deleteAudioJob(job.id);
+              if (state.selectedAudioJobId === job.id) {
+                state.selectedAudioJobId = null;
+                if ($("audio-player-deck")) $("audio-player-deck").hidden = true;
+              }
+              toast(i18n.t("audio.deleted_toast"));
+              loadAudioHistory();
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          },
+        })
+      );
+      children.push(el("div", { class: "audio-job-actions" }, actions));
+
+      const card = el(
+        "div",
+        {
+          class: `audio-job-card${state.selectedAudioJobId === job.id ? " selected" : ""}`,
+        },
+        children
+      );
+      list.append(card);
+    }
+
+    if (!state.selectedAudioJobId) {
+      const firstCompleted = jobs.find((j) => j.state === "completed" && j.audio_url);
+      if (firstCompleted) {
+        loadAudioInFeaturedPlayer(firstCompleted);
+      }
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function refreshAudioView() {
+  try {
+    const info = await api.audioCapabilities();
+    state.audioCapabilities = info;
+
+    const available = (info.backends || []).filter((b) => b.available);
+    const sub = $("audio-engine-subtitle");
+    if (sub) {
+      sub.textContent = available.length
+        ? i18n.t("audio.backend_ready", {
+            count: available.length,
+            name: info.default_backend || available[0].id,
+          })
+        : i18n.t("audio.backend_missing");
+    }
+
+    const ffBadge = $("audio-ffmpeg-badge");
+    if (ffBadge) {
+      ffBadge.textContent = info.ffmpeg_available
+        ? i18n.t("audio.ffmpeg_ok")
+        : i18n.t("audio.ffmpeg_fallback");
+      ffBadge.className = info.ffmpeg_available ? "badge badge-active" : "badge badge-idle";
+    }
+
+    const sel = $("audio-backend-select");
+    if (sel) {
+      const prev = sel.value;
+      sel.textContent = "";
+      if (available.length) {
+        sel.append(
+          el("option", {
+            value: "",
+            text: i18n.t("audio.backend_auto", { name: info.default_backend || available[0].id }),
+          })
+        );
+      }
+      for (const b of info.backends || []) {
+        const modeTag =
+          b.kind === "external"
+            ? i18n.t("audio.backend_external")
+            : b.uses_local_gpu
+              ? i18n.t("audio.backend_local_gpu")
+              : i18n.t("audio.backend_local_cpu");
+        const statusTag = b.available ? "ready" : b.error_code || "unavailable";
+        sel.append(
+          el("option", {
+            value: b.id,
+            text: `${b.id} (${modeTag} · ${statusTag})`,
+          })
+        );
+      }
+      if (!info.backends?.length) {
+        sel.append(el("option", { value: "", text: i18n.t("audio.backend_none") }));
+      } else if (prev && info.backends.some((b) => b.id === prev)) {
+        sel.value = prev;
+      }
+    }
+
+    setAudioMode(state.audioMode || "tts");
+    await Promise.all([loadAudioHistory(), refreshVramStatus()]);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
 /* ---------- Models View (LLM + Image + Hugging Face) ---------- */
 
 function populateChatModelSelect() {
@@ -5358,6 +5964,12 @@ function connectRealtimeEvents() {
         if (state.activeVideoJobId === ev.task.id) {
           renderVideoProgress(ev.task);
         }
+      } else if (ev.type === "audio.updated" && ev.task) {
+        if (state.activeAudioJobId === ev.task.id) {
+          renderAudioProgress(ev.task);
+        } else if (state.view === "audio" && ["completed", "failed", "cancelled"].includes(ev.task.state)) {
+          loadAudioHistory();
+        }
       }
     },
   });
@@ -5388,6 +6000,7 @@ async function applySettingsState(prefs) {
   updateResolutionReadout();
   if (state.view === "images") refreshImagesView();
   if (state.view === "videos") refreshVideosView();
+  if (state.view === "audio") refreshAudioView();
   if (state.view === "models") refreshModelsView();
   if (state.view === "agents") refreshAgentsView();
   if (state.view === "hardware") refreshHardwareView();
@@ -6170,6 +6783,67 @@ function bindEvents() {
     $("video-gallery-search").addEventListener("input", loadVideoGallery);
   }
 
+  // Audio Generation Studio (TTS, SFX, Music)
+  if ($("audio-form")) {
+    $("audio-form").addEventListener("submit", handleAudioSubmit);
+    for (const btn of document.querySelectorAll("#audio-mode-switcher .mode-seg-btn")) {
+      btn.addEventListener("click", () => setAudioMode(btn.dataset.audioMode));
+    }
+    $("audio-speed").addEventListener("input", () => {
+      $("audio-speed-val").textContent = Number($("audio-speed").value).toFixed(2);
+      updateAudioReadout();
+    });
+    $("audio-pitch").addEventListener("input", () => {
+      $("audio-pitch-val").textContent = Number($("audio-pitch").value).toFixed(1);
+    });
+    $("audio-duration").addEventListener("input", () => {
+      $("audio-duration-val").textContent = Number($("audio-duration").value).toFixed(1);
+      updateAudioReadout();
+    });
+    $("audio-guidance").addEventListener("input", () => {
+      $("audio-guidance-val").textContent = Number($("audio-guidance").value).toFixed(1);
+    });
+    for (const id of ["audio-voice", "audio-format", "audio-bpm"]) {
+      if ($(id)) $(id).addEventListener("input", updateAudioReadout);
+      if ($(id)) $(id).addEventListener("change", updateAudioReadout);
+    }
+    $("btn-audio-rand-seed").addEventListener("click", () => {
+      $("audio-seed").value = String(Math.floor(Math.random() * 2147483647) + 1);
+    });
+    $("btn-audio-cancel").addEventListener("click", async () => {
+      if (!state.activeAudioJobId) return;
+      try {
+        const rec = await api.cancelAudioJob(state.activeAudioJobId);
+        if (state.activeAudioStreamAbort) state.activeAudioStreamAbort.abort();
+        renderAudioProgress(rec);
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+    $("btn-refresh-audio-backends").addEventListener("click", refreshAudioView);
+    $("audio-history-mode-filter").addEventListener("change", loadAudioHistory);
+    $("audio-history-search").addEventListener("input", loadAudioHistory);
+
+    const featuredPlayer = $("audio-featured-player");
+    const waveWrap = $("audio-waveform-wrap");
+    if (featuredPlayer && waveWrap) {
+      const syncWave = () => {
+        const frac = featuredPlayer.duration ? featuredPlayer.currentTime / featuredPlayer.duration : 0;
+        drawAudioWaveform(state.audioWaveformPeaks, frac);
+      };
+      featuredPlayer.addEventListener("timeupdate", syncWave);
+      featuredPlayer.addEventListener("loadedmetadata", syncWave);
+      featuredPlayer.addEventListener("ended", syncWave);
+      waveWrap.addEventListener("click", (ev) => {
+        if (!featuredPlayer.duration) return;
+        const rect = waveWrap.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+        featuredPlayer.currentTime = frac * featuredPlayer.duration;
+        drawAudioWaveform(state.audioWaveformPeaks, frac);
+      });
+    }
+  }
+
   // Lightbox
   $("btn-close-lightbox").addEventListener("click", closeLightbox);
   $("lightbox").addEventListener("click", (e) => {
@@ -6552,7 +7226,7 @@ async function boot() {
       state.imageDirectories = imgDirs;
       renderImageDirectories();
     }
-    $("app-version").textContent = "v1.2.0";
+    $("app-version").textContent = "v1.3.0";
     $("app-version").title = `Backend API v${health.version}`;
     await applySettingsState(prefs);
     state.textModels = models;

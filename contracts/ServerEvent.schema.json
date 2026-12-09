@@ -135,6 +135,7 @@
         "agent.updated",
         "image.updated",
         "video.updated",
+        "audio.updated",
         "vram.updated"
       ],
       "title": "Type",

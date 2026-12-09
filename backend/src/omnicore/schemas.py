@@ -56,6 +56,9 @@ class Capability(StrEnum):
     UPSCALE = "upscale"
     LORA = "lora"
     TEXT_TO_VIDEO = "text_to_video"
+    TEXT_TO_SPEECH = "text_to_speech"
+    TEXT_TO_AUDIO = "text_to_audio"
+    TEXT_TO_MUSIC = "text_to_music"
 
 
 class ResourceUsage(WireModel):
@@ -98,6 +101,7 @@ class ServerEvent(WireModel):
         "agent.updated",
         "image.updated",
         "video.updated",
+        "audio.updated",
         "vram.updated",
     ]
     settings: Preferences | None = None

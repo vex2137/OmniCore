@@ -1,6 +1,11 @@
 # OmniCore
 OmniCore is an open-source local AI platform. It provides native Linux and Android clients plus a built-in responsive Desktop & Mobile Web UI for local text and image models.
 
+## OmniCore 1.3.0
+
+Wydanie stabilne `1.3.0` (Headless Web UI + Backend + natywny Android `versionCode 15`):
+- **Audio Generation Studio (TTS, SFX i Muzyka/Ambient):** nowy izolowany moduł `omnicore.audio` (`/api/v1/audio/*` REST + SSE, obsługa nagłówka `Range` 206, lokalne narzędzia CLI `piper`/`kokoro`/`bark`/`audiocraft`/`musicgen`/szablony oraz zewnętrzne API OpenAI `/v1/audio/speech` i generyczny JSON bez zwalniania lokalnego VRAM), przetwarzanie `ffmpeg` (`wav`/`mp3`/`ogg`/`flac`) z bezpiecznym fallbackiem WAV oraz zakładka **Audio** w Web UI z odtwarzaczem i wizualizacją przebiegu fali (PL/EN).
+
 ## OmniCore 1.2.0
 
 Wydanie stabilne `1.2.0` (Linux Desktop + Backend + wbudowany Web UI + natywny Android):
@@ -102,14 +107,18 @@ Wbudowany responsywny Web UI jest dołączony bezpośrednio do czystej paczki Py
 
 ```sh
 # Jednorazowe uruchomienie z pobranego wheel (uvx):
-uvx --from ./omnicore-1.2.0-py3-none-any.whl omnicore
+uvx --from ./omnicore-1.3.0-py3-none-any.whl omnicore
 
 # Lub instalacja przez pip i uruchomienie:
-pip install ./omnicore-1.2.0-py3-none-any.whl
+pip install ./omnicore-1.3.0-py3-none-any.whl
 omnicore
 ```
 
 Następnie otwórz w przeglądarce `http://127.0.0.1:8000` (sprawdzenie gotowości: `http://127.0.0.1:8000/api/v1/health`). Dla dostępu w sieci lokalnej uruchom z `--host 0.0.0.0` oraz ustaw `OMNICORE_ALLOW_REMOTE=1`, `OMNICORE_API_TOKEN` i `OMNICORE_ALLOWED_HOSTS` (szczegóły poniżej).
+
+### Audio Studio (`/api/v1/audio/*`)
+
+Wbudowane **Audio Studio** (TTS, SFX i generowanie muzyki/ambient) obsługuje zarówno lokalne narzędzia CLI (`OMNICORE_AUDIO_CLI`, `OMNICORE_AUDIO_RUNNER=piper|kokoro|bark|audiocraft|musicgen|generic` lub `OMNICORE_AUDIO_COMMAND_TEMPLATE`), jak i zewnętrzne API HTTP zgodne z OpenAI `/v1/audio/speech` lub generycznym JSON (`OMNICORE_AUDIO_EXTERNAL_URL`, `OMNICORE_AUDIO_EXTERNAL_API_KEY`, bez zwalniania lokalnego VRAM). Dostępne endpointy: `GET /api/v1/audio/capabilities`, `POST/GET/DELETE /api/v1/audio/jobs`, `POST /api/v1/audio/jobs/{id}/cancel`, `GET /api/v1/audio/jobs/{id}/file` (z obsługą nagłówka `Range` i formatami `wav`/`mp3`/`ogg`/`flac`, opcjonalnie przez `ffmpeg` z bezpiecznym fallbackiem WAV) oraz strumień SSE `GET /api/v1/audio/events`.
 
 ## Uruchomienie backendu na Linux
 

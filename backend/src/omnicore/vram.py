@@ -20,7 +20,7 @@ from omnicore.events import EventHub
 from omnicore.schemas import ServerEvent, WireModel
 from omnicore.text import nvidia
 
-Workload = Literal["none", "text", "image", "video"]
+Workload = Literal["none", "text", "image", "video", "audio"]
 OrchestratorState = Literal["idle", "switching", "active", "unloading"]
 
 
@@ -48,6 +48,7 @@ class VRAMStatus(WireModel):
     text_loaded_model: str | None = None
     image_loaded_model: str | None = None
     video_loaded_model: str | None = None
+    audio_loaded_model: str | None = None
     idle_unload_seconds: float = 300.0
     unload_image_on_text: bool = True
     idle_unload_remaining_seconds: float | None = None
@@ -59,6 +60,7 @@ class VRAMStatus(WireModel):
     peak_vram_bytes: int | None = None
     last_image_peak_vram_bytes: int | None = None
     last_video_peak_vram_bytes: int | None = None
+    last_audio_peak_vram_bytes: int | None = None
     nvidia_devices: list[VRAMGpuInfo] = Field(default_factory=list)
 
 
@@ -98,6 +100,7 @@ class VRAMOrchestrator:
         self.peak_vram_bytes: int | None = None
         self.last_image_peak_vram_bytes: int | None = None
         self.last_video_peak_vram_bytes: int | None = None
+        self.last_audio_peak_vram_bytes: int | None = None
 
         self._idle_timer: asyncio.Task | None = None
         self._idle_deadline: float | None = None
@@ -107,6 +110,8 @@ class VRAMOrchestrator:
         self._image_model_fn: Callable[[], str | None] | None = None
         self._video_unloader: Callable[[], Awaitable[list[int]]] | None = None
         self._video_model_fn: Callable[[], str | None] | None = None
+        self._audio_unloader: Callable[[], Awaitable[list[int]]] | None = None
+        self._audio_model_fn: Callable[[], str | None] | None = None
 
     def register_text(
         self,
@@ -134,6 +139,15 @@ class VRAMOrchestrator:
         """Register Video engine unload callback and active/warm model getter."""
         self._video_unloader = unloader
         self._video_model_fn = model_fn
+
+    def register_audio(
+        self,
+        unloader: Callable[[], Awaitable[list[int]]],
+        model_fn: Callable[[], str | None],
+    ) -> None:
+        """Register local GPU Audio engine unload callback and active/warm model getter."""
+        self._audio_unloader = unloader
+        self._audio_model_fn = model_fn
 
     def _cancel_idle_timer(self) -> None:
         timer, self._idle_timer = self._idle_timer, None
@@ -174,6 +188,24 @@ class VRAMOrchestrator:
 
         self._idle_timer = asyncio.create_task(_wait_and_unload(delay))
 
+    def _schedule_audio_idle_unload(self, delay_seconds: float | None = None) -> None:
+        self._cancel_idle_timer()
+        delay = (
+            self.idle_unload_seconds if delay_seconds is None else max(0.0, float(delay_seconds))
+        )
+        if delay <= 0:
+            return
+        self._idle_deadline = time.monotonic() + delay
+
+        async def _wait_and_unload(wait_sec: float) -> None:
+            try:
+                await asyncio.sleep(wait_sec)
+                await self.unload_audio_if_idle()
+            except asyncio.CancelledError:
+                return
+
+        self._idle_timer = asyncio.create_task(_wait_and_unload(delay))
+
     def _publish(self) -> None:
         snapshot = self.snapshot_sync()
         self.hub.publish(ServerEvent(type="vram.updated", task=snapshot.model_dump(mode="json")))
@@ -195,12 +227,21 @@ class VRAMOrchestrator:
                 or vram_bytes > self.last_video_peak_vram_bytes
             ):
                 self.last_video_peak_vram_bytes = vram_bytes
+        elif workload == "audio":
+            if (
+                self.last_audio_peak_vram_bytes is None
+                or vram_bytes > self.last_audio_peak_vram_bytes
+            ):
+                self.last_audio_peak_vram_bytes = vram_bytes
 
     def reset_image_job_peak(self) -> None:
         self.last_image_peak_vram_bytes = None
 
     def reset_video_job_peak(self) -> None:
         self.last_video_peak_vram_bytes = None
+
+    def reset_audio_job_peak(self) -> None:
+        self.last_audio_peak_vram_bytes = None
 
     async def _primary_vram_used(self) -> tuple[int | None, int | None]:
         """Return (used_bytes, total_bytes) for primary NVIDIA GPU, or (None, None)."""
@@ -289,10 +330,24 @@ class VRAMOrchestrator:
         self.vram_verified_released = verified
         self.last_switch_seconds = round(time.monotonic() - started, 3)
 
+    async def _unload_audio_locked(self) -> None:
+        self._cancel_idle_timer()
+        if self._audio_unloader is None:
+            return
+        started = time.monotonic()
+        before_used, _ = await self._primary_vram_used()
+        pids = await self._audio_unloader()
+        after_used, freed, verified = await self._verify_vram_released(pids, before_used)
+        self.vram_before_unload_bytes = before_used
+        self.vram_after_unload_bytes = after_used
+        self.vram_freed_bytes = freed
+        self.vram_verified_released = verified
+        self.last_switch_seconds = round(time.monotonic() - started, 3)
+
     @asynccontextmanager
     async def use(
         self,
-        workload: Literal["text", "image", "video"],
+        workload: Literal["text", "image", "video", "audio"],
         *,
         model_name: str | None = None,
         keep_warm: bool = True,
@@ -306,15 +361,29 @@ class VRAMOrchestrator:
             if workload == "image":
                 text_active = bool(self._text_model_fn and self._text_model_fn())
                 video_active = bool(self._video_model_fn and self._video_model_fn())
-                if self.owner in {"text", "video"} or text_active or video_active:
+                audio_active = bool(self._audio_model_fn and self._audio_model_fn())
+                if (
+                    self.owner in {"text", "video", "audio"}
+                    or text_active
+                    or video_active
+                    or audio_active
+                ):
                     self.state = "switching"
                     self.switching_from = (
-                        "video"
-                        if (self.owner == "video" or video_active) and not text_active
-                        else "text"
+                        "audio"
+                        if (self.owner == "audio" or audio_active)
+                        and not text_active
+                        and not video_active
+                        else (
+                            "video"
+                            if (self.owner == "video" or video_active) and not text_active
+                            else "text"
+                        )
                     )
                     self.switching_to = "image"
                     self._publish()
+                    if self.owner == "audio" or audio_active:
+                        await self._unload_audio_locked()
                     if self.owner == "video" or video_active:
                         await self._unload_video_locked()
                     if self.owner == "text" or text_active:
@@ -328,15 +397,29 @@ class VRAMOrchestrator:
             elif workload == "video":
                 text_active = bool(self._text_model_fn and self._text_model_fn())
                 image_active = bool(self._image_model_fn and self._image_model_fn())
-                if self.owner in {"text", "image"} or text_active or image_active:
+                audio_active = bool(self._audio_model_fn and self._audio_model_fn())
+                if (
+                    self.owner in {"text", "image", "audio"}
+                    or text_active
+                    or image_active
+                    or audio_active
+                ):
                     self.state = "switching"
                     self.switching_from = (
-                        "image"
-                        if (self.owner == "image" or image_active) and not text_active
-                        else "text"
+                        "audio"
+                        if (self.owner == "audio" or audio_active)
+                        and not text_active
+                        and not image_active
+                        else (
+                            "image"
+                            if (self.owner == "image" or image_active) and not text_active
+                            else "text"
+                        )
                     )
                     self.switching_to = "video"
                     self._publish()
+                    if self.owner == "audio" or audio_active:
+                        await self._unload_audio_locked()
                     if self.owner == "image" or image_active:
                         await self._unload_image_locked()
                     if self.owner == "text" or text_active:
@@ -347,19 +430,61 @@ class VRAMOrchestrator:
                 self.switching_to = None
                 self.active_model = model_name
                 self._publish()
+            elif workload == "audio":
+                text_active = bool(self._text_model_fn and self._text_model_fn())
+                image_active = bool(self._image_model_fn and self._image_model_fn())
+                video_active = bool(self._video_model_fn and self._video_model_fn())
+                if (
+                    self.owner in {"text", "image", "video"}
+                    or text_active
+                    or image_active
+                    or video_active
+                ):
+                    self.state = "switching"
+                    self.switching_from = (
+                        "video"
+                        if (self.owner == "video" or video_active) and not text_active
+                        else (
+                            "image"
+                            if (self.owner == "image" or image_active) and not text_active
+                            else "text"
+                        )
+                    )
+                    self.switching_to = "audio"
+                    self._publish()
+                    if self.owner == "video" or video_active:
+                        await self._unload_video_locked()
+                    if self.owner == "image" or image_active:
+                        await self._unload_image_locked()
+                    if self.owner == "text" or text_active:
+                        await self._unload_text_locked()
+                self.owner = "audio"
+                self.state = "active"
+                self.switching_from = None
+                self.switching_to = None
+                self.active_model = model_name
+                self._publish()
             else:
                 image_active = bool(self._image_model_fn and self._image_model_fn())
                 video_active = bool(self._video_model_fn and self._video_model_fn())
+                audio_active = bool(self._audio_model_fn and self._audio_model_fn())
                 need_unload_image = (
                     self.owner == "image" or image_active
                 ) and self.unload_image_on_text
                 need_unload_video = self.owner == "video" or video_active
-                if need_unload_image or need_unload_video:
+                need_unload_audio = self.owner == "audio" or audio_active
+                if need_unload_image or need_unload_video or need_unload_audio:
                     switched_for_text = True
                     self.state = "switching"
-                    self.switching_from = "video" if need_unload_video else "image"
+                    self.switching_from = (
+                        "audio"
+                        if need_unload_audio
+                        else ("video" if need_unload_video else "image")
+                    )
                     self.switching_to = "text"
                     self._publish()
+                    if need_unload_audio:
+                        await self._unload_audio_locked()
                     if need_unload_video:
                         await self._unload_video_locked()
                     if need_unload_image:
@@ -405,6 +530,24 @@ class VRAMOrchestrator:
                         self.state = "idle"
                         self._schedule_video_idle_unload(effective_idle)
                         self._publish()
+                elif workload == "audio":
+                    effective_idle = (
+                        self.idle_unload_seconds
+                        if idle_unload_seconds is None
+                        else max(0.0, float(idle_unload_seconds))
+                    )
+                    if not keep_warm or effective_idle <= 0:
+                        self.state = "unloading"
+                        self._publish()
+                        await self._unload_audio_locked()
+                        self.owner = "none"
+                        self.active_model = None
+                        self.state = "idle"
+                        self._publish()
+                    else:
+                        self.state = "idle"
+                        self._schedule_audio_idle_unload(effective_idle)
+                        self._publish()
                 else:
                     text_model = self._text_model_fn() if self._text_model_fn else None
                     self.owner = "text" if text_model else "none"
@@ -414,6 +557,24 @@ class VRAMOrchestrator:
                         self._publish()
             finally:
                 self._lock.release()
+
+    async def unload_audio_if_idle(self) -> bool:
+        """Unload warm audio engine if idle timeout elapsed and GPU is not busy."""
+        if self._lock.locked():
+            return False
+        async with self._lock:
+            if self.owner != "audio" and not (self._audio_model_fn and self._audio_model_fn()):
+                self._cancel_idle_timer()
+                return False
+            self.state = "unloading"
+            self._publish()
+            await self._unload_audio_locked()
+            text_model = self._text_model_fn() if self._text_model_fn else None
+            self.owner = "text" if text_model else "none"
+            self.active_model = text_model
+            self.state = "idle"
+            self._publish()
+            return True
 
     async def unload_video_if_idle(self) -> bool:
         """Unload warm video engine if idle timeout elapsed and GPU is not busy."""
@@ -459,6 +620,8 @@ class VRAMOrchestrator:
             self._publish()
             before_used, _ = await self._primary_vram_used()
             pids: list[int] = []
+            if self._audio_unloader is not None:
+                pids.extend(await self._audio_unloader())
             if self._video_unloader is not None:
                 pids.extend(await self._video_unloader())
             if self._image_unloader is not None:
@@ -499,13 +662,14 @@ class VRAMOrchestrator:
         remaining = None
         if (
             self._idle_deadline is not None
-            and self.owner in {"image", "video"}
+            and self.owner in {"image", "video", "audio"}
             and self.state == "idle"
         ):
             remaining = round(max(0.0, self._idle_deadline - time.monotonic()), 1)
         text_model = self._text_model_fn() if self._text_model_fn else None
         image_model = self._image_model_fn() if self._image_model_fn else None
         video_model = self._video_model_fn() if self._video_model_fn else None
+        audio_model = self._audio_model_fn() if self._audio_model_fn else None
         return VRAMStatus(
             owner=self.owner,
             state=self.state,
@@ -516,6 +680,7 @@ class VRAMOrchestrator:
             text_loaded_model=text_model,
             image_loaded_model=image_model,
             video_loaded_model=video_model,
+            audio_loaded_model=audio_model,
             idle_unload_seconds=self.idle_unload_seconds,
             unload_image_on_text=self.unload_image_on_text,
             idle_unload_remaining_seconds=remaining,
@@ -527,6 +692,7 @@ class VRAMOrchestrator:
             peak_vram_bytes=self.peak_vram_bytes,
             last_image_peak_vram_bytes=self.last_image_peak_vram_bytes,
             last_video_peak_vram_bytes=self.last_video_peak_vram_bytes,
+            last_audio_peak_vram_bytes=self.last_audio_peak_vram_bytes,
             nvidia_devices=gpu_devices or [],
         )
 

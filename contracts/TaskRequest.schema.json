@@ -9,7 +9,10 @@
         "inpaint",
         "upscale",
         "lora",
-        "text_to_video"
+        "text_to_video",
+        "text_to_speech",
+        "text_to_audio",
+        "text_to_music"
       ],
       "title": "Capability",
       "type": "string"
