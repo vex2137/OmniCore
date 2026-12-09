@@ -135,3 +135,4 @@ class ApiClient(QObject):
         self.close_stream()
         for reply in tuple(self._requests):
             reply.abort()
+        self.manager.clearConnectionCache()

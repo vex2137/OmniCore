@@ -225,7 +225,9 @@ def test_sse_disconnect_cancels_with_real_http_connection(text_app):
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="on"))
+    server = uvicorn.Server(
+        uvicorn.Config(app, log_level="error", lifespan="on", timeout_graceful_shutdown=1)
+    )
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     try:
@@ -248,7 +250,10 @@ def test_sse_disconnect_cancels_with_real_http_connection(text_app):
             assert result["state"] == "cancelled"
     finally:
         server.should_exit = True
-        thread.join(timeout=5)
+        thread.join(timeout=3)
+        if thread.is_alive():
+            server.force_exit = True
+            thread.join(timeout=10)
         sock.close()
     assert not thread.is_alive()
 
@@ -261,7 +266,9 @@ def test_independent_clients_share_history_detach_and_cancel(text_app):
     app.state.text.engines["llama.cpp"] = ProtocolTestEngine(wait=True)
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="on"))
+    server = uvicorn.Server(
+        uvicorn.Config(app, log_level="error", lifespan="on", timeout_graceful_shutdown=1)
+    )
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     try:
@@ -313,7 +320,10 @@ def test_independent_clients_share_history_detach_and_cancel(text_app):
             assert len([m for m in history if m["role"] == "user"]) == 1
     finally:
         server.should_exit = True
-        thread.join(timeout=5)
+        thread.join(timeout=3)
+        if thread.is_alive():
+            server.force_exit = True
+            thread.join(timeout=10)
         sock.close()
     assert not thread.is_alive()
 

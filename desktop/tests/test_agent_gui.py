@@ -96,34 +96,47 @@ def agent_window(qtbot, monkeypatch, tmp_path):
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-    server = uvicorn.Server(uvicorn.Config(app, log_level="critical"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="critical", timeout_graceful_shutdown=1))
     thread = threading.Thread(target=lambda: server.run(sockets=[listener]), daemon=True)
     thread.start()
-    qtbot.waitUntil(lambda: server.started, timeout=5000)
-    service = app.state.text
-    model_dir = service.config.data_dir / "models"
-    model_dir.mkdir(exist_ok=True)
-    model_path = model_dir / "fixture.gguf"
-    model_path.write_bytes(fixture_gguf())
-    service.models.import_gguf(model_path)
-    service.engines["llama.cpp"] = ToolEngine()
-    monkeypatch.setenv("OMNICORE_DESKTOP_URL", url)
-    monkeypatch.setenv("OMNICORE_DESKTOP_TOKEN", token)
-    api = ApiClient()
-    config = DesktopConfig(ollama_enabled=False, parameters={"device": "cpu", "gpu_layers": 0})
-    session = BackendSession(api, config)
-    window = MainWindow(api, session, config)
-    qtbot.addWidget(window)
-    window.show()
-    session.start()
-    qtbot.waitUntil(lambda: window.is_connected and not window._health_pending, timeout=10000)
-    yield window, service
-    window.close()
-    qtbot.waitUntil(lambda: window._allow_close)
-    server.should_exit = True
-    thread.join(timeout=5)
-    listener.close()
-    assert not thread.is_alive()
+    window = session = api = None
+    try:
+        qtbot.waitUntil(lambda: server.started, timeout=5000)
+        service = app.state.text
+        model_dir = service.config.data_dir / "models"
+        model_dir.mkdir(exist_ok=True)
+        model_path = model_dir / "fixture.gguf"
+        model_path.write_bytes(fixture_gguf())
+        service.models.import_gguf(model_path)
+        service.engines["llama.cpp"] = ToolEngine()
+        monkeypatch.setenv("OMNICORE_DESKTOP_URL", url)
+        monkeypatch.setenv("OMNICORE_DESKTOP_TOKEN", token)
+        api = ApiClient()
+        config = DesktopConfig(ollama_enabled=False, parameters={"device": "cpu", "gpu_layers": 0})
+        session = BackendSession(api, config)
+        window = MainWindow(api, session, config)
+        qtbot.addWidget(window)
+        window.show()
+        session.start()
+        qtbot.waitUntil(lambda: window.is_connected and not window._health_pending, timeout=10000)
+        yield window, service
+    finally:
+        try:
+            if window is not None:
+                window.close()
+                qtbot.waitUntil(lambda: window._allow_close, timeout=10000)
+        finally:
+            if session is not None and not session.closing:
+                session.stop()
+            if api is not None:
+                api.close()
+            server.should_exit = True
+            thread.join(timeout=3)
+            if thread.is_alive():
+                server.force_exit = True
+                thread.join(timeout=10)
+            listener.close()
+            assert not thread.is_alive()
 
 
 def test_agent_gui_read_review_write_and_durable_mode(agent_window, qtbot, monkeypatch, tmp_path):
