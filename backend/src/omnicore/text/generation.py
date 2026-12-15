@@ -13,7 +13,14 @@ from typing import Literal
 from pydantic import Field
 
 from omnicore.schemas import ServerEvent, WireModel
-from omnicore.text.context import context_settings
+from omnicore.text.artifacts import process_artifact_directives
+from omnicore.text.context import (
+    auto_compact_conversation_messages,
+    build_artifacts_system_prompt,
+    context_settings,
+    estimate_prompt_tokens,
+    extract_artifact_mentions,
+)
 from omnicore.text.conversations import Conversations, MessageRecord
 from omnicore.text.models import ModelManager
 from omnicore.text.store import TextStore, timestamp
@@ -21,6 +28,38 @@ from omnicore.text.types import GenerationParameters, GenerationStatistics, Text
 
 logger = logging.getLogger(__name__)
 TERMINAL = {"completed", "cancelled", "failed", "interrupted"}
+MAX_TOKENS_SAFETY_MARGIN = 256
+MAX_TOKENS_MIN_FLOOR = 512
+
+
+def clamp_max_tokens_for_context(
+    messages: list[TextMessage],
+    parameters: GenerationParameters,
+    active_n_ctx: int,
+    *,
+    safety_margin: int = MAX_TOKENS_SAFETY_MARGIN,
+) -> GenerationParameters:
+    """Clamp max_tokens so prompt_tokens + max_tokens never exceeds active_n_ctx."""
+    ctx_limit = max(128, int(active_n_ctx or parameters.context_size or 2048))
+    prompt_tokens = estimate_prompt_tokens(messages)
+    hard_remaining = max(1, ctx_limit - prompt_tokens)
+    safe_remaining = ctx_limit - prompt_tokens - safety_margin
+    budget = (
+        max(MAX_TOKENS_MIN_FLOOR, safe_remaining)
+        if hard_remaining >= MAX_TOKENS_MIN_FLOOR
+        else hard_remaining
+    )
+    budget = min(budget, hard_remaining)
+
+    requested = parameters.max_tokens
+    if requested is None or requested < 0:
+        effective = budget
+    else:
+        effective = max(1, min(requested, budget))
+
+    if effective == parameters.max_tokens:
+        return parameters
+    return parameters.model_copy(update={"max_tokens": effective})
 
 
 class GenerationRecord(GenerationStatistics):
@@ -59,10 +98,12 @@ class GenerationManager:
         timeout: float = 300,
         orchestrator=None,
         gguf_engine_resolver=None,
+        artifacts=None,
     ):
         self.store, self.models, self.engines, self.hub = store, models, engines, hub
         self.orchestrator = orchestrator
         self.gguf_engine_resolver = gguf_engine_resolver
+        self.artifacts = artifacts
         self.history = Conversations(store)
         self.timeout = timeout
         self.semaphore = asyncio.Semaphore(1)
@@ -144,7 +185,28 @@ class GenerationManager:
             # Preserve idempotency keys created before optional fields existed.
             if not parameters.thinking:
                 parameter_fingerprint.pop("thinking", None)
-            for opt_key in ("enable_thinking", "flash_attention", "min_p", "threads"):
+            for opt_key in (
+                "enable_thinking",
+                "flash_attention",
+                "min_p",
+                "threads",
+                "threads_batch",
+                "kv_offload",
+                "batch_size",
+                "ubatch_size",
+                "rope_scaling",
+                "rope_scale",
+                "rope_freq_base",
+                "yarn_orig_ctx",
+                "n_cpu_moe",
+                "enable_mmproj",
+                "mmproj_path",
+                "mmproj_offload",
+                "spec_type",
+                "draft_model_path",
+                "draft_gpu_layers",
+                "draft_max_tokens",
+            ):
                 if parameter_fingerprint.get(opt_key) is None:
                     parameter_fingerprint.pop(opt_key, None)
             fingerprint_payload = {
@@ -318,20 +380,33 @@ class GenerationManager:
                         use_managed_llama_server = True
                 if use_managed_llama_server:
                     engine_info = None
+                elif model.backend == "strata" and engine is not None:
+                    engine_info = await engine.probe()
+                    if not engine_info.available and (
+                        getattr(engine, "profile_path", None) is not None
+                        or getattr(engine, "binary", None) is not None
+                    ):
+                        # Managed local Strata engine will auto-start under the VRAM orchestrator.
+                        engine_info = None
+                    elif not engine_info.available:
+                        raise TextError("engine_unavailable", 503)
                 else:
                     engine_info = await engine.probe() if engine else None
                     if engine_info is None or not engine_info.available:
                         raise TextError("engine_unavailable", 503)
                 history = await asyncio.to_thread(self.history.messages, record.conversation_id)
-                messages = []
+                history_entries: list[tuple[str, TextMessage]] = []
                 for idx, item in enumerate(history):
                     if item.role == "assistant":
                         if item.status == "completed":
-                            messages.append(
-                                TextMessage(
-                                    role=item.role,
-                                    content=item.content,
-                                    images=item.images or None,
+                            history_entries.append(
+                                (
+                                    item.id,
+                                    TextMessage(
+                                        role=item.role,
+                                        content=item.content,
+                                        images=item.images or None,
+                                    ),
                                 )
                             )
                         continue
@@ -343,16 +418,96 @@ class GenerationManager:
                         and not history[idx + 1].content.strip()
                     ):
                         continue
-                    messages.append(
-                        TextMessage(
-                            role=item.role,
-                            content=item.content,
-                            images=item.images or None,
+                    history_entries.append(
+                        (
+                            item.id,
+                            TextMessage(
+                                role=item.role,
+                                content=item.content,
+                                images=item.images or None,
+                            ),
                         )
                     )
-                if record.parameters.system_prompt:
-                    messages.insert(
-                        0, TextMessage(role="system", content=record.parameters.system_prompt)
+                conv_artifacts = (
+                    await asyncio.to_thread(self.artifacts.list, record.conversation_id)
+                    if self.artifacts is not None
+                    else []
+                )
+                referenced_details = []
+                if self.artifacts is not None and history_entries:
+                    last_user = next(
+                        (m.content for _, m in reversed(history_entries) if m.role == "user"), ""
+                    )
+                    for target in extract_artifact_mentions(last_user):
+                        try:
+                            referenced_details.append(
+                                await asyncio.to_thread(
+                                    self.artifacts.get, record.conversation_id, target
+                                )
+                            )
+                        except TextError:
+                            continue
+                artifact_prompt = (
+                    build_artifacts_system_prompt(
+                        conv_artifacts,
+                        mode="chat",
+                        referenced_details=referenced_details,
+                    )
+                    if self.artifacts is not None
+                    else ""
+                )
+                combined_system = "\n\n".join(
+                    part for part in (record.parameters.system_prompt, artifact_prompt) if part
+                )
+                effective_ctx_limit = record.parameters.context_size
+                if model.backend == "strata":
+                    live_ctx = getattr(engine, "context_size", None)
+                    if isinstance(live_ctx, int) and live_ctx >= 512:
+                        effective_ctx_limit = live_ctx
+                    elif isinstance(model.metadata, dict):
+                        meta_ctx = model.metadata.get("context_length")
+                        if isinstance(meta_ctx, int) and meta_ctx >= 512:
+                            effective_ctx_limit = meta_ctx
+                record.context_limit_tokens = effective_ctx_limit
+                existing_summary = await asyncio.to_thread(
+                    self.store.get_conversation_summary, record.conversation_id
+                )
+                compaction = auto_compact_conversation_messages(
+                    combined_system or None,
+                    history_entries,
+                    context_limit=effective_ctx_limit,
+                    artifacts=conv_artifacts,
+                    existing_summary=existing_summary,
+                )
+                messages = compaction.messages
+                if (
+                    compaction.summary_updated
+                    and compaction.summary_text
+                    and compaction.summary_upto_message_id
+                ):
+                    await asyncio.to_thread(
+                        self.store.save_conversation_summary,
+                        record.conversation_id,
+                        compaction.summary_text,
+                        compaction.summary_upto_message_id,
+                        message_count=compaction.summary_message_count,
+                    )
+                if compaction.compacted:
+                    self.hub.publish(
+                        ServerEvent(
+                            type="context_compacted",
+                            task={
+                                "conversation_id": record.conversation_id,
+                                "source": "chat",
+                                "compacted": True,
+                                "stage": compaction.stage,
+                                "before_tokens": compaction.before_tokens,
+                                "after_tokens": compaction.after_tokens,
+                                "context_limit": compaction.context_limit,
+                                "before_pct": compaction.before_pct,
+                                "after_pct": compaction.after_pct,
+                            },
+                        )
                     )
                 async with AsyncExitStack() as vram_stack:
                     if self.orchestrator is not None:
@@ -379,7 +534,18 @@ class GenerationManager:
                             ):
                                 raise TextError("model_file_changed", 409)
                             loading = time.monotonic()
+                            load_params = record.parameters
+                            if (
+                                any(bool(msg.images) for msg in messages)
+                                and load_params.enable_mmproj is not True
+                            ):
+                                load_params = load_params.model_copy(update={"enable_mmproj": True})
                             try:
+                                strata_eng = self.engines.get("strata")
+                                if strata_eng is not None and getattr(
+                                    strata_eng, "is_running", False
+                                ):
+                                    await strata_eng.stop_process()
                                 if use_managed_llama_server:
                                     llama_cpp = self.engines.get("llama.cpp")
                                     if (
@@ -389,10 +555,10 @@ class GenerationManager:
                                         and getattr(llama_cpp.process, "returncode", None) is None
                                     ):
                                         await llama_cpp.unload()
-                                    engine_info = await engine.load(path, record.parameters)
+                                    engine_info = await engine.load(path, load_params)
                                 else:
                                     await engine.load(
-                                        path, record.parameters, file_descriptor=stream.fileno()
+                                        path, load_params, file_descriptor=stream.fileno()
                                     )
                             finally:
                                 record.model_load_seconds = time.monotonic() - loading
@@ -417,12 +583,115 @@ class GenerationManager:
                             await self._consume(
                                 engine, stream_model, messages, record, inference_started, started
                             )
+                    elif model.backend == "strata":
+                        if not getattr(engine, "is_running", False):
+                            probe_now = await engine.probe()
+                            if not probe_now.available and hasattr(engine, "start_process"):
+                                for other_key in ("llama.cpp", "llama-server"):
+                                    other = self.engines.get(other_key)
+                                    if other is None:
+                                        continue
+                                    if hasattr(other, "stop_process") and getattr(
+                                        other, "is_running", False
+                                    ):
+                                        await other.stop_process()
+                                    elif getattr(other, "process", None) is not None:
+                                        await other.unload()
+                                loading = time.monotonic()
+                                profile_override = (
+                                    model.metadata.get("strata_profile")
+                                    if isinstance(model.metadata, dict)
+                                    else None
+                                )
+                                try:
+                                    await engine.start_process(profile_override)
+                                finally:
+                                    record.model_load_seconds = time.monotonic() - loading
+                                started_ctx = getattr(engine, "context_size", None)
+                                if (
+                                    isinstance(started_ctx, int)
+                                    and started_ctx >= 512
+                                    and started_ctx < effective_ctx_limit
+                                ):
+                                    effective_ctx_limit = started_ctx
+                                    record.context_limit_tokens = effective_ctx_limit
+                                    recomp = auto_compact_conversation_messages(
+                                        combined_system or None,
+                                        history_entries,
+                                        context_limit=effective_ctx_limit,
+                                        artifacts=conv_artifacts,
+                                        existing_summary=existing_summary,
+                                    )
+                                    messages = recomp.messages
+                                    if (
+                                        recomp.summary_updated
+                                        and recomp.summary_text
+                                        and recomp.summary_upto_message_id
+                                    ):
+                                        await asyncio.to_thread(
+                                            self.store.save_conversation_summary,
+                                            record.conversation_id,
+                                            recomp.summary_text,
+                                            recomp.summary_upto_message_id,
+                                            message_count=recomp.summary_message_count,
+                                        )
+                                    if recomp.compacted:
+                                        self.hub.publish(
+                                            ServerEvent(
+                                                type="context_compacted",
+                                                task={
+                                                    "conversation_id": record.conversation_id,
+                                                    "source": "chat",
+                                                    "compacted": True,
+                                                    "stage": recomp.stage,
+                                                    "before_tokens": recomp.before_tokens,
+                                                    "after_tokens": recomp.after_tokens,
+                                                    "context_limit": recomp.context_limit,
+                                                    "before_pct": recomp.before_pct,
+                                                    "after_pct": recomp.after_pct,
+                                                },
+                                            )
+                                        )
+                        record.execution_device = (
+                            getattr(engine, "execution_device", None) or "CUDA0"
+                        )
+                        record.gpu_offload_mode = "auto"
+                        record.gpu_offload_reason = "strata_expert_cache"
+                        inference_started = time.monotonic()
+                        await self._consume(
+                            engine, model.location, messages, record, inference_started, started
+                        )
                     else:
                         record.execution_device = "cpu"
                         await self._consume(
                             engine, model.location, messages, record, started, started
                         )
                 if record.content.strip():
+                    if self.artifacts is not None:
+                        rewritten, outcomes = await asyncio.to_thread(
+                            process_artifact_directives,
+                            self.artifacts,
+                            record.conversation_id,
+                            record.content,
+                            auto_capture_fences=True,
+                        )
+                        if outcomes:
+                            record.content = rewritten
+                            for outcome in outcomes:
+                                if outcome.artifact is not None:
+                                    self.hub.publish(
+                                        ServerEvent(
+                                            type="artifact_updated",
+                                            task={
+                                                "conversation_id": record.conversation_id,
+                                                "action": outcome.action,
+                                                "artifact_id": outcome.artifact.id,
+                                                "artifact": outcome.artifact.model_dump(
+                                                    mode="json", exclude={"content"}
+                                                ),
+                                            },
+                                        )
+                                    )
                     model.compatibility = "tested"
                     model.capabilities = list(
                         dict.fromkeys([*model.capabilities, "text-generation"])
@@ -507,7 +776,14 @@ class GenerationManager:
         first_token_at: float | None = None
         last_persist = 0.0
         dirty = False
-        async for chunk in engine.stream(model, messages, record.parameters):
+        live_ctx = getattr(engine, "context_size", None)
+        active_n_ctx = (
+            live_ctx
+            if isinstance(live_ctx, int) and live_ctx >= 512
+            else (record.context_limit_tokens or record.parameters.context_size)
+        )
+        stream_parameters = clamp_max_tokens_for_context(messages, record.parameters, active_n_ctx)
+        async for chunk in engine.stream(model, messages, stream_parameters):
             if (
                 len(record.content)
                 + len(record.reasoning_content)
@@ -553,10 +829,18 @@ class GenerationManager:
                     record.execution_device = "cpu"
                 elif not record.execution_device or record.execution_device == "cpu":
                     record.execution_device = "gpu"
+            if record.input_tokens is not None:
+                record.last_turn_input_tokens = record.input_tokens
+            if record.output_tokens is not None:
+                record.last_turn_output_tokens = record.output_tokens
             if record.input_tokens is not None and record.output_tokens is not None:
                 if record.total_tokens is None:
                     record.total_tokens = record.input_tokens + record.output_tokens
                 record.context_used_tokens = record.input_tokens + record.output_tokens
+                record.peak_context_used_tokens = record.context_used_tokens
+            elif record.input_tokens is not None:
+                record.context_used_tokens = record.input_tokens
+                record.peak_context_used_tokens = record.input_tokens
             if chunk.tokens_per_second is None and isinstance(record.output_tokens, int):
                 if first_token_at is not None and record.output_tokens >= 2:
                     decode_elapsed = now - first_token_at

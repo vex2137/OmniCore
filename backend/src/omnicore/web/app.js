@@ -1,5 +1,5 @@
 /**
- * OmniCore v1.3.0 Responsive Desktop & Mobile Web UI Controller
+ * OmniCore v1.4.0 Responsive Desktop & Mobile Web UI Controller
  * - Zero-framework, XSS-safe DOM updates
  * - rAF-batched token streaming (no layout thrashing or full-list re-renders)
  * - Full v1.0.0 parity (Chat, Models, HF, Agents, Hardware/CUDA, Settings) + v1.1.0 Image Studio
@@ -200,7 +200,11 @@ const state = {
     context_size: 4096,
     cache_type_k: "f16",
     cache_type_v: "f16",
+    kv_offload: null,
+    rope_scaling: "auto",
     flash_attention: true,
+    enable_mmproj: null,
+    spec_mode: "auto",
     temperature: 0.7,
     top_p: 0.9,
     min_p: 0.05,
@@ -236,6 +240,9 @@ const state = {
   autoScrollPinned: true,
   lastTurnPromptTokens: 0,
   lastTurnGenTokens: 0,
+  lastTurnProcessedInput: 0,
+  lastTurnProcessedOutput: 0,
+  lastTurnPeakContext: 0,
   chatSystemPromptOverride: null,
   folderPickerCurrent: "",
   folderPickerParent: null,
@@ -259,19 +266,26 @@ const state = {
   activeAgentTickTimer: 0,
   onActiveAgentSnapshot: null,
   activeImageJobId: null,
+  lastTerminalImageJobId: null,
   imgSamplingStartedAt: null,
   imgSamplingStartStep: 0,
   activeImageStreamAbort: null,
   videoBackendsInfo: null,
   videoGallery: [],
   activeVideoJobId: null,
+  lastTerminalVideoJobId: null,
   activeVideoStreamAbort: null,
   audioCapabilities: null,
   audioConfig: null,
   audioExtBoxExpanded: false,
+  audioDurationUserEdited: false,
+  audioElapsedTimer: null,
+  audioLastJobSnapshot: null,
+  audioJobStartedClientAt: null,
   audioJobs: [],
   audioMode: "tts",
   activeAudioJobId: null,
+  lastTerminalAudioJobId: null,
   activeAudioStreamAbort: null,
   selectedAudioJobId: null,
   audioWaveformPeaks: null,
@@ -342,29 +356,98 @@ function toast(message, kind = "info") {
 
 async function copyTextToClipboard(text) {
   const value = String(text ?? "");
-  if (navigator.clipboard?.writeText) {
+  if (
+    window.isSecureContext &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === "function"
+  ) {
     try {
       await navigator.clipboard.writeText(value);
       return true;
     } catch {
-      // Fall through to legacy execCommand fallback (e.g. non-HTTPS LAN)
+      // Fall through to legacy execCommand fallback (e.g. non-HTTPS LAN, blocked permission,
+      // or lost transient user activation after async fetch)
     }
   }
+  const prevActive = document.activeElement;
+  const host =
+    document.querySelector(".modal-overlay:not([hidden]), .artifacts-drawer-overlay:not([hidden])") ||
+    document.body;
   try {
     const ta = document.createElement("textarea");
     ta.value = value;
-    ta.setAttribute("readonly", "");
+    ta.setAttribute("aria-hidden", "true");
     ta.style.position = "fixed";
+    ta.style.top = "0";
+    ta.style.left = "-9999px";
+    ta.style.width = "1px";
+    ta.style.height = "1px";
+    ta.style.padding = "0";
+    ta.style.border = "0";
     ta.style.opacity = "0";
-    ta.style.pointerEvents = "none";
-    document.body.append(ta);
+    ta.style.fontSize = "16px";
+    host.append(ta);
+    ta.focus({ preventScroll: true });
     ta.select();
+    ta.setSelectionRange(0, value.length);
     const ok = document.execCommand("copy");
     ta.remove();
-    return Boolean(ok);
+    if (ok) return true;
   } catch {
-    return false;
+    // Fall through to Range selection fallback
+  } finally {
+    if (prevActive && typeof prevActive.focus === "function" && prevActive.isConnected) {
+      try {
+        prevActive.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus restore errors
+      }
+    }
   }
+  try {
+    const pre = document.createElement("pre");
+    pre.textContent = value;
+    pre.style.position = "fixed";
+    pre.style.top = "0";
+    pre.style.left = "-9999px";
+    pre.style.opacity = "0";
+    pre.style.userSelect = "text";
+    host.append(pre);
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const ok = document.execCommand("copy");
+      sel.removeAllRanges();
+      pre.remove();
+      return Boolean(ok);
+    }
+    pre.remove();
+  } catch {
+    // All clipboard methods failed
+  }
+  return false;
+}
+
+function renderErrorDetailBox(errText) {
+  const copyBtn = el("button", {
+    type: "button",
+    class: "btn btn-xs btn-ghost message-error-copy-btn",
+    title: i18n.t("chat.copy_error"),
+    text: i18n.t("artifacts.copy"),
+    onclick: async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const ok = await copyTextToClipboard(errText);
+      toast(ok ? i18n.t("chat.copied_error") : i18n.t("chat.copy_failed"), ok ? "success" : "error");
+    },
+  });
+  return el("div", { class: "message-error-detail" }, [
+    el("span", { class: "message-error-text", text: errText }),
+    copyBtn,
+  ]);
 }
 
 function applyTheme(theme) {
@@ -559,8 +642,34 @@ function gpuTotalVramBytes() {
 const CTX_SLIDER_STEPS = 1000;
 const CTX_MIN_TOKENS = 512;
 
+function getStrataActiveContext(model) {
+  if (!model || model.backend !== "strata") return null;
+  const st = state.strataStatus;
+  if (
+    st &&
+    (st.model_id === model.id || (st.model_name && st.model_name === model.location))
+  ) {
+    const live = Number(st.context_length ?? st.context_size);
+    if (Number.isFinite(live) && live >= CTX_MIN_TOKENS) return Math.round(live);
+  }
+  const metaCtx = Number(model.metadata?.context_length);
+  if (Number.isFinite(metaCtx) && metaCtx >= CTX_MIN_TOKENS) return Math.round(metaCtx);
+  return 16384;
+}
+
 function getModelMaxContext(model) {
   const meta = model?.metadata || {};
+  if (model?.backend === "strata") {
+    const strataMax = Number(
+      meta.max_context_length ?? state.strataStatus?.max_context_length ?? 262144
+    );
+    const activeCtx = Number(meta.context_length ?? 16384);
+    const chosen = Math.max(
+      Number.isFinite(strataMax) && strataMax >= CTX_MIN_TOKENS ? strataMax : 262144,
+      Number.isFinite(activeCtx) && activeCtx >= CTX_MIN_TOKENS ? activeCtx : 16384
+    );
+    return Math.min(262144, Math.round(chosen));
+  }
   const layoutCtx = Number(meta.layout?.context_length);
   if (Number.isFinite(layoutCtx) && layoutCtx >= CTX_MIN_TOKENS) {
     return Math.min(1048576, Math.round(layoutCtx));
@@ -581,7 +690,11 @@ function getModelMaxContext(model) {
   }
   const top = Number(meta.context_length);
   if (Number.isFinite(top) && top >= CTX_MIN_TOKENS) return Math.min(1048576, Math.round(top));
-  return 32768;
+  return 131072;
+}
+
+function getContextSliderMax(model) {
+  return Math.max(262144, getModelMaxContext(model));
 }
 
 function snapContextTokens(tokens, minCtx, maxCtx) {
@@ -622,9 +735,15 @@ function isLikelyMoeModel(model) {
 function defaultSafeContextForModel(model) {
   const maxCtx = getModelMaxContext(model);
   if (!model) return Math.min(maxCtx, 4096);
+  if (model.backend === "strata") {
+    return Math.min(maxCtx, getStrataActiveContext(model) || 16384);
+  }
   const vramBytes = gpuTotalVramBytes();
   const sizeBytes = Number(model.size_bytes) || 0;
-  if (sizeBytes > vramBytes * 0.9 || (isLikelyMoeModel(model) && sizeBytes > 6 * 1024 ** 3)) {
+  if (isLikelyMoeModel(model) && sizeBytes > 6 * 1024 ** 3) {
+    return Math.min(maxCtx, 16384);
+  }
+  if (sizeBytes > vramBytes * 0.9) {
     return Math.min(maxCtx, 8192);
   }
   if (sizeBytes > vramBytes * 0.6) {
@@ -754,25 +873,36 @@ function estimateLlmVram(model, runtime) {
   const weightsOnGpu =
     offloadLayers === 0 ? 0 : sizeBytes * offloadRatio * quantFactor + 280 * 1024 * 1024;
 
-  const kvBytesPerElem = { f16: 2.0, q8_0: 1.0625, q4_0: 0.5625 };
+  const kvBytesPerElem = {
+    f16: 2.0,
+    q8_0: 1.0625,
+    q5_1: 0.75,
+    q5_0: 0.6875,
+    q4_1: 0.625,
+    q4_0: 0.5625,
+    iq4_nl: 0.5625,
+  };
   const kBpe = kvBytesPerElem[runtime.cache_type_k] ?? 2.0;
   const vBpe = kvBytesPerElem[runtime.cache_type_v] ?? 2.0;
   const nCtx = Math.max(512, Number(runtime.context_size) || 4096);
+  const kvInRam = runtime.kv_offload === false;
 
   let kvCacheBytes = 0;
   if (offloadLayers > 0) {
     const kv = parseGgufKvLayout(model, maxLayers);
     const effCtx = kv.slidingWindow > 0 ? Math.min(nCtx, kv.slidingWindow) : nCtx;
     let attentionKvBytes = 0;
-    if (kv.headCountKv !== null) {
-      // Exact GGUF KV cache formula: n_kv_layers * head_count_kv * (key_len * kBpe + val_len * vBpe) * effCtx
-      const bytesPerToken = kv.kvLayers * kv.headCountKv * (kv.keyLength * kBpe + kv.valueLength * vBpe);
-      attentionKvBytes = bytesPerToken * effCtx * offloadRatio;
-    } else if (kv.kvLayers > 0) {
-      // Fallback proportional to model size & attention layer ratio when head metadata is absent
-      const attnFraction = maxLayers > 0 ? kv.kvLayers / maxLayers : 1;
-      const fp16PerToken = Math.max(2048, Math.round((sizeBytes / 40000) * attnFraction));
-      attentionKvBytes = fp16PerToken * ((kBpe + vBpe) / 4.0) * effCtx * offloadRatio;
+    if (!kvInRam) {
+      if (kv.headCountKv !== null) {
+        // Exact GGUF KV cache formula: n_kv_layers * head_count_kv * (key_len * kBpe + val_len * vBpe) * effCtx
+        const bytesPerToken = kv.kvLayers * kv.headCountKv * (kv.keyLength * kBpe + kv.valueLength * vBpe);
+        attentionKvBytes = bytesPerToken * effCtx * offloadRatio;
+      } else if (kv.kvLayers > 0) {
+        // Fallback proportional to model size & attention layer ratio when head metadata is absent
+        const attnFraction = maxLayers > 0 ? kv.kvLayers / maxLayers : 1;
+        const fp16PerToken = Math.max(2048, Math.round((sizeBytes / 40000) * attnFraction));
+        attentionKvBytes = fp16PerToken * ((kBpe + vBpe) / 4.0) * effCtx * offloadRatio;
+      }
     }
     const ssmStateBytes =
       kv.ssmLayers * (kv.hasShortconv ? 256 * 1024 : 4 * 1024 * 1024) * offloadRatio;
@@ -838,7 +968,56 @@ function makeRequestKey() {
 
 /* ---------- Navigation, Layout & Mobile Keyboard ---------- */
 
+const MINIMAL_MODE_STORAGE_KEY = "omnicore.minimal_mode";
+const MINIMAL_ALLOWED_VIEWS = new Set(["chat", "models", "settings"]);
+
+function loadMinimalModePref() {
+  try {
+    return localStorage.getItem(MINIMAL_MODE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function syncMinimalModeButton() {
+  const btn = $("btn-minimal-mode");
+  if (!btn) return;
+  const active = Boolean(state.minimalMode);
+  btn.classList.toggle("active", active);
+  btn.setAttribute("aria-pressed", String(active));
+  const titleKey = active ? "sidebar.minimal_mode_on" : "sidebar.minimal_mode_off";
+  btn.title = i18n.t(titleKey);
+  btn.setAttribute("aria-label", i18n.t("sidebar.minimal_mode_label"));
+}
+
+function applyMinimalMode(enabled, { persist = true } = {}) {
+  const active = Boolean(enabled);
+  state.minimalMode = active;
+  if (persist) {
+    try {
+      localStorage.setItem(MINIMAL_MODE_STORAGE_KEY, active ? "1" : "0");
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }
+  const appEl = $("app");
+  if (appEl) appEl.classList.toggle("minimal-mode", active);
+  for (const btn of document.querySelectorAll(".nav-item, .bottom-nav-item")) {
+    const view = btn.dataset.view;
+    if (view && !MINIMAL_ALLOWED_VIEWS.has(view)) {
+      btn.hidden = active;
+    }
+  }
+  syncMinimalModeButton();
+  if (active && !MINIMAL_ALLOWED_VIEWS.has(state.view)) {
+    setView("chat");
+  }
+}
+
 function setView(viewName) {
+  if (state.minimalMode && !MINIMAL_ALLOWED_VIEWS.has(viewName)) {
+    viewName = "chat";
+  }
   state.view = viewName;
   for (const sec of document.querySelectorAll(".view")) {
     sec.hidden = sec.id !== `view-${viewName}`;
@@ -859,6 +1038,16 @@ function setView(viewName) {
   }
   if ($("topbar-chat-controls")) {
     $("topbar-chat-controls").hidden = viewName !== "chat";
+  }
+  if ($("btn-artifacts-drawer")) {
+    $("btn-artifacts-drawer").hidden = viewName !== "chat";
+  }
+  if ($("chat-overflow-wrap")) {
+    $("chat-overflow-wrap").hidden = viewName !== "chat";
+  }
+  if ($("chat-overflow-menu")) {
+    $("chat-overflow-menu").hidden = true;
+    $("btn-chat-overflow")?.setAttribute("aria-expanded", "false");
   }
   if (viewName !== "chat") {
     closeChatDrawers();
@@ -1201,19 +1390,24 @@ function setupKeyboardShortcuts() {
 
 function renderVramPill(vram) {
   if (!vram) return;
+  const prevLoadedModel = state.vram?.text_loaded_model || null;
+  const prevOwner = state.vram?.owner || null;
   state.vram = vram;
+  const pill = $("vram-pill");
   const dot = $("vram-owner-dot");
   const text = $("vram-pill-text");
   const badge = $("vram-switch-badge");
 
   let dotClass = "dot dot-idle";
   let label = i18n.t("vram.gpu_idle");
+  let shortLabel = i18n.t("vram.gpu_idle");
   let badgeClass = "badge badge-idle";
   let badgeText = i18n.t("vram.badge_idle");
 
   if (vram.state === "switching") {
     dotClass = "dot dot-switching";
     label = i18n.t("vram.switching", { target: vram.switching_to || "GPU" });
+    shortLabel = label;
     badgeClass = "badge badge-switching";
     badgeText = i18n.t("vram.badge_switching", {
       from: vram.switching_from || "",
@@ -1222,11 +1416,13 @@ function renderVramPill(vram) {
   } else if (vram.state === "unloading") {
     dotClass = "dot dot-switching";
     label = i18n.t("vram.unloading");
+    shortLabel = label;
     badgeClass = "badge badge-switching";
     badgeText = i18n.t("vram.badge_unloading");
   } else if (vram.owner === "image") {
     dotClass = "dot dot-image";
     label = vram.state === "active" ? i18n.t("vram.gpu_image_active") : i18n.t("vram.gpu_image_warm");
+    shortLabel = "IMG";
     badgeClass = "badge badge-active";
     badgeText =
       vram.idle_unload_remaining_seconds != null
@@ -1235,6 +1431,7 @@ function renderVramPill(vram) {
   } else if (vram.owner === "video") {
     dotClass = "dot dot-video";
     label = vram.state === "active" ? i18n.t("vram.gpu_video_active") : i18n.t("vram.gpu_video_warm");
+    shortLabel = "VID";
     badgeClass = "badge badge-active";
     badgeText =
       vram.idle_unload_remaining_seconds != null
@@ -1243,6 +1440,7 @@ function renderVramPill(vram) {
   } else if (vram.owner === "audio") {
     dotClass = "dot dot-audio";
     label = vram.state === "active" ? i18n.t("vram.gpu_audio_active") : i18n.t("vram.gpu_audio_warm");
+    shortLabel = "AUD";
     badgeClass = "badge badge-active";
     badgeText =
       vram.idle_unload_remaining_seconds != null
@@ -1251,19 +1449,26 @@ function renderVramPill(vram) {
   } else if (vram.owner === "text") {
     dotClass = "dot dot-text";
     label = i18n.t("vram.gpu_llm");
+    shortLabel = "LLM";
     badgeClass = "badge badge-idle";
     badgeText = i18n.t("vram.badge_llm");
   }
 
   const primary = vram.nvidia_devices?.[0];
-  if (primary && vram.state !== "switching") {
+  let compactText = shortLabel;
+  if (primary && vram.state !== "switching" && vram.state !== "unloading") {
     const usedGiB = (primary.used_bytes / 1024 ** 3).toFixed(1);
     const totalGiB = (primary.total_bytes / 1024 ** 3).toFixed(1);
     label = `${label} · ${usedGiB}/${totalGiB}G`;
+    compactText = `${usedGiB}/${totalGiB}G`;
   }
 
   dot.className = dotClass;
-  text.textContent = label;
+  text.textContent = compactText;
+  if (pill) {
+    const modelNote = vram.active_model ? ` (${vram.active_model})` : "";
+    pill.title = `${label}${modelNote}`;
+  }
   if (badge) {
     badge.className = badgeClass;
     badge.textContent = badgeText;
@@ -1281,6 +1486,12 @@ function renderVramPill(vram) {
 
   if (state.view === "hardware") {
     renderHardwareVramDetail();
+  }
+  if (
+    state.view === "models" &&
+    (prevLoadedModel !== (vram.text_loaded_model || null) || prevOwner !== (vram.owner || null))
+  ) {
+    refreshModelsView();
   }
   updateImagePresetsHeader();
   if (state.view === "images" && state.imageEngine) {
@@ -1446,7 +1657,20 @@ function buildCodeBlockNode(langRaw, codeText) {
       el("span", { class: "md-code-btn-label", text: "Copy" }),
     ]
   );
-  const actions = [copyBtn];
+  const saveArtBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "md-code-btn",
+      title: i18n.t("artifacts.save_code_title"),
+      "data-code-action": "save-artifact",
+    },
+    [
+      svgIcon(["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"], 12),
+      el("span", { class: "md-code-btn-label", text: i18n.t("artifacts.save_short") }),
+    ]
+  );
+  const actions = [saveArtBtn, copyBtn];
   if (canPreview) {
     const previewBtn = el(
       "button",
@@ -1588,6 +1812,206 @@ function appendMarkdownProse(frag, prose) {
   }
 }
 
+const ARTIFACT_MARKER_RE =
+  /\[\[artifact:([a-zA-Z0-9_-]+)\|([^|\]]+)\|v(\d+)\|(\d+)\|\+(\d+)\|-(\d+)\]\]/g;
+
+function escapeHtmlAttr(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function highlightArtifactLine(line, lang) {
+  const escaped = escapeHtmlAttr(line);
+  const lowLang = String(lang || "").toLowerCase();
+  if (lowLang === "html" || lowLang === "xml") {
+    return escaped.replace(/(&lt;\/?[a-zA-Z0-9_-]+(?:\s[^&]*?)?\/?&gt;)/g, '<span class="art-tok-tag">$1</span>');
+  }
+  const tokenRe =
+    /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:async|await|break|case|catch|class|const|continue|def|default|elif|else|enum|export|false|fn|for|from|function|if|impl|import|in|let|match|mut|new|None|null|pub|return|self|static|struct|switch|throw|trait|true|try|type|undefined|use|var|void|while|yield)\b|\b\d+(?:\.\d+)?\b)/g;
+  return escaped.replace(tokenRe, (tok) => {
+    if (tok.startsWith("//") || tok.startsWith("#")) return `<span class="art-tok-com">${tok}</span>`;
+    if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
+      return `<span class="art-tok-str">${tok}</span>`;
+    }
+    if (/^\d/.test(tok)) return `<span class="art-tok-num">${tok}</span>`;
+    return `<span class="art-tok-kw">${tok}</span>`;
+  });
+}
+
+function insertArtifactReference(filename) {
+  const input = $("chat-input");
+  if (!input || !filename) return;
+  const tag = `@artifact:${filename} `;
+  const cur = input.value || "";
+  const sep = cur && !cur.endsWith(" ") && !cur.endsWith("\n") ? " " : "";
+  input.value = `${cur}${sep}${tag}`;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.focus();
+  toast(i18n.t("artifacts.ref_inserted").replace("{filename}", filename), "info");
+}
+
+function downloadArtifactFile(filename, content) {
+  const blob = new Blob([content || ""], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename.split("/").pop() || "artifact.txt";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function buildArtifactRefCard({ id, filename, version, lines, added, removed }) {
+  const card = el("div", { class: "artifact-ref-card", "data-artifact-id": id });
+  const deltaChildren = [
+    el("span", { text: `v${version} · ${lines} ${i18n.t("artifacts.lines_unit")}` }),
+  ];
+  if (Number(added) > 0 || Number(removed) > 0) {
+    deltaChildren.push(el("span", { text: " · " }));
+    deltaChildren.push(el("span", { class: "artifact-ref-delta-add", text: `+${added}` }));
+    deltaChildren.push(el("span", { text: " / " }));
+    deltaChildren.push(el("span", { class: "artifact-ref-delta-del", text: `-${removed}` }));
+  }
+  const info = el("div", { class: "artifact-ref-info", role: "button", tabindex: "0" }, [
+    el("span", { text: "📄", "aria-hidden": "true" }),
+    el("span", { class: "artifact-ref-name", text: filename }),
+    el("span", { class: "artifact-ref-meta" }, deltaChildren),
+  ]);
+  info.addEventListener("click", () => openArtifactDrawer(id, Number(version)));
+  info.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openArtifactDrawer(id, Number(version));
+    }
+  });
+
+  const openBtn = el("button", { class: "btn btn-xs btn-primary", type: "button", text: i18n.t("artifacts.open") });
+  openBtn.addEventListener("click", () => openArtifactDrawer(id, Number(version)));
+
+  const copyBtn = el("button", { class: "btn btn-xs btn-ghost", type: "button", text: i18n.t("artifacts.copy") });
+  copyBtn.addEventListener("click", async () => {
+    if (!state.activeConvId) return;
+    try {
+      let text = null;
+      if (state.activeArtifactDetail?.id === id) {
+        const verObj = (state.activeArtifactDetail.versions || []).find(
+          (v) => v.version === Number(version)
+        );
+        text = verObj ? verObj.content : state.activeArtifactDetail.content;
+      }
+      if (text == null) {
+        const detail = await api.getArtifact(state.activeConvId, id);
+        text = detail.content || "";
+      }
+      const ok = await copyTextToClipboard(text || "");
+      toast(ok ? i18n.t("artifacts.copied") : i18n.t("chat.copy_failed"), ok ? "success" : "error");
+    } catch (err) {
+      toast(err?.message || i18n.t("chat.copy_failed"), "error");
+    }
+  });
+
+  const dlBtn = el("button", { class: "btn btn-xs btn-ghost", type: "button", text: i18n.t("artifacts.download") });
+  dlBtn.addEventListener("click", async () => {
+    if (!state.activeConvId) return;
+    try {
+      const detail = await api.getArtifact(state.activeConvId, id);
+      downloadArtifactFile(detail.filename, detail.content);
+    } catch (err) {
+      toast(err?.message || "Download failed", "error");
+    }
+  });
+
+  const refBtn = el("button", { class: "btn btn-xs btn-ghost", type: "button", text: "@ref", title: `@artifact:${filename}` });
+  refBtn.addEventListener("click", () => insertArtifactReference(filename));
+
+  card.append(info, el("div", { class: "artifact-ref-actions" }, [openBtn, copyBtn, dlBtn, refBtn]));
+  return card;
+}
+
+const RAW_ARTIFACT_TAG_RE =
+  /<(artifact_create|artifact_patch|artifact)\b([^>]*)>([\s\S]*?)(?:<\/\1>|$)/gi;
+
+function parseRawArtifactTagLabel(tagName, rawAttrs) {
+  const attrs = {};
+  const attrRe = /([a-zA-Z_][a-zA-Z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m;
+  while ((m = attrRe.exec(rawAttrs || "")) !== null) {
+    attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? "").trim();
+  }
+  const typeRaw = (attrs.type || "").toLowerCase();
+  const mimeMap = {
+    "text/html": "html",
+    "application/vnd.ant.html": "html",
+    "application/python": "python",
+    "text/python": "python",
+    "text/x-python": "python",
+    "text/rust": "rust",
+    "application/rust": "rust",
+    "text/javascript": "javascript",
+    "application/javascript": "javascript",
+    "text/typescript": "typescript",
+    "text/css": "css",
+    "application/json": "json",
+    "image/svg+xml": "svg",
+    "text/markdown": "markdown",
+  };
+  const lang = attrs.language || attrs.lang || mimeMap[typeRaw] || "";
+  const title = attrs.filename || attrs.identifier || attrs.title || attrs.id || "";
+  if (lang && title) return `${lang} · ${title}`;
+  return lang || title || (tagName.toLowerCase() === "artifact_patch" ? "diff" : "code");
+}
+
+function appendProseWithArtifacts(frag, prose) {
+  if (!prose) return;
+  // Safely isolate any raw/streaming <artifact>, <artifact_create>, or <artifact_patch> tags
+  // into escaped code blocks so raw HTML/scripts inside them are never injected into the DOM.
+  RAW_ARTIFACT_TAG_RE.lastIndex = 0;
+  let rawLast = 0;
+  let rawMatch;
+  const renderSegment = (segment) => {
+    if (!segment) return;
+    ARTIFACT_MARKER_RE.lastIndex = 0;
+    let last = 0;
+    let m;
+    while ((m = ARTIFACT_MARKER_RE.exec(segment)) !== null) {
+      if (m.index > last) {
+        appendMarkdownProse(frag, segment.slice(last, m.index));
+      }
+      frag.append(
+        buildArtifactRefCard({
+          id: m[1],
+          filename: m[2],
+          version: Number(m[3]),
+          lines: Number(m[4]),
+          added: Number(m[5]),
+          removed: Number(m[6]),
+        })
+      );
+      last = ARTIFACT_MARKER_RE.lastIndex;
+    }
+    if (last < segment.length) {
+      appendMarkdownProse(frag, segment.slice(last));
+    }
+  };
+
+  while ((rawMatch = RAW_ARTIFACT_TAG_RE.exec(prose)) !== null) {
+    if (rawMatch.index > rawLast) {
+      renderSegment(prose.slice(rawLast, rawMatch.index));
+    }
+    const label = parseRawArtifactTagLabel(rawMatch[1], rawMatch[2]);
+    const body = (rawMatch[3] || "").replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+    frag.append(buildCodeBlockNode(label, body));
+    rawLast = RAW_ARTIFACT_TAG_RE.lastIndex;
+  }
+  if (rawLast < prose.length) {
+    renderSegment(prose.slice(rawLast));
+  }
+}
+
 function renderMarkdownInto(container, rawText) {
   container.textContent = "";
   const text = String(rawText || "");
@@ -1598,15 +2022,169 @@ function renderMarkdownInto(container, rawText) {
   let match;
   while ((match = fenceRe.exec(text)) !== null) {
     if (match.index > lastIdx) {
-      appendMarkdownProse(frag, text.slice(lastIdx, match.index));
+      appendProseWithArtifacts(frag, text.slice(lastIdx, match.index));
     }
     frag.append(buildCodeBlockNode(match[1], match[2].replace(/\r?\n$/, "")));
     lastIdx = fenceRe.lastIndex;
   }
   if (lastIdx < text.length) {
-    appendMarkdownProse(frag, text.slice(lastIdx));
+    appendProseWithArtifacts(frag, text.slice(lastIdx));
   }
   container.append(frag);
+}
+
+function renderArtifactsBadge() {
+  const badge = $("artifacts-count-badge");
+  const list = Array.isArray(state.activeArtifacts) ? state.activeArtifacts : [];
+  if (badge) {
+    badge.textContent = String(list.length);
+    badge.hidden = list.length === 0;
+  }
+}
+
+function renderArtifactDetailView(detail, selectedVersion = null) {
+  state.activeArtifactDetail = detail;
+  const emptyEl = $("artifacts-empty-state");
+  const bodyEl = $("artifacts-viewer-body");
+  if (!detail) {
+    if (emptyEl) emptyEl.hidden = false;
+    if (bodyEl) bodyEl.hidden = true;
+    return;
+  }
+  if (emptyEl) emptyEl.hidden = true;
+  if (bodyEl) bodyEl.hidden = false;
+
+  const verSel = $("artifact-version-select");
+  const versions = Array.isArray(detail.versions) && detail.versions.length
+    ? detail.versions
+    : [{ version: detail.version, content: detail.content, line_count: detail.line_count, added_lines: detail.added_lines, removed_lines: detail.removed_lines, summary: "" }];
+  const chosenVerNum = selectedVersion || detail.version;
+  const chosen = versions.find((v) => v.version === chosenVerNum) || versions[versions.length - 1];
+  state.activeArtifactVersion = chosen.version;
+
+  if (verSel) {
+    verSel.textContent = "";
+    for (const v of [...versions].reverse()) {
+      const delta = v.added_lines || v.removed_lines ? ` (+${v.added_lines}/-${v.removed_lines})` : "";
+      const opt = el("option", { value: String(v.version), text: `v${v.version}${delta}` });
+      if (v.version === chosen.version) opt.selected = true;
+      verSel.append(opt);
+    }
+  }
+  const metaBadge = $("artifact-meta-badge");
+  if (metaBadge) {
+    metaBadge.textContent = `${detail.language} · ${chosen.line_count} ${i18n.t("artifacts.lines_unit")}`;
+  }
+  const insertBtn = $("btn-artifact-insert-ref");
+  if (insertBtn) {
+    insertBtn.textContent = i18n.t("artifacts.insert_ref_full").replace("{filename}", detail.filename);
+  }
+  const codeEl = $("artifact-code-view")?.querySelector("code");
+  if (codeEl) {
+    const srcLines = String(chosen.content || "").split("\n");
+    codeEl.innerHTML = srcLines
+      .map(
+        (ln, i) =>
+          `<div class="art-line"><span class="art-ln">${i + 1}</span><span class="art-src">${highlightArtifactLine(ln, detail.language)}</span></div>`
+      )
+      .join("");
+  }
+}
+
+function renderArtifactsTabList() {
+  const tabs = $("artifacts-tab-list");
+  if (!tabs) return;
+  tabs.textContent = "";
+  const list = Array.isArray(state.activeArtifacts) ? state.activeArtifacts : [];
+  for (const art of list) {
+    const btn = el("button", {
+      type: "button",
+      role: "tab",
+      class: `artifact-tab-btn${state.activeArtifactId === art.id ? " active" : ""}`,
+      text: `${art.filename} (v${art.version})`,
+    });
+    btn.addEventListener("click", () => selectArtifactInDrawer(art.id));
+    tabs.append(btn);
+  }
+}
+
+async function selectArtifactInDrawer(artifactId, targetVersion = null) {
+  if (!state.activeConvId || !artifactId) {
+    renderArtifactDetailView(null);
+    return;
+  }
+  state.activeArtifactId = artifactId;
+  renderArtifactsTabList();
+  try {
+    const detail = await api.getArtifact(state.activeConvId, artifactId);
+    renderArtifactDetailView(detail, targetVersion);
+  } catch (err) {
+    toast(err?.message || "Failed to load artifact", "error");
+  }
+}
+
+async function refreshConversationArtifacts(convId = state.activeConvId, { skipSelect = false } = {}) {
+  if (!convId) {
+    state.activeArtifacts = [];
+    state.activeArtifactId = null;
+    renderArtifactsBadge();
+    renderArtifactsTabList();
+    renderArtifactDetailView(null);
+    return [];
+  }
+  try {
+    const list = await api.listArtifacts(convId);
+    if (convId !== state.activeConvId) return list;
+    state.activeArtifacts = Array.isArray(list) ? list : [];
+    renderArtifactsBadge();
+    renderArtifactsTabList();
+    const drawerOpen = $("artifacts-drawer") && !$("artifacts-drawer").hidden;
+    if (drawerOpen && !skipSelect) {
+      if (!state.activeArtifacts.length) {
+        state.activeArtifactId = null;
+        renderArtifactDetailView(null);
+      } else {
+        const current =
+          state.activeArtifacts.find((a) => a.id === state.activeArtifactId) ||
+          state.activeArtifacts[0];
+        await selectArtifactInDrawer(current.id);
+      }
+    }
+    return state.activeArtifacts;
+  } catch {
+    state.activeArtifacts = [];
+    state.activeArtifactId = null;
+    renderArtifactsBadge();
+    renderArtifactsTabList();
+    renderArtifactDetailView(null);
+    return [];
+  }
+}
+
+async function openArtifactDrawer(artifactId = null, targetVersion = null) {
+  const drawer = $("artifacts-drawer");
+  const trigger = $("btn-artifacts-drawer");
+  if (!drawer) return;
+  drawer.hidden = false;
+  if (trigger) trigger.setAttribute("aria-expanded", "true");
+  await refreshConversationArtifacts(state.activeConvId, { skipSelect: true });
+  if (artifactId) {
+    await selectArtifactInDrawer(artifactId, targetVersion);
+  } else if (state.activeArtifacts?.length) {
+    const pick =
+      state.activeArtifacts.find((a) => a.id === state.activeArtifactId) ||
+      state.activeArtifacts[0];
+    await selectArtifactInDrawer(pick.id);
+  } else {
+    renderArtifactDetailView(null);
+  }
+}
+
+function closeArtifactDrawer() {
+  const drawer = $("artifacts-drawer");
+  const trigger = $("btn-artifacts-drawer");
+  if (drawer) drawer.hidden = true;
+  if (trigger) trigger.setAttribute("aria-expanded", "false");
 }
 
 function parseModelBadgeChips(modelName) {
@@ -1648,16 +2226,56 @@ function formatKTokens(tokens) {
   return n >= 1000 ? `${(n / 1000).toFixed(2)}K` : String(n);
 }
 
+function extractMessageContextOccupancy(stats) {
+  if (!stats || typeof stats !== "object") {
+    return {
+      promptTokens: 0,
+      generatedTokens: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      peakContextTokens: 0,
+    };
+  }
+  const cumIn = Number(stats.input_tokens) || 0;
+  const cumOut = Number(stats.output_tokens) || 0;
+  const ctxUsed = Number(stats.context_used_tokens) || 0;
+  const peakCtx = Math.max(Number(stats.peak_context_used_tokens) || 0, ctxUsed);
+
+  let promptTokens = 0;
+  let generatedTokens = 0;
+  if (Number.isFinite(Number(stats.last_turn_input_tokens)) && stats.last_turn_input_tokens != null) {
+    promptTokens = Math.max(0, Math.round(Number(stats.last_turn_input_tokens)));
+    if (Number.isFinite(Number(stats.last_turn_output_tokens)) && stats.last_turn_output_tokens != null) {
+      generatedTokens = Math.max(0, Math.round(Number(stats.last_turn_output_tokens)));
+    } else if (ctxUsed >= promptTokens) {
+      generatedTokens = Math.max(0, Math.round(ctxUsed - promptTokens));
+    } else {
+      generatedTokens = Math.max(0, Math.round(cumOut));
+    }
+  } else if (ctxUsed > 0 && (cumIn > ctxUsed || cumIn + cumOut > ctxUsed)) {
+    // Legacy persisted multi-step agent record where input_tokens/output_tokens are cumulative
+    // across steps while context_used_tokens records the actual single-turn window footprint.
+    const clampedGen = Math.min(cumOut, ctxUsed);
+    promptTokens = Math.max(0, Math.round(ctxUsed - clampedGen));
+    generatedTokens = Math.max(0, Math.round(clampedGen));
+  } else {
+    promptTokens = Math.max(0, Math.round(cumIn));
+    generatedTokens = Math.max(0, Math.round(cumOut));
+  }
+
+  return {
+    promptTokens,
+    generatedTokens,
+    totalInputTokens: Math.max(0, Math.round(cumIn)),
+    totalOutputTokens: Math.max(0, Math.round(cumOut)),
+    peakContextTokens: Math.max(0, Math.round(peakCtx)),
+  };
+}
+
 function estimateAgentContextTokens(snap, finalStats = null) {
   const stats = finalStats || snap?.statistics || null;
   const liveTurn = snap?.live_turn || null;
-  const steps = Array.isArray(snap?.steps) ? snap.steps : [];
-  const stepTokens = steps.reduce((acc, s) => {
-    const explicit = Number(s?.tokens || s?.token_count || s?.output_tokens || 0);
-    if (explicit > 0) return acc + explicit;
-    const text = `${s?.summary || ""} ${s?.result_preview || ""}`;
-    return acc + estimateTokensApprox(text);
-  }, 0);
+  const ctx = snap?.context || null;
   const liveStreamText = `${liveTurn?.reasoning_content || ""}${liveTurn?.content_preview || ""}`;
   const liveStreamEst = liveTurn
     ? Math.max(
@@ -1666,47 +2284,104 @@ function estimateAgentContextTokens(snap, finalStats = null) {
         liveTurn.bytes ? Math.ceil(Number(liveTurn.bytes) / 4) : 0
       )
     : 0;
+
+  // 1. Authoritative final / completed single-turn occupancy from GenerationStatistics.
+  if (stats && !liveTurn) {
+    const extracted = extractMessageContextOccupancy(stats);
+    if (extracted.promptTokens > 0 || extracted.generatedTokens > 0) {
+      return extracted;
+    }
+  }
+
+  // 2. Live multi-step agent telemetry: always use THIS single turn's prompt + current turn
+  // output (never sum prompt_tokens or output_tokens across previous steps into KV occupancy).
+  const totalInputTokens = Math.max(
+    0,
+    Math.round(
+      Number(ctx?.total_input_tokens) ||
+        Number(stats?.input_tokens) ||
+        Number(snap?._input_tokens) ||
+        0
+    )
+  );
+  const totalOutputTokens = Math.max(
+    0,
+    Math.round(
+      (Number(ctx?.total_output_tokens) ||
+        Number(stats?.output_tokens) ||
+        Number(snap?._output_tokens) ||
+        0) + (liveTurn ? liveStreamEst : 0)
+    )
+  );
+
+  const singleTurnPrompt = liveTurn
+    ? Number(ctx?.approx_tokens) || Number(ctx?.prompt_tokens) || 0
+    : Number(ctx?.prompt_tokens) || Number(ctx?.approx_tokens) || 0;
+  const singleTurnGen = liveTurn ? liveStreamEst : Number(ctx?.output_tokens) || 0;
+
   const basePrompt =
     estimateTokensApprox(getEffectiveSystemPrompt()) +
     state.activeMessages.reduce((acc, m) => acc + estimateTokensApprox(m.content), 0);
-  const reportedPrompt =
-    Number(snap?.context?.approx_tokens) ||
-    Number(snap?.prompt_tokens) ||
-    Number(stats?.input_tokens) ||
-    Number(snap?._input_tokens) ||
-    0;
-  let promptTokens = reportedPrompt > 0 ? reportedPrompt : basePrompt + stepTokens;
-  const reportedCompletion =
-    Number(stats?.output_tokens) ||
-    Number(snap?.completion_tokens) ||
-    Number(snap?._output_tokens) ||
-    0;
-  const accumulatedEst = Number(snap?.token_estimate) || 0;
-  const generatedTokens = Math.max(reportedCompletion, accumulatedEst) + liveStreamEst;
-  const totalUsed =
-    Number(snap?.tokens_used) ||
-    Number(stats?.context_used_tokens) ||
-    Number(snap?._context_used_tokens) ||
-    0;
-  if (totalUsed > promptTokens + generatedTokens) {
-    promptTokens = Math.max(0, totalUsed - generatedTokens);
+
+  let promptTokens = singleTurnPrompt > 0 ? singleTurnPrompt : basePrompt;
+  let generatedTokens = singleTurnGen;
+
+  // If server reported an exact single-turn used_tokens while idle between turns, align cleanly.
+  const singleTurnUsed = !liveTurn
+    ? Number(ctx?.used_tokens) || Number(stats?.context_used_tokens) || 0
+    : 0;
+  if (singleTurnUsed > 0 && promptTokens === 0) {
+    promptTokens = Math.max(0, singleTurnUsed - generatedTokens);
   }
+
+  const peakContextTokens = Math.max(
+    Number(ctx?.peak_used_tokens) || 0,
+    Number(stats?.peak_context_used_tokens) || 0,
+    promptTokens + generatedTokens
+  );
+
   return {
     promptTokens: Math.max(0, Math.round(promptTokens)),
     generatedTokens: Math.max(0, Math.round(generatedTokens)),
+    totalInputTokens,
+    totalOutputTokens,
+    peakContextTokens: Math.max(0, Math.round(peakContextTokens)),
   };
 }
 
-function updateContextRing({ promptTokens = null, generatedTokens = null } = {}) {
+function updateContextRing({
+  promptTokens = null,
+  generatedTokens = null,
+  contextLimit = null,
+  totalInputTokens = null,
+  totalOutputTokens = null,
+  peakContextTokens = null,
+} = {}) {
   const arc = $("ctx-ring-arc");
   const label = $("ctx-ring-label");
   if (!arc || !label) return;
-  const maxCtx = Math.max(512, Number(state.chatRuntime.context_size) || 8192);
+  const modelId = $("chat-model-select")?.value;
+  const activeModel = state.textModels.find((m) => m.id === modelId);
+  const strataCtx = getStrataActiveContext(activeModel);
+  const explicitLimit =
+    Number.isFinite(Number(contextLimit)) && Number(contextLimit) >= 512
+      ? Number(contextLimit)
+      : null;
+  const maxCtx = Math.max(
+    512,
+    explicitLimit ?? strataCtx ?? (Number(state.chatRuntime.context_size) || 8192)
+  );
   let promptTok = promptTokens;
   let genTok = generatedTokens;
+  let totIn = totalInputTokens;
+  let totOut = totalOutputTokens;
+  let peakTok = peakContextTokens;
   if (promptTok == null && genTok == null && state.activeAgentRunId && state.activeAgentContext) {
     promptTok = state.activeAgentContext.promptTokens;
     genTok = state.activeAgentContext.generatedTokens;
+    totIn = state.activeAgentContext.totalInputTokens;
+    totOut = state.activeAgentContext.totalOutputTokens;
+    peakTok = state.activeAgentContext.peakContextTokens;
   }
   if (promptTok == null) {
     const sysTok = estimateTokensApprox(getEffectiveSystemPrompt());
@@ -1723,18 +2398,34 @@ function updateContextRing({ promptTokens = null, generatedTokens = null } = {})
   } else {
     state.lastTurnGenTokens = genTok;
   }
+  if (totIn == null) {
+    totIn = state.lastTurnProcessedInput || 0;
+  } else {
+    state.lastTurnProcessedInput = totIn;
+  }
+  if (totOut == null) {
+    totOut = state.lastTurnProcessedOutput || 0;
+  } else {
+    state.lastTurnProcessedOutput = totOut;
+  }
+  if (peakTok == null) {
+    peakTok = state.lastTurnPeakContext || 0;
+  } else {
+    state.lastTurnPeakContext = peakTok;
+  }
+
   const used = Math.max(0, promptTok + genTok);
   const pct = Math.min(100, Math.round((used / maxCtx) * 100));
   const rem = Math.max(0, maxCtx - used);
   const circ = 56.55;
   arc.setAttribute("stroke-dashoffset", String((circ * (1 - pct / 100)).toFixed(2)));
   label.textContent = `${pct}%`;
-  const modelId = $("chat-model-select")?.value;
-  const activeModel = state.textModels.find((m) => m.id === modelId);
   const ringBtn = $("ctx-ring-btn");
   if (ringBtn) {
     const modelPrefix = activeModel ? `${activeModel.name} · ` : "";
-    ringBtn.title = `${modelPrefix}Context: ${used} / ${maxCtx} tok (${pct}%) — Prompt ${promptTok}, Generated ${genTok}`;
+    const processedSuffix =
+      totIn > promptTok ? ` · Total processed: ${formatKTokens(totIn)} in` : "";
+    ringBtn.title = `${modelPrefix}Context: ${used} / ${maxCtx} tok (${pct}%) — Prompt ${promptTok}, Generated ${genTok}${processedSuffix}`;
   }
   if ($("ctx-pop-title")) $("ctx-pop-title").textContent = `Context · ${formatKTokens(used)} / ${formatKTokens(maxCtx)}`;
   if ($("ctx-pop-pct")) $("ctx-pop-pct").textContent = `${pct}% used`;
@@ -1743,6 +2434,23 @@ function updateContextRing({ promptTokens = null, generatedTokens = null } = {})
   if ($("ctx-pop-prompt")) $("ctx-pop-prompt").textContent = `${promptTok} tok`;
   if ($("ctx-pop-gen")) $("ctx-pop-gen").textContent = `${genTok} tok`;
   if ($("ctx-pop-total")) $("ctx-pop-total").textContent = `${used} tok`;
+
+  const peakRow = $("ctx-pop-peak-row");
+  const peakEl = $("ctx-pop-peak");
+  if (peakRow && peakEl) {
+    const showPeak = peakTok > used;
+    peakRow.hidden = !showPeak;
+    if (showPeak) peakEl.textContent = `${formatKTokens(peakTok)} tok`;
+  }
+  const procRow = $("ctx-pop-processed-row");
+  const procEl = $("ctx-pop-processed");
+  if (procRow && procEl) {
+    const showProcessed = totIn > promptTok || totOut > genTok;
+    procRow.hidden = !showProcessed;
+    if (showProcessed) {
+      procEl.textContent = `${formatKTokens(totIn)} in · ${formatKTokens(totOut)} out`;
+    }
+  }
 }
 
 function buildMessageElement(msg, index = -1, allMessages = []) {
@@ -1832,9 +2540,24 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
       "Copy",
       "Copy message",
       ["M9 9h11v11H9z", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"],
-      async () => {
-        const ok = await copyTextToClipboard(msg.content || "");
-        toast(ok ? "Copied" : "Copy failed", ok ? "success" : "error");
+      async (ev) => {
+        const btn = ev.currentTarget;
+        const errText = wrap.querySelector(".message-error-text")?.textContent?.trim() || "";
+        const raw = typeof msg.content === "string" ? msg.content : "";
+        const isPlaceholder = !raw.trim() || raw.trim() === "…";
+        const bubbleText = wrap.querySelector(".message-bubble")?.textContent?.trim() || "";
+        const textToCopy = !isPlaceholder
+          ? raw
+          : errText || (bubbleText && bubbleText !== "…" ? bubbleText : raw);
+        const ok = await copyTextToClipboard(textToCopy);
+        const lbl = btn?.querySelector("span");
+        if (ok && lbl) {
+          lbl.textContent = "Copied";
+          setTimeout(() => {
+            lbl.textContent = "Copy";
+          }, 1200);
+        }
+        toast(ok ? i18n.t("chat.copied") : i18n.t("chat.copy_failed"), ok ? "success" : "error");
       }
     )
   );
@@ -2109,7 +2832,9 @@ function renderEngineDiagnostics(status) {
     ["Context (n_ctx)", status?.context_size != null ? String(status.context_size) : "—"],
     ["GPU Layers", status?.gpu_layers != null ? String(status.gpu_layers) : "—"],
     ["KV Cache (K/V)", kvTag],
-    ["CPU MoE", status?.cpu_moe == null ? "—" : status.cpu_moe ? "ON (--cpu-moe)" : "OFF"],
+    ["CPU MoE", status?.n_cpu_moe != null ? `Partial (--n-cpu-moe ${status.n_cpu_moe})` : status?.cpu_moe == null ? "—" : status.cpu_moe ? "ON (--cpu-moe)" : "OFF"],
+    ["Speculative", status?.spec_type || "Off"],
+    ["Vision (mmproj)", status?.vision_enabled && status?.mmproj_path ? status.mmproj_path.split("/").pop() : status?.vision_enabled ? "ON" : "Off"],
     ["Flash Attention", status?.flash_attention == null ? "—" : status.flash_attention ? "ON (-fa on)" : "OFF (-fa off)"],
     ["Endpoint", status?.endpoint_url || "—"],
   ];
@@ -2168,16 +2893,196 @@ function toggleModelDrawer() {
   }
 }
 
+function isVisionCapableModel(model) {
+  if (!model) return false;
+  const caps = Array.isArray(model.capabilities) ? model.capabilities : [];
+  if (caps.includes("vision-input")) return true;
+  return Boolean(model.metadata?.mmproj_path);
+}
+
+function hasCompanionMmproj(model) {
+  return Boolean(model?.metadata?.mmproj_path);
+}
+
+function defaultEnableMmprojForModel(model) {
+  if (!hasCompanionMmproj(model)) return false;
+  const vramBytes = gpuTotalVramBytes();
+  const sizeBytes = Number(model?.size_bytes) || 0;
+  // Large MoE models on <= 8.5 GiB GPUs default to Fast (mmproj Off) to maximize GPU MoE layers.
+  if (isLikelyMoeModel(model) && sizeBytes > 6 * 1024 ** 3 && vramBytes <= 8.5 * 1024 ** 3) {
+    return false;
+  }
+  return true;
+}
+
+function updateVisionToggleUI(activeModel) {
+  const hasMmproj = hasCompanionMmproj(activeModel);
+  const enabled = hasMmproj ? Boolean(state.chatRuntime.enable_mmproj) : false;
+
+  const row = $("rt-vision-row");
+  const cb = $("rt-enable-mmproj");
+  const stateBadge = $("rt-vision-state");
+  if (row) row.hidden = !hasMmproj;
+  if (cb && cb.checked !== enabled) cb.checked = enabled;
+  if (stateBadge) {
+    stateBadge.textContent = enabled
+      ? i18n.t("chat.vision_mode_on")
+      : i18n.t("chat.vision_mode_fast");
+  }
+
+  const topBtn = $("btn-topbar-vision");
+  const topLabel = $("topbar-vision-label");
+  if (topBtn) {
+    topBtn.hidden = !hasMmproj;
+    topBtn.setAttribute("aria-pressed", String(enabled));
+    if (hasMmproj) {
+      const mmName = activeModel?.metadata?.mmproj_path
+        ? activeModel.metadata.mmproj_path.split("/").pop()
+        : "mmproj";
+      topBtn.title = `${i18n.t("chat.vision_toggle_label")} (${mmName}) — ${
+        enabled ? i18n.t("chat.vision_mode_on") : i18n.t("chat.vision_mode_fast")
+      }`;
+    }
+  }
+  if (topLabel) {
+    topLabel.textContent = enabled
+      ? i18n.t("chat.vision_topbar_on")
+      : i18n.t("chat.vision_topbar_fast");
+  }
+}
+
+function updateStrataPillUI(st) {
+  const btn = $("btn-topbar-strata");
+  const label = $("topbar-strata-label");
+  if (!btn) return;
+  const visible = Boolean(st && ((st.installed && st.configured) || st.running || st.available));
+  btn.hidden = !visible;
+  const active = Boolean(st && (st.running || st.available));
+  btn.setAttribute("aria-pressed", String(active));
+  if (label) {
+    label.textContent = active
+      ? i18n.t("chat.strata_topbar_on")
+      : i18n.t("chat.strata_topbar_off");
+  }
+  if (visible) {
+    const modelLabel = st.model_name ? ` · ${st.model_name}` : "";
+    btn.title = `${i18n.t("chat.strata_tooltip")}${modelLabel}`;
+  }
+}
+
+async function refreshStrataStatus() {
+  try {
+    const st = await api.strataStatus();
+    state.strataStatus = st;
+    updateStrataPillUI(st);
+    const liveCtx = Number(st?.context_length ?? st?.context_size);
+    const maxCtx = Number(st?.max_context_length ?? 81920);
+    if (Number.isFinite(liveCtx) && liveCtx >= CTX_MIN_TOKENS) {
+      let syncedActive = false;
+      const selectedId = $("chat-model-select")?.value || "";
+      for (const m of state.textModels) {
+        if (
+          m.backend === "strata" &&
+          (m.id === st.model_id ||
+            (st.model_name && m.location === st.model_name) ||
+            (st.profile_path && m.metadata?.strata_profile === st.profile_path))
+        ) {
+          m.metadata = {
+            ...(m.metadata || {}),
+            context_length: liveCtx,
+            max_context_length: Math.max(maxCtx, liveCtx),
+            ...(st.profile_path ? { strata_profile: st.profile_path } : {}),
+          };
+          m.parameters = { ...(m.parameters || {}), context_size: liveCtx };
+          if (m.id === selectedId) syncedActive = true;
+        }
+      }
+      if (syncedActive) {
+        state.chatRuntime.context_size = liveCtx;
+        saveRuntimeForModel(selectedId, state.chatRuntime);
+        const drawerClosed = $("chat-model-drawer")?.hidden !== false;
+        if (drawerClosed) {
+          updateRuntimeVramEstimate(false, { ctxOverride: liveCtx });
+        } else {
+          updateContextRing();
+        }
+      }
+    }
+    return st;
+  } catch {
+    updateStrataPillUI(null);
+    return null;
+  }
+}
+
+function resolveSpecModeFromParams(params) {
+  if (!params || typeof params !== "object") return "auto";
+  const valid = ["auto", "ngram-mod", "draft-dflash2", "draft-mtp", "draft-simple-0.8b", "none"];
+  if (params.spec_mode && valid.includes(params.spec_mode)) {
+    return params.spec_mode;
+  }
+  if (params.spec_type === "none") return "none";
+  if (params.spec_type === "ngram-mod" || params.spec_type === "ngram-simple") return "ngram-mod";
+  if (
+    params.spec_type === "draft-simple" ||
+    (params.draft_model_path && /0\.[4-9]b/i.test(params.draft_model_path))
+  ) {
+    return "draft-simple-0.8b";
+  }
+  if (params.spec_type === "draft-dflash2" || params.spec_type === "draft-dflash") {
+    return "draft-dflash2";
+  }
+  if (params.spec_type === "draft-mtp") return "draft-mtp";
+  return "auto";
+}
+
+function resolveSpecRequestFields(specMode, activeModel) {
+  const mode = specMode || "auto";
+  if (mode === "none") {
+    return { spec_type: "none", draft_model_path: null };
+  }
+  if (mode === "ngram-mod") {
+    return { spec_type: "ngram-mod", draft_model_path: null };
+  }
+  if (mode === "draft-dflash2") {
+    return {
+      spec_type: "draft-dflash2",
+      draft_model_path: activeModel?.metadata?.companion_draft_path || null,
+    };
+  }
+  if (mode === "draft-mtp") {
+    return { spec_type: "draft-mtp", draft_model_path: null };
+  }
+  if (mode === "draft-simple-0.8b") {
+    let smallPath = activeModel?.metadata?.companion_small_draft_path || null;
+    if (!smallPath) {
+      const smallModel = state.textModels.find(
+        (m) =>
+          m.id !== activeModel?.id &&
+          m.backend === "llama.cpp" &&
+          m.location &&
+          /(?:^|[-_.])(0\.[4-9]|1\.[0-5])b(?:$|[-_.])/i.test(m.location)
+      );
+      smallPath = smallModel?.location || null;
+    }
+    return { spec_type: "draft-simple", draft_model_path: smallPath };
+  }
+  return { spec_type: "auto", draft_model_path: null };
+}
+
 function updateModelPill() {
   const modelId = $("chat-model-select").value;
   const m = state.textModels.find((item) => item.id === modelId);
+  const pillBtn = $("btn-model-drawer");
   const nameEl = $("model-pill-name");
   const quantEl = $("model-pill-quant");
   const metaEl = $("model-pill-meta");
+  updateVisionToggleUI(m);
   if (!m) {
     nameEl.textContent = i18n.t("chat.select_model_pill");
     quantEl.hidden = true;
-    metaEl.textContent = "";
+    if (metaEl) metaEl.textContent = "";
+    if (pillBtn) pillBtn.title = i18n.t("chat.select_model_pill");
     return;
   }
   nameEl.textContent = m.name;
@@ -2189,7 +3094,15 @@ function updateModelPill() {
     state.chatRuntime.cache_type_k !== "f16" || state.chatRuntime.cache_type_v !== "f16"
       ? ` · KV ${state.chatRuntime.cache_type_k}/${state.chatRuntime.cache_type_v}`
       : "";
-  metaEl.textContent = `${sizeGb}${kvTag}`;
+  const kvRamTag = state.chatRuntime.kv_offload === false ? " · KV RAM" : "";
+  const visionTag =
+    hasCompanionMmproj(m) && state.chatRuntime.enable_mmproj ? " · Vision" : "";
+  const strataTag = m.backend === "strata" ? " · Strata" : "";
+  const detailedMeta = `${sizeGb}${kvTag}${kvRamTag}${visionTag}${strataTag}`;
+  if (metaEl) metaEl.textContent = detailedMeta;
+  if (pillBtn) {
+    pillBtn.title = `${m.name}${quant ? ` [${quant}]` : ""} · ${detailedMeta}`;
+  }
 }
 
 function updateRuntimeVramEstimate(persist = true, opts = {}) {
@@ -2210,27 +3123,28 @@ function updateRuntimeVramEstimate(persist = true, opts = {}) {
 
   const minCtx = CTX_MIN_TOKENS;
   const maxCtx = getModelMaxContext(activeModel);
+  const sliderMax = getContextSliderMax(activeModel);
   const ctxSlider = $("rt-ctx");
   const ctxInput = $("rt-ctx-val");
   ctxSlider.min = "0";
   ctxSlider.max = String(CTX_SLIDER_STEPS);
   ctxInput.min = String(minCtx);
-  ctxInput.max = String(maxCtx);
+  ctxInput.max = String(sliderMax);
 
   let ctx;
   if (opts.ctxOverride != null && Number.isFinite(Number(opts.ctxOverride))) {
-    ctx = Math.max(minCtx, Math.min(maxCtx, Math.round(Number(opts.ctxOverride))));
+    ctx = Math.max(minCtx, Math.min(sliderMax, Math.round(Number(opts.ctxOverride))));
   } else if (opts.fromSlider) {
-    ctx = sliderPosToCtx(ctxSlider.value, minCtx, maxCtx);
+    ctx = sliderPosToCtx(ctxSlider.value, minCtx, sliderMax);
   } else {
     const parsedInput = Number(ctxInput.value);
     ctx =
       Number.isFinite(parsedInput) && parsedInput > 0
-        ? Math.max(minCtx, Math.min(maxCtx, Math.round(parsedInput)))
+        ? Math.max(minCtx, Math.min(sliderMax, Math.round(parsedInput)))
         : defaultSafeContextForModel(activeModel);
   }
 
-  const sliderPos = ctxToSliderPos(ctx, minCtx, maxCtx);
+  const sliderPos = ctxToSliderPos(ctx, minCtx, sliderMax);
   if (!opts.fromSlider && Number(ctxSlider.value) !== sliderPos) {
     ctxSlider.value = String(sliderPos);
   }
@@ -2240,10 +3154,23 @@ function updateRuntimeVramEstimate(persist = true, opts = {}) {
 
   const kvK = $("rt-kv-k").value || "f16";
   const kvV = $("rt-kv-v").value || "f16";
+  const kvRamOffload = $("rt-kv-ram-offload") ? Boolean($("rt-kv-ram-offload").checked) : false;
+  const kvOffload = kvRamOffload ? false : null;
+  const ropeScaling = $("rt-rope-scaling")?.value || "auto";
   const flashAttention = $("rt-flash-attn") ? Boolean($("rt-flash-attn").checked) : true;
+  const enableMmproj = hasCompanionMmproj(activeModel)
+    ? Boolean($("rt-enable-mmproj") ? $("rt-enable-mmproj").checked : defaultEnableMmprojForModel(activeModel))
+    : null;
+  const specMode = $("rt-spec-type")?.value || "auto";
   const temp = Math.max(0, Math.min(2, Number($("rt-temp").value)));
-  const topP = Math.max(0.05, Math.min(1, Number($("rt-top-p")?.value) || 0.9));
-  const minP = Math.max(0, Math.min(1, Number($("rt-min-p")?.value ?? 0.05)));
+  const topPEl = $("rt-top-p");
+  const minPEl = $("rt-min-p");
+  const topP = topPEl
+    ? Math.max(0.05, Math.min(1, Number(topPEl.value) || 0.9))
+    : (state.chatRuntime.top_p ?? 0.9);
+  const minP = minPEl
+    ? Math.max(0, Math.min(1, Number(minPEl.value ?? 0.05)))
+    : (state.chatRuntime.min_p ?? 0.05);
   const repeatPenalty = Math.max(1.0, Math.min(1.3, Number($("rt-repeat-penalty")?.value) || 1.05));
   const rawThreads = Number($("rt-threads")?.value || 0);
   const threads = Number.isFinite(rawThreads) && rawThreads >= 1 ? Math.min(32, Math.round(rawThreads)) : null;
@@ -2254,7 +3181,11 @@ function updateRuntimeVramEstimate(persist = true, opts = {}) {
     context_size: ctx,
     cache_type_k: kvK,
     cache_type_v: kvV,
+    kv_offload: kvOffload,
+    rope_scaling: ropeScaling,
     flash_attention: flashAttention,
+    enable_mmproj: enableMmproj,
+    spec_mode: specMode,
     temperature: temp,
     top_p: topP,
     min_p: minP,
@@ -2277,7 +3208,7 @@ function updateRuntimeVramEstimate(persist = true, opts = {}) {
       btn.title = `${maxCtx}`;
     } else {
       const presetVal = Number(btn.dataset.ctxPreset);
-      btn.hidden = presetVal > maxCtx;
+      btn.hidden = presetVal > sliderMax;
       btn.classList.toggle("active", presetVal === ctx && ctx !== maxCtx);
     }
   }
@@ -2355,27 +3286,38 @@ function syncRuntimeControlsFromActive() {
     ...savedForModel,
   };
   const maxCtx = getModelMaxContext(activeModel);
+  const sliderMax = getContextSliderMax(activeModel);
   const mode = merged.gpu_offload_mode || (merged.device === "cpu" ? "cpu" : "auto");
   const rawLayers = merged.gpu_layers ?? (mode === "cpu" ? 0 : maxLayers);
   const layers = mode === "cpu" ? 0 : Math.min(maxLayers, Math.max(0, Number(rawLayers) || 0));
 
-  // Only inherit context_size from this model's own saved/server settings; otherwise clamp to a safe default.
+  // For Strata models, prefer the live profile/server --max-context over stale localStorage.
+  const strataLiveCtx = getStrataActiveContext(activeModel);
   const explicitCtx =
-    savedForModel.context_size ?? modelParams.context_size ?? convParams.context_size ?? null;
+    activeModel?.backend === "strata"
+      ? strataLiveCtx
+      : (savedForModel.context_size ?? modelParams.context_size ?? convParams.context_size ?? null);
   const ctx =
     explicitCtx != null && Number.isFinite(Number(explicitCtx)) && Number(explicitCtx) >= CTX_MIN_TOKENS
-      ? Math.max(CTX_MIN_TOKENS, Math.min(maxCtx, Math.round(Number(explicitCtx))))
+      ? Math.max(CTX_MIN_TOKENS, Math.min(sliderMax, Math.round(Number(explicitCtx))))
       : defaultSafeContextForModel(activeModel);
 
   const largeMoe =
     activeModel &&
     isLikelyMoeModel(activeModel) &&
     (Number(activeModel.size_bytes) || 0) > gpuTotalVramBytes() * 0.9;
-  const defaultKv = largeMoe ? "q4_0" : "f16";
+  const defaultKv = largeMoe ? "q8_0" : "f16";
   const kvK =
     savedForModel.cache_type_k || modelParams.cache_type_k || convParams.cache_type_k || defaultKv;
   const kvV =
     savedForModel.cache_type_v || modelParams.cache_type_v || convParams.cache_type_v || defaultKv;
+  const enableMmproj =
+    typeof savedForModel.enable_mmproj === "boolean"
+      ? savedForModel.enable_mmproj
+      : typeof modelParams.enable_mmproj === "boolean"
+        ? modelParams.enable_mmproj
+        : defaultEnableMmprojForModel(activeModel);
+  const specMode = resolveSpecModeFromParams(merged);
   const temp = merged.temperature ?? state.localPrefs.llmTemp ?? 0.7;
   const repeatPenalty = Math.max(1.0, Math.min(1.3, Number(merged.repeat_penalty ?? 1.05)));
   const threads =
@@ -2388,16 +3330,22 @@ function syncRuntimeControlsFromActive() {
   $("rt-gpu-layers").value = String(layers);
   $("rt-ctx").min = "0";
   $("rt-ctx").max = String(CTX_SLIDER_STEPS);
-  $("rt-ctx").value = String(ctxToSliderPos(ctx, CTX_MIN_TOKENS, maxCtx));
+  $("rt-ctx").value = String(ctxToSliderPos(ctx, CTX_MIN_TOKENS, sliderMax));
   $("rt-ctx-val").min = String(CTX_MIN_TOKENS);
-  $("rt-ctx-val").max = String(maxCtx);
+  $("rt-ctx-val").max = String(sliderMax);
   $("rt-ctx-val").value = String(ctx);
   $("rt-kv-k").value = kvK;
   $("rt-kv-v").value = kvV;
+  if ($("rt-kv-ram-offload")) $("rt-kv-ram-offload").checked = merged.kv_offload === false;
+  if ($("rt-rope-scaling")) $("rt-rope-scaling").value = merged.rope_scaling || "auto";
   if ($("rt-flash-attn")) $("rt-flash-attn").checked = merged.flash_attention !== false;
+  if ($("rt-enable-mmproj")) $("rt-enable-mmproj").checked = Boolean(enableMmproj);
+  if ($("rt-spec-type")) $("rt-spec-type").value = specMode;
   $("rt-temp").value = String(temp);
-  if ($("rt-top-p")) $("rt-top-p").value = String(merged.top_p ?? 0.9);
-  if ($("rt-min-p")) $("rt-min-p").value = String(merged.min_p ?? 0.05);
+  state.chatRuntime.top_p = merged.top_p ?? 0.9;
+  state.chatRuntime.min_p = merged.min_p ?? 0.05;
+  if ($("rt-top-p")) $("rt-top-p").value = String(state.chatRuntime.top_p);
+  if ($("rt-min-p")) $("rt-min-p").value = String(state.chatRuntime.min_p);
   if ($("rt-repeat-penalty")) $("rt-repeat-penalty").value = repeatPenalty.toFixed(2);
   if ($("rt-threads")) $("rt-threads").value = String(threads);
   updateRuntimeVramEstimate(false, { ctxOverride: ctx });
@@ -2448,6 +3396,7 @@ function renderDrawerModelList() {
         el("span", { class: "list-row-title", text: m.name }),
         el("div", { class: "hf-tags" }, [
           el("span", { class: "badge badge-quant", text: quant }),
+          isVisionCapableModel(m) ? el("span", { class: "badge badge-quant", text: "Vision" }) : null,
           el("span", { class: "mono-tag", text: gb }),
           fit ? el("span", { class: fit.cls, text: fit.label }) : null,
         ]),
@@ -2672,13 +3621,10 @@ function flushStreamFrame(forceMeta = false) {
   let errNode = node.querySelector(".message-error-detail");
   if (pending.state === "failed" && (pending.error_detail || pending.error_code)) {
     const errText = [pending.error_code, pending.error_detail].filter(Boolean).join(": ");
-    if (!errNode) {
-      errNode = el("div", { class: "message-error-detail", text: errText });
-      const footer = node.querySelector(".message-footer") || node.querySelector(".message-meta");
-      node.insertBefore(errNode, footer);
-    } else {
-      errNode.textContent = errText;
-    }
+    if (errNode) errNode.remove();
+    errNode = renderErrorDetailBox(errText);
+    const footer = node.querySelector(".message-footer") || node.querySelector(".message-meta");
+    node.insertBefore(errNode, footer);
   } else if (errNode) {
     errNode.remove();
   }
@@ -2696,6 +3642,9 @@ function flushStreamFrame(forceMeta = false) {
     updateContextRing({
       promptTokens: pending.input_tokens ?? null,
       generatedTokens: mergedOutTok,
+      totalInputTokens: pending.input_tokens ?? 0,
+      totalOutputTokens: mergedOutTok,
+      peakContextTokens: 0,
     });
     state.streamLastMetaAt = now;
   }
@@ -2834,7 +3783,7 @@ function buildAgentStepRows(runId, steps, allowApprovalButtons) {
   return list;
 }
 
-function buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams) {
+function buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams, agentMsgObj = null) {
   const defaultPath = snap.requested_folder_path || "";
   const pathInput = el("input", {
     type: "text",
@@ -2893,7 +3842,7 @@ function buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedPa
       toast(i18n.t("agents.folder_req_resuming"), "success");
       const resumed = await api.retryAgentRun(runId, sharedParams || null);
       card.remove();
-      trackAgentRunInline(convId, resumed.id, assistantEl, sharedParams);
+      trackAgentRunInline(convId, resumed.id, assistantEl, sharedParams, agentMsgObj);
     } catch (err) {
       grantBtn.disabled = false;
       grantBtn.textContent = origLabel;
@@ -2926,7 +3875,7 @@ function buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedPa
   return card;
 }
 
-function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null) {
+function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null, agentMsgObj = null) {
   stopAgentPolling();
   state.activeAgentRunId = runId;
   syncComposerActionButtons();
@@ -3090,11 +4039,16 @@ function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null) {
       } catch {
         // Fallback to empty check below
       }
-      renderMarkdownInto(bubble, finalMsg?.content || i18n.t("agents.run_completed_empty"));
+      const finalContent = finalMsg?.content || i18n.t("agents.run_completed_empty");
+      if (agentMsgObj) {
+        agentMsgObj.content = finalContent;
+        if (finalMsg?.id) agentMsgObj.id = finalMsg.id;
+      }
+      renderMarkdownInto(bubble, finalContent);
       if (needsFolderCard) {
         bubble.append(
           el("div", { style: "margin-top: 10px" }, [
-            buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams),
+            buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams, agentMsgObj),
           ])
         );
       }
@@ -3119,10 +4073,12 @@ function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null) {
         });
       }
     } else if (snap.state === "cancelled") {
-      bubble.textContent = i18n.t("agents.run_cancelled");
+      const cancelText = i18n.t("agents.run_cancelled");
+      if (agentMsgObj) agentMsgObj.content = cancelText;
+      bubble.textContent = cancelText;
     } else if (needsFolderCard) {
       bubble.textContent = "";
-      bubble.append(buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams));
+      bubble.append(buildInlineFolderRequestCard(convId, runId, snap, assistantEl, sharedParams, agentMsgObj));
       if (meta) updateMessageMeta(meta, snap.statistics || {}, "");
       notifyUser({
         title: "OmniCore Agent — Wymagany dostęp do katalogu",
@@ -3131,9 +4087,16 @@ function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null) {
       });
     } else {
       const code = snap.error_code || snap.state;
-      bubble.textContent = i18n.t("agents.run_failed", { code });
+      const failText = i18n.t("agents.run_failed", { code });
+      const errDetail = [code, snap.error_detail].filter(Boolean).join(": ");
+      if (agentMsgObj) agentMsgObj.content = snap.error_detail ? `${failText}\n${snap.error_detail}` : failText;
+      bubble.textContent = failText;
+      const existingErr = assistantEl.querySelector(".message-error-detail");
+      if (existingErr) existingErr.remove();
+      const footer = assistantEl.querySelector(".message-footer") || assistantEl.querySelector(".message-meta");
+      assistantEl.insertBefore(renderErrorDetailBox(errDetail), footer);
       if (meta) updateMessageMeta(meta, { ...(snap.statistics || {}), error_code: code }, "");
-      toast(i18n.t("agents.run_failed", { code }), "error");
+      toast(failText, "error");
       notifyUser({
         title: "OmniCore Agent — Błąd zadania",
         body: code,
@@ -3145,6 +4108,7 @@ function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null) {
     state.activeAgentContext = null;
     updateContextRing(finalUsage);
     box.scrollTop = box.scrollHeight;
+    refreshConversationArtifacts(convId);
     refreshVramStatus();
     if (state.view === "agents") refreshAgentsView();
   };
@@ -3196,7 +4160,16 @@ async function selectConversation(convId) {
   state.chatSystemPromptOverride = null;
   state.lastTurnPromptTokens = 0;
   state.lastTurnGenTokens = 0;
-  updateContextRing({ promptTokens: 0, generatedTokens: 0 });
+  state.lastTurnProcessedInput = 0;
+  state.lastTurnProcessedOutput = 0;
+  state.lastTurnPeakContext = 0;
+  updateContextRing({
+    promptTokens: 0,
+    generatedTokens: 0,
+    totalInputTokens: 0,
+    totalOutputTokens: 0,
+    peakContextTokens: 0,
+  });
   renderConversationList();
   closeDrawer();
   const box = $("chat-messages");
@@ -3221,6 +4194,9 @@ async function selectConversation(convId) {
     if (!messages.length) {
       state.lastTurnPromptTokens = 0;
       state.lastTurnGenTokens = 0;
+      state.lastTurnProcessedInput = 0;
+      state.lastTurnProcessedOutput = 0;
+      state.lastTurnPeakContext = 0;
       box.append(
         el("div", { class: "empty-state" }, [
           el("h2", { text: conv?.title || i18n.t("sidebar.new_chat") }),
@@ -3233,10 +4209,15 @@ async function selectConversation(convId) {
       box.append(frag);
       box.scrollTop = box.scrollHeight;
       const lastAst = [...messages].reverse().find((m) => m.role === "assistant");
-      state.lastTurnPromptTokens = lastAst?.statistics?.input_tokens || 0;
-      state.lastTurnGenTokens = lastAst?.statistics?.output_tokens || 0;
+      const occ = extractMessageContextOccupancy(lastAst?.statistics);
+      state.lastTurnPromptTokens = occ.promptTokens;
+      state.lastTurnGenTokens = occ.generatedTokens;
+      state.lastTurnProcessedInput = occ.totalInputTokens;
+      state.lastTurnProcessedOutput = occ.totalOutputTokens;
+      state.lastTurnPeakContext = occ.peakContextTokens;
     }
     updateContextRing();
+    refreshConversationArtifacts(convId);
   } catch (err) {
     toast(err.message, "error");
   }
@@ -3383,6 +4364,8 @@ async function streamTextGeneration({
             });
             if (!isResume && state.activeConvId) {
               selectConversation(state.activeConvId).catch(() => {});
+            } else if (state.activeConvId) {
+              refreshConversationArtifacts(state.activeConvId);
             }
           } else if (snap.state === "failed" && snap.error_code) {
             const friendly =
@@ -3895,6 +4878,19 @@ async function handleChatSubmit(e) {
     rt.gpu_offload_mode === "cpu" ? 0 : Number(rt.gpu_layers) >= maxLayers ? 99 : Number(rt.gpu_layers);
   const effectiveThreads =
     rt.threads != null && Number(rt.threads) >= 1 ? Math.min(32, Math.round(Number(rt.threads))) : null;
+  const specFields = resolveSpecRequestFields(rt.spec_mode || "auto", activeModel);
+  let effectiveEnableMmproj = hasCompanionMmproj(activeModel)
+    ? Boolean(rt.enable_mmproj)
+    : null;
+  const needsVisionAutoEnable =
+    images.length > 0 && hasCompanionMmproj(activeModel) && effectiveEnableMmproj === false;
+  if (needsVisionAutoEnable) {
+    effectiveEnableMmproj = true;
+    state.chatRuntime.enable_mmproj = true;
+    if ($("rt-enable-mmproj")) $("rt-enable-mmproj").checked = true;
+    saveRuntimeForModel(modelId, state.chatRuntime);
+    updateModelPill();
+  }
   const sharedParams = {
     ...(activeModel?.parameters || {}),
     ...(activeConv?.parameters || {}),
@@ -3905,7 +4901,11 @@ async function handleChatSubmit(e) {
     context_size: Number(rt.context_size) || 4096,
     cache_type_k: rt.cache_type_k || "f16",
     cache_type_v: rt.cache_type_v || "f16",
+    ...(rt.kv_offload === false ? { kv_offload: false } : {}),
+    ...(rt.rope_scaling && rt.rope_scaling !== "auto" ? { rope_scaling: rt.rope_scaling } : { rope_scaling: "auto" }),
     flash_attention: rt.flash_attention !== false,
+    ...(effectiveEnableMmproj !== null ? { enable_mmproj: effectiveEnableMmproj } : {}),
+    ...specFields,
     temperature: Number(rt.temperature),
     top_p: Number(rt.top_p ?? 0.9),
     min_p: rt.min_p != null ? Number(rt.min_p) : null,
@@ -3915,6 +4915,16 @@ async function handleChatSubmit(e) {
     max_tokens: null,
     system_prompt: effectiveSystemPrompt,
   };
+
+  if (needsVisionAutoEnable) {
+    toast(i18n.t("chat.vision_auto_enabling"), "info");
+    try {
+      await api.loadTextModel(modelId, sharedParams);
+      refreshEngineDiagnostics();
+    } catch (err) {
+      toast(err?.message || "Failed to reload model with Vision (mmproj)", "warning");
+    }
+  }
 
   if (mode === "agent") {
     try {
@@ -3933,13 +4943,14 @@ async function handleChatSubmit(e) {
       });
       const queuedMsg = i18n.t("agents.run_queued", { id: run.id.slice(0, 8) });
       toast(queuedMsg, "success");
-      const assistantEl = buildMessageElement({
+      const agentMsgObj = {
         role: "assistant",
         content: queuedMsg,
-      });
+      };
+      const assistantEl = buildMessageElement(agentMsgObj);
       box.append(assistantEl);
       box.scrollTop = box.scrollHeight;
-      trackAgentRunInline(state.activeConvId, run.id, assistantEl, sharedParams);
+      trackAgentRunInline(state.activeConvId, run.id, assistantEl, sharedParams, agentMsgObj);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -3965,7 +4976,7 @@ async function handleChatSubmit(e) {
   if (state.internetEnabled) {
     try {
       const searchQuery = (rawPrompt || promptText).slice(0, 240);
-      const searchResp = await api.webSearch(searchQuery, 5);
+      const searchResp = await api.webSearch(searchQuery, 5, { timeoutMs: 15000 });
       const results = Array.isArray(searchResp?.results) ? searchResp.results : [];
       if (results.length) {
         const formatted = results
@@ -4003,11 +5014,16 @@ async function handleChatSubmit(e) {
           bubble.textContent = "…";
         }
       } else {
+        toast(i18n.t("chat.web_search_empty"), "info");
         const bubble = assistantEl.querySelector(".message-bubble");
         if (bubble) bubble.textContent = "…";
       }
-    } catch {
-      toast(i18n.t("chat.web_search_failed"), "warning");
+    } catch (err) {
+      const detail = err?.name === "AbortError" ? "timeout" : err?.message;
+      toast(
+        detail ? `${i18n.t("chat.web_search_failed")} (${detail})` : i18n.t("chat.web_search_failed"),
+        "warning"
+      );
       const bubble = assistantEl.querySelector(".message-bubble");
       if (bubble) bubble.textContent = "…";
     }
@@ -4295,6 +5311,8 @@ function renderImageProgress(job) {
   $("btn-img-generate").disabled = !terminal;
 
   if (terminal) {
+    if (state.lastTerminalImageJobId === job.id) return;
+    state.lastTerminalImageJobId = job.id;
     state.activeImageJobId = null;
     if (job.state === "completed") {
       playCompletionChime();
@@ -4320,6 +5338,7 @@ function renderImageProgress(job) {
 
 async function handleImageSubmit(e) {
   e.preventDefault();
+  if ($("btn-img-generate").disabled) return;
   const modelId = $("img-model-select").value;
   const prompt = $("img-prompt").value.trim();
   if (!modelId) {
@@ -4328,6 +5347,8 @@ async function handleImageSubmit(e) {
   }
   if (!prompt) return;
 
+  const rawImgSeed = ($("img-seed").value || "").trim();
+  const parsedImgSeed = rawImgSeed === "" || Number.isNaN(Number(rawImgSeed)) ? -1 : Number(rawImgSeed);
   const payload = {
     model_id: modelId,
     prompt,
@@ -4336,7 +5357,7 @@ async function handleImageSubmit(e) {
     height: Number($("img-height").value) || 512,
     steps: Number($("img-steps").value) || 20,
     cfg_scale: Number($("img-cfg").value) || 7.0,
-    seed: Number($("img-seed").value),
+    seed: parsedImgSeed,
     sampler: $("img-sampler").value || "euler_a",
     vae_tiling: $("img-vae-tiling").checked,
     clip_on_cpu: $("img-clip-cpu").checked,
@@ -4344,8 +5365,10 @@ async function handleImageSubmit(e) {
     device: $("img-device").value || "auto",
   };
 
+  $("btn-img-generate").disabled = true;
   try {
     const job = await api.submitImageGeneration(payload);
+    state.lastTerminalImageJobId = null;
     state.activeImageJobId = job.id;
     renderImageProgress(job);
 
@@ -4360,6 +5383,7 @@ async function handleImageSubmit(e) {
   } catch (err) {
     if (err.name !== "AbortError") {
       toast(err.message, "error");
+      state.activeImageJobId = null;
       $("btn-img-generate").disabled = false;
     }
   }
@@ -4738,6 +5762,8 @@ function renderVideoProgress(job) {
   $("btn-video-generate").disabled = !terminal;
 
   if (terminal) {
+    if (state.lastTerminalVideoJobId === job.id) return;
+    state.lastTerminalVideoJobId = job.id;
     state.activeVideoJobId = null;
     if (job.state === "completed") {
       playCompletionChime();
@@ -4763,11 +5789,14 @@ function renderVideoProgress(job) {
 
 async function handleVideoSubmit(e) {
   e.preventDefault();
+  if ($("btn-video-generate").disabled) return;
   const prompt = $("video-prompt").value.trim();
   if (!prompt) return;
 
   const backendId = $("video-backend-select").value || null;
   const modelId = $("video-model-input").value.trim() || null;
+  const rawVidSeed = ($("video-seed").value || "").trim();
+  const parsedVidSeed = rawVidSeed === "" || Number.isNaN(Number(rawVidSeed)) ? -1 : Number(rawVidSeed);
   const payload = {
     prompt,
     negative_prompt: $("video-negative").value.trim(),
@@ -4777,7 +5806,7 @@ async function handleVideoSubmit(e) {
     num_frames: Number($("video-frames").value) || 25,
     steps: Number($("video-steps").value) || 20,
     cfg_scale: Number($("video-cfg").value) || 6.0,
-    seed: Number($("video-seed").value),
+    seed: parsedVidSeed,
     device: $("video-device").value || "auto",
     crf: Number($("video-crf").value) || 23,
     offload_to_cpu: $("video-offload-cpu").checked,
@@ -4788,8 +5817,10 @@ async function handleVideoSubmit(e) {
   if (backendId) payload.backend_id = backendId;
   if (modelId) payload.model_id = modelId;
 
+  $("btn-video-generate").disabled = true;
   try {
     const job = await api.submitVideoGeneration(payload);
+    state.lastTerminalVideoJobId = null;
     state.activeVideoJobId = job.id;
     renderVideoProgress(job);
 
@@ -4804,6 +5835,7 @@ async function handleVideoSubmit(e) {
   } catch (err) {
     if (err.name !== "AbortError") {
       toast(err.message, "error");
+      state.activeVideoJobId = null;
       $("btn-video-generate").disabled = false;
     }
   }
@@ -4904,6 +5936,7 @@ async function loadVideoGallery() {
               onclick: async () => {
                 try {
                   await api.deleteGalleryVideo(item.id);
+                  api.revokeMediaSrc(item.url);
                   toast(i18n.t("videos.deleted_toast"));
                   loadVideoGallery();
                 } catch (err) {
@@ -4985,20 +6018,28 @@ async function refreshVideosView() {
 
 /* ---------- Audio Studio (TTS, SFX, Music) ---------- */
 
+function autoResizeAudioTextarea(elRef, { minPx = 44, focusMinPx = 92, maxPx = 220 } = {}) {
+  if (!elRef) return;
+  const isFocused = document.activeElement === elRef;
+  const floor = isFocused ? focusMinPx : minPx;
+  elRef.style.height = "auto";
+  const next = Math.min(maxPx, Math.max(floor, elRef.scrollHeight));
+  elRef.style.height = `${next}px`;
+}
+
 function updateAudioReadout() {
   const readout = $("audio-spec-readout");
   if (!readout) return;
   const mode = state.audioMode || "tts";
   const fmt = ($("audio-format")?.value || "wav").toUpperCase();
   if (mode === "tts") {
-    const voice = $("audio-voice")?.value?.trim() || "alloy";
     const speed = Number($("audio-speed")?.value || 1.0).toFixed(2);
-    readout.textContent = `TTS · ${fmt} · ${speed}x · ${voice}`;
+    readout.textContent = `TTS · ${fmt} · ${speed}x`;
   } else if (mode === "sfx") {
     const dur = Number($("audio-duration")?.value || 5.0).toFixed(1);
     readout.textContent = `SFX · ${dur}s · ${fmt}`;
   } else {
-    const dur = Number($("audio-duration")?.value || 8.0).toFixed(1);
+    const dur = Number($("audio-duration")?.value || 15.0).toFixed(1);
     const bpm = $("audio-bpm")?.value?.trim();
     readout.textContent = bpm ? `MUSIC · ${dur}s · ${bpm} BPM · ${fmt}` : `MUSIC · ${dur}s · ${fmt}`;
   }
@@ -5006,6 +6047,7 @@ function updateAudioReadout() {
 
 function setAudioMode(mode) {
   const normalized = ["tts", "sfx", "music"].includes(mode) ? mode : "tts";
+  const prevMode = state.audioMode;
   state.audioMode = normalized;
   if ($("audio-mode-select")) $("audio-mode-select").value = normalized;
   for (const btn of document.querySelectorAll("#audio-mode-switcher .mode-seg-btn")) {
@@ -5018,66 +6060,26 @@ function setAudioMode(mode) {
   if (ttsFields) ttsFields.hidden = normalized !== "tts";
   if (genFields) genFields.hidden = normalized === "tts";
   if ($("audio-bpm-field")) $("audio-bpm-field").hidden = normalized !== "music";
-  if ($("audio-style-field")) $("audio-style-field").hidden = normalized !== "music";
+
+  // Ensure Music mode uses a sensible 15.0s default unless the user explicitly changed duration
+  const durInput = $("audio-duration");
+  if (durInput && prevMode !== normalized && !state.audioDurationUserEdited) {
+    const cur = Number(durInput.value || 0);
+    if (normalized === "music" && cur <= 5.0) {
+      durInput.value = "15";
+      if ($("audio-duration-val")) $("audio-duration-val").textContent = "15.0";
+    } else if (normalized === "sfx" && cur >= 15.0) {
+      durInput.value = "5";
+      if ($("audio-duration-val")) $("audio-duration-val").textContent = "5.0";
+    }
+  }
 
   const labelEl = $("audio-prompt-label");
   const promptEl = $("audio-prompt");
   if (labelEl) labelEl.textContent = i18n.t(`audio.prompt_${normalized}_label`);
   if (promptEl) promptEl.placeholder = i18n.t(`audio.prompt_${normalized}_placeholder`);
 
-  renderAudioPresets(state.audioCapabilities?.presets || []);
   updateAudioReadout();
-}
-
-function renderAudioPresets(presets) {
-  const wrap = $("audio-presets");
-  if (!wrap) return;
-  wrap.textContent = "";
-  const mode = state.audioMode || "tts";
-  const matching = (presets || []).filter((p) => p.mode === mode);
-  const list = matching.length ? matching : presets || [];
-  for (const p of list) {
-    const tierKey = `audio.tier_${p.vram_tier || "low"}`;
-    const metaParts = [p.output_format.toUpperCase()];
-    if (p.duration_seconds != null) metaParts.push(`${p.duration_seconds}s`);
-    if (p.sample_rate) metaParts.push(`${Math.round(p.sample_rate / 1000)} kHz`);
-    metaParts.push(i18n.t(tierKey));
-    const btn = el(
-      "button",
-      {
-        type: "button",
-        class: "preset-btn",
-        dataset: { presetId: p.id },
-        onclick: () => {
-          if (p.mode !== state.audioMode) setAudioMode(p.mode);
-          $("audio-format").value = p.output_format;
-          if ($("audio-sample-rate")) $("audio-sample-rate").value = p.sample_rate ? String(p.sample_rate) : "";
-          if ($("audio-channels")) $("audio-channels").value = p.channels ? String(p.channels) : "";
-          if (p.duration_seconds != null) {
-            $("audio-duration").value = String(p.duration_seconds);
-            $("audio-duration-val").textContent = Number(p.duration_seconds).toFixed(1);
-          }
-          if (p.voice) $("audio-voice").value = p.voice;
-          if (p.speed != null) {
-            $("audio-speed").value = String(p.speed);
-            $("audio-speed-val").textContent = Number(p.speed).toFixed(2);
-          }
-          if (p.language && $("audio-language")) $("audio-language").value = p.language;
-          if (p.bpm != null && $("audio-bpm")) $("audio-bpm").value = String(p.bpm);
-          if (p.style_tags && $("audio-style-tags")) $("audio-style-tags").value = p.style_tags;
-          if ($("audio-device")) $("audio-device").value = p.recommended_device || "auto";
-          if ($("audio-offload-cpu")) $("audio-offload-cpu").checked = Boolean(p.recommended_offload_to_cpu);
-          if ($("audio-low-vram")) $("audio-low-vram").checked = Boolean(p.recommended_low_vram);
-          updateAudioReadout();
-        },
-      },
-      [
-        el("span", { class: "preset-dims", text: p.label }),
-        el("span", { class: "preset-tier", text: metaParts.join(" · ") }),
-      ]
-    );
-    wrap.append(btn);
-  }
 }
 
 function buildFallbackWaveformPeaks(seedKey, barCount = 72) {
@@ -5212,14 +6214,58 @@ async function loadAudioInFeaturedPlayer(job) {
   }
 }
 
+function stopAudioElapsedTicker() {
+  if (state.audioElapsedTimer) {
+    clearInterval(state.audioElapsedTimer);
+    state.audioElapsedTimer = null;
+  }
+}
+
+function startAudioElapsedTicker() {
+  stopAudioElapsedTicker();
+  state.audioElapsedTimer = setInterval(() => {
+    if (!state.activeAudioJobId || !state.audioLastJobSnapshot) {
+      stopAudioElapsedTicker();
+      return;
+    }
+    const snap = state.audioLastJobSnapshot;
+    const elapsed = state.audioJobStartedClientAt
+      ? Math.max(Number(snap.elapsed_seconds || 0), (Date.now() - state.audioJobStartedClientAt) / 1000)
+      : Number(snap.elapsed_seconds || 0);
+    const pct = Math.max(0, Math.min(1, Number(snap.progress || 0)));
+    const metricsEl = $("audio-progress-metrics");
+    if (!metricsEl) return;
+    if (pct > 0) {
+      metricsEl.textContent = i18n.t("audio.metrics_progress", {
+        pct: Math.round(pct * 100),
+        elapsed: elapsed.toFixed(1),
+      });
+    } else {
+      const shortKey =
+        snap.state === "queued"
+          ? "audio.phase_short_queued"
+          : snap.phase === "loading_model" || snap.phase === "switching_vram"
+            ? "audio.phase_short_loading"
+            : "audio.phase_short_working";
+      metricsEl.textContent = i18n.t("audio.metrics_initializing", {
+        phase: i18n.t(shortKey),
+        elapsed: elapsed.toFixed(1),
+      });
+    }
+  }, 500);
+}
+
 function renderAudioProgress(job) {
   const card = $("audio-progress-card");
   if (!card) return;
   if (!job) {
+    stopAudioElapsedTicker();
+    state.audioLastJobSnapshot = null;
     card.hidden = true;
     return;
   }
   const terminal = ["completed", "cancelled", "failed", "interrupted"].includes(job.state);
+  state.audioLastJobSnapshot = job;
   card.hidden = false;
 
   let statusText;
@@ -5231,8 +6277,12 @@ function renderAudioProgress(job) {
   } else if (job.state === "queued") {
     statusText = i18n.t("audio.state_queued");
   } else if (job.state === "running") {
-    const phaseKey = `audio.phase_${job.phase || "generating"}`;
-    statusText = i18n.t(phaseKey);
+    if (job.phase_detail) {
+      statusText = job.phase_detail;
+    } else {
+      const phaseKey = `audio.phase_${job.phase || "loading_model"}`;
+      statusText = i18n.t(phaseKey);
+    }
   } else {
     statusText = i18n.t(`audio.state_${job.state}`);
   }
@@ -5240,14 +6290,37 @@ function renderAudioProgress(job) {
 
   const pct = Math.max(0, Math.min(1, Number(job.progress || 0)));
   const pctInt = Math.round(pct * 100);
-  const elapsed = Number(job.elapsed_seconds || 0);
+  const clientElapsed =
+    !terminal && state.audioJobStartedClientAt
+      ? (Date.now() - state.audioJobStartedClientAt) / 1000
+      : 0;
+  const elapsed = Math.max(Number(job.elapsed_seconds || 0), clientElapsed);
 
-  $("audio-progress-bar").style.transform = `scaleX(${pct})`;
-  $("audio-progress-aria").setAttribute("aria-valuenow", String(pctInt));
-  $("audio-progress-metrics").textContent = i18n.t("audio.metrics_progress", {
-    pct: pctInt,
-    elapsed: elapsed.toFixed(1),
-  });
+  const bar = $("audio-progress-bar");
+  const isIndeterminate = !terminal && pct <= 0;
+  bar.classList.toggle("indeterminate", isIndeterminate);
+  if (isIndeterminate) {
+    bar.style.transform = "";
+    $("audio-progress-aria").removeAttribute("aria-valuenow");
+    const shortKey =
+      job.state === "queued"
+        ? "audio.phase_short_queued"
+        : job.phase === "loading_model" || job.phase === "switching_vram"
+          ? "audio.phase_short_loading"
+          : "audio.phase_short_working";
+    $("audio-progress-metrics").textContent = i18n.t("audio.metrics_initializing", {
+      phase: i18n.t(shortKey),
+      elapsed: elapsed.toFixed(1),
+    });
+  } else {
+    bar.style.transform = `scaleX(${pct})`;
+    $("audio-progress-aria").setAttribute("aria-valuenow", String(pctInt));
+    $("audio-progress-metrics").textContent = i18n.t("audio.metrics_progress", {
+      pct: pctInt,
+      elapsed: elapsed.toFixed(1),
+    });
+  }
+
   $("audio-progress-resources").textContent = i18n.t("audio.resources_summary", {
     vram: job.peak_vram_bytes != null ? formatBytes(job.peak_vram_bytes) : "—",
     ram: job.peak_ram_bytes != null ? formatBytes(job.peak_ram_bytes) : "—",
@@ -5256,7 +6329,14 @@ function renderAudioProgress(job) {
   $("btn-audio-cancel").hidden = terminal;
   $("btn-audio-generate").disabled = !terminal;
 
-  if (terminal) {
+  if (!terminal) {
+    if (!state.audioJobStartedClientAt) state.audioJobStartedClientAt = Date.now();
+    if (!state.audioElapsedTimer) startAudioElapsedTicker();
+  } else {
+    if (state.lastTerminalAudioJobId === job.id) return;
+    state.lastTerminalAudioJobId = job.id;
+    stopAudioElapsedTicker();
+    state.audioJobStartedClientAt = null;
     state.activeAudioJobId = null;
     if (job.state === "completed") {
       playCompletionChime();
@@ -5288,6 +6368,7 @@ function renderAudioProgress(job) {
 
 async function handleAudioSubmit(e) {
   e.preventDefault();
+  if ($("btn-audio-generate").disabled) return;
   const prompt = $("audio-prompt").value.trim();
   if (!prompt) return;
 
@@ -5297,19 +6378,23 @@ async function handleAudioSubmit(e) {
   const sampleRateRaw = $("audio-sample-rate").value;
   const channelsRaw = $("audio-channels").value;
   const bpmRaw = $("audio-bpm").value.trim();
+  const rawAudioSeed = ($("audio-seed").value || "").trim();
+  const parsedAudioSeed =
+    rawAudioSeed === "" || Number.isNaN(Number(rawAudioSeed)) ? -1 : Number(rawAudioSeed);
 
+  const styleText = ($("audio-style")?.value || "").trim();
   const payload = {
     mode,
     prompt,
     negative_prompt: $("audio-negative").value.trim(),
-    voice: $("audio-voice").value.trim() || "alloy",
     speed: Number($("audio-speed").value) || 1.0,
-    language: $("audio-language").value || "en",
+    language: "auto",
     pitch: Number($("audio-pitch").value) || 0.0,
-    duration_seconds: Number($("audio-duration").value) || 5.0,
-    style_tags: $("audio-style-tags").value.trim(),
+    duration_seconds: Number($("audio-duration").value) || (mode === "music" ? 15.0 : 5.0),
+    style: styleText,
+    style_tags: styleText,
     guidance_scale: Number($("audio-guidance").value) || 3.5,
-    seed: Number($("audio-seed").value),
+    seed: parsedAudioSeed,
     output_format: $("audio-format").value || "wav",
     normalize_audio: $("audio-normalize").checked,
     device: $("audio-device").value || "auto",
@@ -5322,8 +6407,11 @@ async function handleAudioSubmit(e) {
   if (backendId) payload.backend_id = backendId;
   if (modelId) payload.model_id = modelId;
 
+  $("btn-audio-generate").disabled = true;
   try {
+    state.audioJobStartedClientAt = Date.now();
     const job = await api.submitAudioJob(payload);
+    state.lastTerminalAudioJobId = null;
     state.activeAudioJobId = job.id;
     renderAudioProgress(job);
 
@@ -5337,6 +6425,9 @@ async function handleAudioSubmit(e) {
     );
   } catch (err) {
     if (err.name !== "AbortError") {
+      stopAudioElapsedTicker();
+      state.activeAudioJobId = null;
+      state.audioJobStartedClientAt = null;
       toast(err.message, "error");
       $("btn-audio-generate").disabled = false;
     }
@@ -5437,17 +6528,19 @@ async function loadAudioHistory() {
             const p = job.parameters || {};
             setAudioMode(job.mode || p.mode || "tts");
             $("audio-prompt").value = p.prompt || "";
+            autoResizeAudioTextarea($("audio-prompt"), { minPx: 112, focusMinPx: 152, maxPx: 360 });
+            if ($("audio-style")) {
+              $("audio-style").value = p.style || p.style_tags || "";
+              autoResizeAudioTextarea($("audio-style"), { minPx: 44, focusMinPx: 92, maxPx: 220 });
+            }
             $("audio-negative").value = p.negative_prompt || "";
-            $("audio-voice").value = p.voice || "alloy";
             $("audio-speed").value = String(p.speed ?? 1.0);
             $("audio-speed-val").textContent = Number(p.speed ?? 1.0).toFixed(2);
-            if (p.language && $("audio-language")) $("audio-language").value = p.language;
             $("audio-pitch").value = String(p.pitch ?? 0.0);
             $("audio-pitch-val").textContent = Number(p.pitch ?? 0.0).toFixed(1);
-            $("audio-duration").value = String(p.duration_seconds ?? 5.0);
-            $("audio-duration-val").textContent = Number(p.duration_seconds ?? 5.0).toFixed(1);
+            $("audio-duration").value = String(p.duration_seconds ?? (job.mode === "music" ? 15.0 : 5.0));
+            $("audio-duration-val").textContent = Number(p.duration_seconds ?? (job.mode === "music" ? 15.0 : 5.0)).toFixed(1);
             $("audio-bpm").value = p.bpm != null ? String(p.bpm) : "";
-            $("audio-style-tags").value = p.style_tags || "";
             $("audio-guidance").value = String(p.guidance_scale ?? 3.5);
             $("audio-guidance-val").textContent = Number(p.guidance_scale ?? 3.5).toFixed(1);
             $("audio-format").value = p.output_format || "wav";
@@ -5470,8 +6563,13 @@ async function loadAudioHistory() {
           onclick: async () => {
             try {
               await api.deleteAudioJob(job.id);
+              api.revokeMediaSrc(job.audio_url);
               if (state.selectedAudioJobId === job.id) {
                 state.selectedAudioJobId = null;
+                if ($("audio-featured-player")) {
+                  $("audio-featured-player").pause();
+                  $("audio-featured-player").removeAttribute("src");
+                }
                 if ($("audio-player-deck")) $("audio-player-deck").hidden = true;
               }
               toast(i18n.t("audio.deleted_toast"));
@@ -5549,7 +6647,14 @@ function syncAudioConfigUI(cfg) {
   let statusClass = "audio-ext-status muted-text";
   if (urlVal) {
     if (status?.available) {
-      statusText = i18n.t("audio.ext_status_ready", { url: urlVal });
+      const runtimeBits = [];
+      if (status.active_device) runtimeBits.push(status.active_device.toUpperCase());
+      if (status.memory_mode) runtimeBits.push(status.memory_mode);
+      if (status.process_rss_gb != null) runtimeBits.push(`RAM ${status.process_rss_gb} GB`);
+      if (status.vram_free_gb != null) runtimeBits.push(`VRAM ${status.vram_free_gb} GB free`);
+      statusText = runtimeBits.length
+        ? `${i18n.t("audio.ext_status_ready", { url: urlVal })} · ${runtimeBits.join(" · ")}`
+        : i18n.t("audio.ext_status_ready", { url: urlVal });
       statusClass = "audio-ext-status status-ok";
     } else {
       const detail = status?.error_detail || status?.error_code || "unreachable";
@@ -5572,9 +6677,30 @@ function syncAudioExtPanelVisibility() {
   if (!box) return;
   const selVal = $("audio-backend-select")?.value || "";
   const available = (state.audioCapabilities?.backends || []).filter((b) => b.available);
+  const extBackend = (state.audioCapabilities?.backends || []).find((b) => b.id === "external-http");
+  const isExternalSelected =
+    selVal === "external-http" ||
+    (selVal === "" && state.audioCapabilities?.default_backend === "external-http");
   const shouldShow =
     state.audioExtBoxExpanded || selVal === "external-http" || available.length === 0;
   box.hidden = !shouldShow;
+
+  // Keep local device dropdown honest when targeting an external runner that owns its own device/memory mode
+  const devSelect = $("audio-device");
+  const devNote = $("audio-device-runner-note");
+  if (devSelect && devNote) {
+    if (isExternalSelected && extBackend?.active_device) {
+      devSelect.disabled = true;
+      devNote.hidden = false;
+      devNote.textContent = i18n.t("audio.device_managed_by_runner", {
+        device: extBackend.active_device.toUpperCase(),
+        mode: extBackend.memory_mode || "staged",
+      });
+    } else {
+      devSelect.disabled = false;
+      devNote.hidden = true;
+    }
+  }
 }
 
 async function refreshAudioConfig() {
@@ -5761,10 +6887,31 @@ async function refreshModelsView() {
         const statusSuffix = m.metadata?.file_status && m.metadata.file_status !== "available"
           ? ` · ${m.metadata.file_status}`
           : "";
+        const loadedViaMeta = Boolean(m.metadata?.loaded);
+        const loadedViaStrata =
+          m.backend === "strata" &&
+          Boolean(state.strataStatus?.running) &&
+          (state.strataStatus?.model_id === m.id || state.strataStatus?.model_name === m.location);
+        const loadedViaVram =
+          Boolean(state.vram?.text_loaded_model) &&
+          (state.vram.text_loaded_model === m.name ||
+            (m.location && m.location.endsWith(`/${state.vram.text_loaded_model}`)) ||
+            state.vram.text_loaded_model === m.location);
+        const isLoaded = loadedViaMeta || loadedViaStrata || loadedViaVram;
+
+        const titleChildren = [el("span", { class: "list-row-title", text: m.name })];
+        if (isLoaded) {
+          titleChildren.push(
+            el("span", { class: "badge badge-loaded" }, [
+              el("span", { class: "dot dot-image" }),
+              document.createTextNode(i18n.t("models.loaded_badge")),
+            ])
+          );
+        }
         llmList.append(
-          el("div", { class: "list-row" }, [
+          el("div", { class: isLoaded ? "list-row list-row-loaded" : "list-row" }, [
             el("div", { class: "list-row-main" }, [
-              el("span", { class: "list-row-title", text: m.name }),
+              el("div", { class: "list-row-title-wrap" }, titleChildren),
               el("span", {
                 class: "list-row-sub",
                 text: `${m.backend} · ${m.format} · ${formatBytes(m.size_bytes)} · ${m.compatibility}${statusSuffix}`,
@@ -5784,7 +6931,8 @@ async function refreshModelsView() {
                       gpu_layers: modeSelect.value === "cpu" ? 0 : 99,
                     });
                     toast(`${m.name}`, "success");
-                    refreshVramStatus();
+                    await Promise.all([refreshVramStatus(), refreshStrataStatus()]);
+                    await refreshModelsView();
                   } catch (err) {
                     toast(err.message, "error");
                   }
@@ -5792,15 +6940,20 @@ async function refreshModelsView() {
               }),
               el("button", {
                 type: "button",
-                class: "btn btn-sm btn-ghost",
+                class: isLoaded ? "btn btn-sm btn-ghost btn-unload-active" : "btn btn-sm btn-ghost",
                 text: i18n.t("models.unload"),
-                onclick: async () => {
+                onclick: async (ev) => {
+                  const btn = ev.currentTarget;
+                  if (btn) btn.disabled = true;
                   try {
                     await api.unloadTextModel(m.id);
-                    toast(`${m.name}`);
-                    refreshVramStatus();
+                    await Promise.all([refreshVramStatus(), refreshStrataStatus()]);
+                    await refreshModelsView();
+                    toast(i18n.t("models.unloaded_toast", { name: m.name }), "success");
                   } catch (err) {
                     toast(err.message, "error");
+                  } finally {
+                    if (btn) btn.disabled = false;
                   }
                 },
               }),
@@ -6091,6 +7244,8 @@ function renderHardwareVramDetail() {
           text: [
             `LLM: ${vram.text_loaded_model || "unloaded"}`,
             `Image: ${vram.image_loaded_model || "unloaded"}`,
+            vram.video_loaded_model ? `Video: ${vram.video_loaded_model}` : null,
+            vram.audio_loaded_model ? `Audio: ${vram.audio_loaded_model}` : null,
             vram.peak_vram_bytes ? `Peak VRAM: ${formatBytes(vram.peak_vram_bytes)}` : null,
             vram.vram_freed_bytes != null
               ? `Last Switch Freed: ${formatBytes(vram.vram_freed_bytes)} (${vram.vram_verified_released ? "verified" : "unverified"})`
@@ -6109,11 +7264,13 @@ function renderHardwareVramDetail() {
 
 async function refreshHardwareView() {
   try {
-    const [diag, vram, textEngines, imgEngine] = await Promise.all([
+    const [diag, vram, textEngines, imgEngine, videoInfo, audioCaps] = await Promise.all([
       api.textDiagnostics(),
       api.vramStatus(),
       api.textEngines(),
       api.imageEngines(),
+      api.videoBackends().catch(() => null),
+      api.audioCapabilities().catch(() => null),
     ]);
     state.diagnostics = diag;
     state.textEngines = textEngines;
@@ -6196,6 +7353,55 @@ async function refreshHardwareView() {
         ]),
       ])
     );
+    for (const vb of videoInfo?.backends || []) {
+      engList.append(
+        el("div", { class: "list-row" }, [
+          el("div", { class: "list-row-main" }, [
+            el("span", {
+              class: "list-row-title",
+              text: `video:${vb.id} (${vb.available ? "Available" : "Unavailable"})`,
+            }),
+            el("span", {
+              class: "list-row-sub",
+              text: [
+                vb.kind,
+                vb.version || null,
+                vb.endpoint || vb.executable || null,
+                vb.error_detail || vb.error_code || null,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            }),
+          ]),
+        ])
+      );
+    }
+    for (const ab of audioCaps?.backends || []) {
+      engList.append(
+        el("div", { class: "list-row" }, [
+          el("div", { class: "list-row-main" }, [
+            el("span", {
+              class: "list-row-title",
+              text: `audio:${ab.id} (${ab.available ? "Available" : "Unavailable"})`,
+            }),
+            el("span", {
+              class: "list-row-sub",
+              text: [
+                ab.kind,
+                ab.active_device ? `Device: ${ab.active_device}` : null,
+                ab.memory_mode ? `Mode: ${ab.memory_mode}` : null,
+                ab.gpu_name || null,
+                ab.process_rss_gb != null ? `RSS: ${ab.process_rss_gb} GB` : null,
+                ab.endpoint || ab.executable || null,
+                !ab.available ? ab.error_detail || ab.error_code || null : null,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            }),
+          ]),
+        ])
+      );
+    }
   } catch (err) {
     toast(err.message, "error");
   }
@@ -6245,6 +7451,38 @@ function connectRealtimeEvents() {
         } else if (state.view === "audio" && ["completed", "failed", "cancelled"].includes(ev.task.state)) {
           loadAudioHistory();
         }
+      } else if (ev.type === "artifact_updated" && ev.task) {
+        if (ev.task.conversation_id === state.activeConvId) {
+          refreshConversationArtifacts(state.activeConvId);
+        }
+      } else if (ev.type === "context_compacted" && ev.task) {
+        if (!ev.task.conversation_id || ev.task.conversation_id === state.activeConvId) {
+          const afterTok = Number(ev.task.after_tokens);
+          const ctxLim = Number(ev.task.context_limit);
+          if (Number.isFinite(afterTok) && afterTok >= 0) {
+            state.lastTurnPromptTokens = afterTok;
+            state.lastTurnGenTokens = 0;
+            if (state.activeAgentRunId) {
+              state.activeAgentContext = { promptTokens: afterTok, generatedTokens: 0 };
+            }
+            updateContextRing({
+              promptTokens: afterTok,
+              generatedTokens: 0,
+              contextLimit: Number.isFinite(ctxLim) && ctxLim >= 512 ? ctxLim : null,
+            });
+          }
+          const beforePct = Number(ev.task.before_pct);
+          const afterPct = Number(ev.task.after_pct);
+          if (Number.isFinite(beforePct) && Number.isFinite(afterPct)) {
+            toast(
+              i18n.t("chat.context_compacted", {
+                before: Math.round(beforePct),
+                after: Math.round(afterPct),
+              }),
+              "info"
+            );
+          }
+        }
       }
     },
   });
@@ -6271,9 +7509,9 @@ async function applySettingsState(prefs) {
   updateImagePresetsHeader();
   renderImageDirectories();
   renderShortcutsLists();
+  syncMinimalModeButton();
   if (state.audioConfig) syncAudioConfigUI(state.audioConfig);
   if (!$("chat-model-drawer").hidden) renderDrawerModelList();
-  renderShortcutsLists();
   updateResolutionReadout();
   if (state.view === "images") refreshImagesView();
   if (state.view === "videos") refreshVideosView();
@@ -6290,6 +7528,7 @@ function bindEvents() {
     btn.addEventListener("click", () => setView(btn.dataset.view));
   }
   $("btn-collapse-sidebar").addEventListener("click", () => $("app").classList.toggle("sidebar-collapsed"));
+  $("btn-minimal-mode")?.addEventListener("click", () => applyMinimalMode(!state.minimalMode));
   $("btn-open-drawer").addEventListener("click", openDrawer);
   $("btn-close-drawer").addEventListener("click", closeDrawer);
   $("drawer-backdrop").addEventListener("click", closeDrawer);
@@ -6302,6 +7541,10 @@ function bindEvents() {
     try {
       const vram = await api.unloadVram();
       renderVramPill(vram);
+      await refreshStrataStatus();
+      if (state.view === "models") {
+        await refreshModelsView();
+      }
       toast(i18n.t("vram.released"), "success");
     } catch (err) {
       toast(err.message, "error");
@@ -6311,6 +7554,12 @@ function bindEvents() {
   };
   $("btn-quick-unload").addEventListener("click", doUnloadAll);
   $("btn-vram-unload-all").addEventListener("click", doUnloadAll);
+  $("btn-overflow-unload")?.addEventListener("click", (ev) => {
+    const menu = $("chat-overflow-menu");
+    if (menu) menu.hidden = true;
+    $("btn-chat-overflow")?.setAttribute("aria-expanded", "false");
+    doUnloadAll(ev);
+  });
 
   // Chat Model, Custom Instructions & Runtime Drawer
   $("btn-model-drawer").addEventListener("click", toggleModelDrawer);
@@ -6424,6 +7673,10 @@ function bindEvents() {
       rt.gpu_offload_mode === "cpu" ? 0 : rt.gpu_layers >= maxLayers ? 99 : Number(rt.gpu_layers);
     const effectiveThreads =
       rt.threads != null && Number(rt.threads) >= 1 ? Math.min(32, Math.round(Number(rt.threads))) : null;
+    const specFields = resolveSpecRequestFields(rt.spec_mode || "auto", activeModel);
+    const effectiveEnableMmproj = hasCompanionMmproj(activeModel)
+      ? Boolean(rt.enable_mmproj)
+      : null;
 
     const loadParams = {
       device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
@@ -6433,7 +7686,11 @@ function bindEvents() {
       context_size: Number(rt.context_size) || 4096,
       cache_type_k: rt.cache_type_k || "f16",
       cache_type_v: rt.cache_type_v || "f16",
+      ...(rt.kv_offload === false ? { kv_offload: false } : {}),
+      ...(rt.rope_scaling ? { rope_scaling: rt.rope_scaling } : {}),
       flash_attention: rt.flash_attention !== false,
+      ...(effectiveEnableMmproj !== null ? { enable_mmproj: effectiveEnableMmproj } : {}),
+      ...specFields,
       temperature: Number(rt.temperature),
       top_p: Number(rt.top_p ?? 0.9),
       min_p: rt.min_p != null ? Number(rt.min_p) : null,
@@ -6445,31 +7702,114 @@ function bindEvents() {
     const origBtnText = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Ładowanie…";
+    const isStrataTarget =
+      activeModel?.backend === "strata" ||
+      (Boolean(state.strataStatus?.running) && state.strataStatus?.model_id === modelId);
     try {
-      await api.loadTextModel(modelId, loadParams);
-      if (state.activeConvId) {
-        try {
-          const updated = await api.updateConversation(state.activeConvId, {
-            model_id: modelId,
-            parameters: loadParams,
-          });
-          const conv = state.conversations.find((c) => c.id === state.activeConvId);
-          if (conv) {
-            conv.model_id = updated.model_id;
-            conv.parameters = updated.parameters;
-          }
-        } catch {
-          // Ignore if busy
+      if (isStrataTarget) {
+        const targetCtx = Math.max(CTX_MIN_TOKENS, Math.round(Number(rt.context_size) || 16384));
+        const profilePath =
+          activeModel?.metadata?.strata_profile || state.strataStatus?.profile_path || null;
+        const startPayload = { max_context: targetCtx };
+        if (profilePath) startPayload.profile_path = profilePath;
+        const st = await api.strataStart(startPayload);
+        state.strataStatus = st;
+        updateStrataPillUI(st);
+        const appliedCtx = Number(st.context_length ?? st.context_size) || targetCtx;
+        loadParams.context_size = appliedCtx;
+        state.chatRuntime.context_size = appliedCtx;
+        const models = await api.listTextModels().catch(() => null);
+        if (Array.isArray(models)) {
+          state.textModels = models;
+          populateChatModelSelect();
+          if ($("chat-model-select")) $("chat-model-select").value = st.model_id || modelId;
+        } else if (activeModel) {
+          activeModel.metadata = {
+            ...(activeModel.metadata || {}),
+            context_length: appliedCtx,
+            max_context_length: Math.max(Number(st.max_context_length || 262144), appliedCtx),
+          };
         }
+        saveRuntimeForModel(st.model_id || modelId, state.chatRuntime);
+        if (state.activeConvId) {
+          try {
+            const updated = await api.updateConversation(state.activeConvId, {
+              model_id: st.model_id || modelId,
+              parameters: loadParams,
+            });
+            const conv = state.conversations.find((c) => c.id === state.activeConvId);
+            if (conv) {
+              conv.model_id = updated.model_id;
+              conv.parameters = updated.parameters;
+            }
+          } catch {
+            // Ignore if busy
+          }
+        }
+        updateRuntimeVramEstimate(false, { ctxOverride: appliedCtx });
+        updateModelPill();
+        updateContextRing();
+        refreshVramStatus();
+        refreshEngineDiagnostics();
+        closeChatDrawers();
+        if (st.context_clamped || appliedCtx < targetCtx) {
+          toast(
+            i18n.t("chat.strata_context_clamped").replace("{ctx}", String(appliedCtx)),
+            "warning"
+          );
+        } else {
+          toast(
+            i18n.t("chat.strata_context_applied").replace("{ctx}", String(appliedCtx)),
+            "success"
+          );
+        }
+      } else {
+        await api.loadTextModel(modelId, loadParams);
+        if (state.activeConvId) {
+          try {
+            const updated = await api.updateConversation(state.activeConvId, {
+              model_id: modelId,
+              parameters: loadParams,
+            });
+            const conv = state.conversations.find((c) => c.id === state.activeConvId);
+            if (conv) {
+              conv.model_id = updated.model_id;
+              conv.parameters = updated.parameters;
+            }
+          } catch {
+            // Ignore if busy
+          }
+        }
+        updateModelPill();
+        updateContextRing();
+        refreshVramStatus();
+        refreshEngineDiagnostics();
+        refreshStrataStatus();
+        closeChatDrawers();
+        toast(i18n.t("chat.runtime_applied"), "success");
       }
-      updateModelPill();
-      refreshVramStatus();
-      refreshEngineDiagnostics();
-      closeChatDrawers();
-      toast(i18n.t("chat.runtime_applied"), "success");
     } catch (err) {
       refreshEngineDiagnostics();
-      toast(err.message, "error");
+      if (isStrataTarget) {
+        await refreshStrataStatus();
+        const isVramErr =
+          err?.status === 503 ||
+          err?.code === "out_of_memory" ||
+          /vram|out of memory|insufficient|oom/i.test(String(err?.message || ""));
+        if (isVramErr) {
+          toast(
+            err?.message ||
+              i18n
+                .t("chat.strata_vram_oom")
+                .replace("{ctx}", String(Number(rt.context_size) || 16384)),
+            "error"
+          );
+        } else {
+          toast(err?.message || "Failed to reload Strata", "error");
+        }
+      } else {
+        toast(err.message, "error");
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = origBtnText;
@@ -6576,7 +7916,175 @@ function bindEvents() {
       }
     });
   }
+  $("rt-kv-ram-offload")?.addEventListener("change", () => updateRuntimeVramEstimate(true));
+  $("rt-rope-scaling")?.addEventListener("change", () => updateRuntimeVramEstimate(true));
   $("rt-flash-attn")?.addEventListener("change", () => updateRuntimeVramEstimate(true));
+  $("rt-enable-mmproj")?.addEventListener("change", () => updateRuntimeVramEstimate(true));
+  $("rt-spec-type")?.addEventListener("change", () => updateRuntimeVramEstimate(true));
+  $("btn-topbar-vision")?.addEventListener("click", async () => {
+    const modelId = $("chat-model-select")?.value || "";
+    const activeModel = state.textModels.find((m) => m.id === modelId) || null;
+    if (!activeModel || !hasCompanionMmproj(activeModel)) return;
+    const nextEnabled = !Boolean(state.chatRuntime.enable_mmproj);
+    state.chatRuntime.enable_mmproj = nextEnabled;
+    if ($("rt-enable-mmproj")) $("rt-enable-mmproj").checked = nextEnabled;
+    updateRuntimeVramEstimate(true);
+    const btn = $("btn-topbar-vision");
+    if (btn) btn.disabled = true;
+    toast(
+      nextEnabled ? i18n.t("chat.vision_reloading_on") : i18n.t("chat.vision_reloading_off"),
+      "info"
+    );
+    try {
+      const rt = state.chatRuntime;
+      const maxLayers = getModelMaxLayers(activeModel);
+      const effectiveLayers =
+        rt.gpu_offload_mode === "cpu"
+          ? 0
+          : rt.gpu_layers >= maxLayers
+            ? 99
+            : Number(rt.gpu_layers);
+      const effectiveThreads =
+        rt.threads != null && Number(rt.threads) >= 1
+          ? Math.min(32, Math.round(Number(rt.threads)))
+          : null;
+      const specFields = resolveSpecRequestFields(rt.spec_mode || "auto", activeModel);
+      await api.loadTextModel(modelId, {
+        device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
+        gpu_offload_mode: rt.gpu_offload_mode,
+        gpu_layers: effectiveLayers,
+        threads: effectiveThreads,
+        context_size: Number(rt.context_size) || 16384,
+        cache_type_k: rt.cache_type_k || "q8_0",
+        cache_type_v: rt.cache_type_v || "q8_0",
+        ...(rt.kv_offload === false ? { kv_offload: false } : {}),
+        ...(rt.rope_scaling ? { rope_scaling: rt.rope_scaling } : {}),
+        flash_attention: rt.flash_attention !== false,
+        enable_mmproj: nextEnabled,
+        ...specFields,
+        temperature: Number(rt.temperature),
+        top_p: Number(rt.top_p ?? 0.9),
+        min_p: rt.min_p != null ? Number(rt.min_p) : null,
+        repeat_penalty: Number(rt.repeat_penalty ?? 1.05),
+        max_tokens: null,
+        system_prompt: getEffectiveSystemPrompt().trim(),
+      });
+      refreshEngineDiagnostics();
+      refreshStrataStatus();
+      toast(i18n.t("chat.runtime_applied"), "success");
+    } catch (err) {
+      toast(err?.message || "Failed to reload model", "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  $("btn-artifacts-drawer")?.addEventListener("click", () => {
+    const drawer = $("artifacts-drawer");
+    if (drawer && !drawer.hidden) {
+      closeArtifactDrawer();
+    } else {
+      openArtifactDrawer();
+    }
+  });
+  $("btn-close-artifacts")?.addEventListener("click", closeArtifactDrawer);
+  $("artifacts-drawer")?.addEventListener("click", (e) => {
+    if (e.target === $("artifacts-drawer")) closeArtifactDrawer();
+  });
+  $("artifact-version-select")?.addEventListener("change", (e) => {
+    const ver = Number(e.target.value);
+    if (state.activeArtifactDetail && Number.isFinite(ver)) {
+      renderArtifactDetailView(state.activeArtifactDetail, ver);
+    }
+  });
+  $("btn-artifact-insert-ref")?.addEventListener("click", () => {
+    if (!state.activeArtifactDetail) return;
+    insertArtifactReference(state.activeArtifactDetail.filename);
+    closeArtifactDrawer();
+  });
+  $("btn-artifact-copy")?.addEventListener("click", async () => {
+    const det = state.activeArtifactDetail;
+    if (!det) return;
+    const ver = (det.versions || []).find((v) => v.version === state.activeArtifactVersion);
+    const text = ver ? ver.content : det.content;
+    const ok = await copyTextToClipboard(text || "");
+    toast(ok ? i18n.t("artifacts.copied") : i18n.t("chat.copy_failed"), ok ? "success" : "error");
+  });
+  $("btn-artifact-download")?.addEventListener("click", () => {
+    const det = state.activeArtifactDetail;
+    if (!det) return;
+    const ver = (det.versions || []).find((v) => v.version === state.activeArtifactVersion);
+    downloadArtifactFile(det.filename, ver ? ver.content : det.content);
+  });
+  $("btn-artifact-delete")?.addEventListener("click", async () => {
+    const det = state.activeArtifactDetail;
+    if (!det || !state.activeConvId) return;
+    try {
+      await api.deleteArtifact(state.activeConvId, det.id);
+      state.activeArtifactId = null;
+      state.activeArtifactDetail = null;
+      toast(i18n.t("artifacts.deleted"), "success");
+      await refreshConversationArtifacts(state.activeConvId);
+    } catch (err) {
+      toast(err?.message || "Delete failed", "error");
+    }
+  });
+
+  $("btn-topbar-strata")?.addEventListener("click", async () => {
+    const btn = $("btn-topbar-strata");
+    if (!btn) return;
+    const isActive = Boolean(state.strataStatus?.running || state.strataStatus?.available);
+    btn.disabled = true;
+    try {
+      if (!isActive) {
+        toast(i18n.t("chat.strata_starting"), "info");
+        const st = await api.strataStart();
+        state.strataStatus = st;
+        updateStrataPillUI(st);
+        const models = await api.listTextModels();
+        state.textModels = Array.isArray(models) ? models : [];
+        populateChatModelSelect();
+        const targetId =
+          st.model_id || state.textModels.find((m) => m.backend === "strata")?.id || "";
+        if (targetId && $("chat-model-select")) {
+          $("chat-model-select").value = targetId;
+          if (state.activeConvId) {
+            await api.updateConversation(state.activeConvId, { model_id: targetId }).catch(() => {});
+          }
+          syncRuntimeControlsFromActive();
+          updateModelPill();
+        }
+        api.vramStatus().then(renderVramPill).catch(() => {});
+        refreshEngineDiagnostics();
+        toast(
+          i18n.t("chat.strata_started").replace("{model}", st.model_name || "Strata"),
+          "success"
+        );
+      } else {
+        toast(i18n.t("chat.strata_stopping"), "info");
+        const st = await api.strataStop();
+        state.strataStatus = st;
+        updateStrataPillUI(st);
+        const fallback = state.textModels.find((m) => m.backend === "llama.cpp");
+        if (fallback && $("chat-model-select")) {
+          $("chat-model-select").value = fallback.id;
+          if (state.activeConvId) {
+            await api.updateConversation(state.activeConvId, { model_id: fallback.id }).catch(() => {});
+          }
+          syncRuntimeControlsFromActive();
+          updateModelPill();
+        }
+        api.vramStatus().then(renderVramPill).catch(() => {});
+        refreshEngineDiagnostics();
+        toast(i18n.t("chat.strata_stopped"), "success");
+      }
+    } catch (err) {
+      toast(err?.message || "Strata switch failed", "error");
+      refreshStrataStatus();
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   // Thinking toggle persisted in localStorage
   const syncThinkingBtn = () => {
@@ -6684,10 +8192,13 @@ function bindEvents() {
     box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
   });
 
-  // Delegated handlers for code block Copy & HTML/SVG Preview buttons
+  // Delegated handlers for code block Copy, Save-to-Artifacts & HTML/SVG Preview buttons
   $("chat-messages")?.addEventListener("click", (e) => {
-    const actionBtn = e.target.closest("[data-code-action]");
+    const origin = e.target instanceof Element ? e.target : e.target?.parentElement;
+    const actionBtn = origin?.closest("[data-code-action]");
     if (!actionBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
     const block = actionBtn.closest(".md-code-block");
     const codeEl = block?.querySelector("pre > code");
     if (!block || !codeEl) return;
@@ -6701,10 +8212,67 @@ function bindEvents() {
           setTimeout(() => {
             labelEl.textContent = "Copy";
           }, 1200);
-        } else if (!ok) {
-          toast("Nie udało się skopiować kodu", "error");
         }
+        toast(ok ? i18n.t("chat.copied_code") : i18n.t("chat.copy_failed"), ok ? "success" : "error");
       });
+      return;
+    }
+    if (action === "save-artifact") {
+      if (!state.activeConvId) {
+        toast(i18n.t("artifacts.no_active_conv"), "error");
+        return;
+      }
+      const langRaw = (block.dataset.lang || "").toLowerCase();
+      const extMap = {
+        python: ".py",
+        py: ".py",
+        javascript: ".js",
+        js: ".js",
+        typescript: ".ts",
+        ts: ".ts",
+        html: ".html",
+        css: ".css",
+        rust: ".rs",
+        rs: ".rs",
+        json: ".json",
+        yaml: ".yaml",
+        yml: ".yaml",
+        bash: ".sh",
+        sh: ".sh",
+        sql: ".sql",
+        markdown: ".md",
+        md: ".md",
+        svg: ".svg",
+        xml: ".xml",
+        go: ".go",
+        c: ".c",
+        cpp: ".cpp",
+      };
+      const ext = extMap[langRaw] || ".txt";
+      const count = (state.activeArtifacts?.length || 0) + 1;
+      const defaultName =
+        langRaw === "html"
+          ? `page_${count}.html`
+          : langRaw === "markdown" || langRaw === "md"
+            ? `plan_${count}.md`
+            : `snippet_${count}${ext}`;
+      actionBtn.disabled = true;
+      api
+        .createArtifact(state.activeConvId, {
+          filename: defaultName,
+          content: code,
+          language: langRaw || null,
+        })
+        .then(async (detail) => {
+          toast(i18n.t("artifacts.saved_to_panel", { filename: detail.filename }), "success");
+          await openArtifactDrawer(detail.id, detail.version);
+        })
+        .catch((err) => {
+          toast(err?.message || "Failed to save artifact", "error");
+        })
+        .finally(() => {
+          actionBtn.disabled = false;
+        });
       return;
     }
     if (action === "preview") {
@@ -6795,6 +8363,12 @@ function bindEvents() {
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", String(active));
     }
+    const overflowModeLabel = $("overflow-mode-label");
+    if (overflowModeLabel) {
+      const modeKey = next === "agent" ? "chat.switch_to_chat" : "chat.switch_to_agent";
+      overflowModeLabel.setAttribute("data-i18n", modeKey);
+      overflowModeLabel.textContent = i18n.t(modeKey);
+    }
     if (announce && changed) {
       toast(next === "agent" ? "Tryb: Agent" : "Tryb: Czat");
     }
@@ -6803,6 +8377,123 @@ function bindEvents() {
     btn.addEventListener("click", () => setChatMode(btn.dataset.chatMode, true));
   }
   $("chat-mode-select")?.addEventListener("change", (e) => setChatMode(e.target.value, false));
+
+  // Topbar Overflow Menu (⋯)
+  const setOverflowMenu = (open) => {
+    const menu = $("chat-overflow-menu");
+    const trigger = $("btn-chat-overflow");
+    if (!menu || !trigger) return;
+    menu.hidden = !open;
+    trigger.setAttribute("aria-expanded", String(open));
+  };
+  $("btn-chat-overflow")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = $("chat-overflow-menu");
+    setOverflowMenu(Boolean(menu && menu.hidden));
+  });
+  document.addEventListener("click", (e) => {
+    const wrap = $("chat-overflow-wrap");
+    const menu = $("chat-overflow-menu");
+    if (menu && !menu.hidden && wrap && !wrap.contains(e.target)) {
+      setOverflowMenu(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      setOverflowMenu(false);
+      const delModal = $("confirm-delete-chats-modal");
+      if (delModal && !delModal.hidden) delModal.hidden = true;
+    }
+  });
+  $("btn-overflow-toggle-mode")?.addEventListener("click", () => {
+    setOverflowMenu(false);
+    const cur = $("chat-mode-select")?.value === "agent" ? "chat" : "agent";
+    setChatMode(cur, true);
+  });
+  $("btn-overflow-artifacts")?.addEventListener("click", () => {
+    setOverflowMenu(false);
+    $("btn-artifacts-drawer")?.click();
+  });
+
+  // Settings: Global Conversation Export & Bulk Delete
+  $("btn-settings-export-all-chats")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn) btn.disabled = true;
+    try {
+      const payload = await api.exportAllConversations();
+      if (!payload || !payload.count) {
+        toast(i18n.t("settings.export_all_empty"));
+        return;
+      }
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = el("a", { href: url, download: `omnicore-conversations-${dateStamp}.json` });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(i18n.t("settings.export_all_done", { count: payload.count }), "success");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  const confirmDeleteModal = $("confirm-delete-chats-modal");
+  const closeConfirmDeleteModal = () => {
+    if (confirmDeleteModal) confirmDeleteModal.hidden = true;
+  };
+  $("btn-settings-delete-all-chats")?.addEventListener("click", () => {
+    if (confirmDeleteModal) confirmDeleteModal.hidden = false;
+  });
+  $("btn-close-confirm-delete-chats")?.addEventListener("click", closeConfirmDeleteModal);
+  $("btn-cancel-delete-all-chats")?.addEventListener("click", closeConfirmDeleteModal);
+  confirmDeleteModal?.addEventListener("click", (e) => {
+    if (e.target === confirmDeleteModal) closeConfirmDeleteModal();
+  });
+  $("btn-confirm-delete-all-chats")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn) btn.disabled = true;
+    try {
+      stopAgentPolling();
+      clearPausedGeneration();
+      const res = await api.deleteAllConversations();
+      state.conversations = [];
+      state.activeConvId = null;
+      state.activeMessages = [];
+      state.activeArtifacts = [];
+      state.activeAgentContext = null;
+      state.lastTurnPromptTokens = 0;
+      state.lastTurnGenTokens = 0;
+      state.lastTurnProcessedInput = 0;
+      state.lastTurnProcessedOutput = 0;
+      state.lastTurnPeakContext = 0;
+      state.regenVersions.clear();
+      renderConversationList();
+      const box = $("chat-messages");
+      if (box) {
+        box.textContent = "";
+        box.append(
+          el("div", { class: "empty-state" }, [
+            el("h2", { text: i18n.t("chat.empty_title") }),
+            el("p", { text: i18n.t("chat.empty_desc") }),
+          ])
+        );
+      }
+      const badge = $("artifacts-count-badge");
+      if (badge) {
+        badge.textContent = "0";
+        badge.hidden = true;
+      }
+      updateContextRing({ promptTokens: 0, generatedTokens: 0 });
+      closeConfirmDeleteModal();
+      toast(i18n.t("settings.delete_all_done", { count: res?.deleted ?? 0 }), "success");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   $("btn-chat-pause")?.addEventListener("click", () => {
     if (state.textGenerationInFlight) {
@@ -6852,6 +8543,7 @@ function bindEvents() {
     }
   });
   $("btn-chat-clear")?.addEventListener("click", async () => {
+    setOverflowMenu(false);
     if (!state.activeConvId) {
       toast("Brak aktywnego czatu do wyczyszczenia");
       return;
@@ -6871,6 +8563,9 @@ function bindEvents() {
       state.activeAgentContext = null;
       state.lastTurnPromptTokens = 0;
       state.lastTurnGenTokens = 0;
+      state.lastTurnProcessedInput = 0;
+      state.lastTurnProcessedOutput = 0;
+      state.lastTurnPeakContext = 0;
       state.regenVersions.clear();
       const box = $("chat-messages");
       const conv = state.conversations.find((c) => c.id === state.activeConvId);
@@ -6881,13 +8576,20 @@ function bindEvents() {
           el("p", { text: i18n.t("chat.empty_conv_desc") }),
         ])
       );
-      updateContextRing({ promptTokens: 0, generatedTokens: 0 });
+      updateContextRing({
+        promptTokens: 0,
+        generatedTokens: 0,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        peakContextTokens: 0,
+      });
       toast("Wyczyszczono wiadomości", "success");
     } catch (err) {
       toast(err.message, "error");
     }
   });
   $("btn-chat-export").addEventListener("click", async () => {
+    setOverflowMenu(false);
     if (!state.activeConvId) {
       toast("Brak aktywnego czatu do eksportu");
       return;
@@ -6903,6 +8605,7 @@ function bindEvents() {
     }
   });
   $("btn-chat-delete").addEventListener("click", async () => {
+    setOverflowMenu(false);
     if (!state.activeConvId) {
       toast("Brak aktywnego czatu do usunięcia");
       return;
@@ -7069,15 +8772,30 @@ function bindEvents() {
       $("audio-pitch-val").textContent = Number($("audio-pitch").value).toFixed(1);
     });
     $("audio-duration").addEventListener("input", () => {
+      state.audioDurationUserEdited = true;
       $("audio-duration-val").textContent = Number($("audio-duration").value).toFixed(1);
       updateAudioReadout();
     });
     $("audio-guidance").addEventListener("input", () => {
       $("audio-guidance-val").textContent = Number($("audio-guidance").value).toFixed(1);
     });
-    for (const id of ["audio-voice", "audio-format", "audio-bpm"]) {
+    for (const id of ["audio-format", "audio-bpm"]) {
       if ($(id)) $(id).addEventListener("input", updateAudioReadout);
       if ($(id)) $(id).addEventListener("change", updateAudioReadout);
+    }
+    const audioPromptEl = $("audio-prompt");
+    if (audioPromptEl) {
+      const resizePrompt = () => autoResizeAudioTextarea(audioPromptEl, { minPx: 112, focusMinPx: 152, maxPx: 360 });
+      audioPromptEl.addEventListener("input", resizePrompt);
+      audioPromptEl.addEventListener("focus", resizePrompt);
+      audioPromptEl.addEventListener("blur", resizePrompt);
+    }
+    const audioStyleEl = $("audio-style");
+    if (audioStyleEl) {
+      const resizeStyle = () => autoResizeAudioTextarea(audioStyleEl, { minPx: 44, focusMinPx: 92, maxPx: 220 });
+      audioStyleEl.addEventListener("input", resizeStyle);
+      audioStyleEl.addEventListener("focus", resizeStyle);
+      audioStyleEl.addEventListener("blur", resizeStyle);
     }
     $("btn-audio-rand-seed").addEventListener("click", () => {
       $("audio-seed").value = String(Math.floor(Math.random() * 2147483647) + 1);
@@ -7162,7 +8880,9 @@ function bindEvents() {
   $("btn-lightbox-delete").addEventListener("click", async () => {
     if (!state.lightboxImage) return;
     try {
+      const deletedUrl = state.lightboxImage.url;
       await api.deleteGalleryImage(state.lightboxImage.id);
+      api.revokeMediaSrc(deletedUrl);
       closeLightbox();
       loadGallery();
       toast(i18n.t("lightbox.deleted_toast"));
@@ -7172,7 +8892,9 @@ function bindEvents() {
   });
 
   // Models & Hugging Face
-  $("btn-scan-llm").addEventListener("click", () => api.scanTextModels().then(refreshModelsView));
+  $("btn-scan-llm").addEventListener("click", () =>
+    api.scanTextModels().then(refreshModelsView).catch((err) => toast(err.message, "error"))
+  );
   $("btn-sync-ollama").addEventListener("click", async () => {
     try {
       await api.syncOllama();
@@ -7519,26 +9241,43 @@ function bindEvents() {
 
 async function boot() {
   try {
-    const [health, prefs, models, conversations, vram, imgDirs] = await Promise.all([
+    const results = await Promise.allSettled([
       api.health(),
       api.getSettings(),
       api.listTextModels(),
       api.listConversations(),
       api.vramStatus(),
-      api.listImageDirectories().catch(() => state.imageDirectories),
+      api.listImageDirectories(),
     ]);
+    const authErr = results.find((r) => r.status === "rejected" && r.reason?.status === 401);
+    if (authErr) throw authErr.reason;
+    const health = results[0].status === "fulfilled" ? results[0].value : null;
+    const prefs = results[1].status === "fulfilled" ? results[1].value : null;
+    const models = results[2].status === "fulfilled" ? results[2].value : [];
+    const conversations = results[3].status === "fulfilled" ? results[3].value : [];
+    const vram = results[4].status === "fulfilled" ? results[4].value : null;
+    const imgDirs = results[5].status === "fulfilled" ? results[5].value : state.imageDirectories;
+    if (!health && results[0].status === "rejected") throw results[0].reason;
+    if (results[2].status === "rejected") {
+      toast(results[2].reason?.message || "Failed to load models", "warning");
+    }
+    if (results[3].status === "rejected") {
+      toast(results[3].reason?.message || "Failed to load conversations", "warning");
+    }
     if (imgDirs) {
       state.imageDirectories = imgDirs;
       renderImageDirectories();
     }
-    $("app-version").textContent = "v1.3.0";
-    $("app-version").title = `Backend API v${health.version}`;
-    await applySettingsState(prefs);
-    state.textModels = models;
+    if (health?.version) {
+      $("app-version").textContent = `v${health.version}`;
+      $("app-version").title = `Backend API v${health.version}`;
+    }
+    if (prefs) await applySettingsState(prefs);
+    state.textModels = Array.isArray(models) ? models : [];
     populateChatModelSelect();
-    state.conversations = conversations;
-    if (conversations.length && !state.activeConvId) {
-      await selectConversation(conversations[0].id);
+    state.conversations = Array.isArray(conversations) ? conversations : [];
+    if (state.conversations.length && !state.activeConvId) {
+      await selectConversation(state.conversations[0].id);
     } else {
       renderConversationList();
       syncRuntimeControlsFromActive();
@@ -7546,8 +9285,9 @@ async function boot() {
     }
     updateModelPill();
     updateInstructionsIndicator();
-    renderVramPill(vram);
+    if (vram) renderVramPill(vram);
     refreshEngineDiagnostics();
+    refreshStrataStatus();
     connectRealtimeEvents();
   } catch (err) {
     if (err.status !== 401) {
@@ -7559,6 +9299,7 @@ async function boot() {
 setupViewportAndKeyboard();
 setupKeyboardShortcuts();
 applyLocalPrefsToUI();
+applyMinimalMode(loadMinimalModePref(), { persist: false });
 renderShortcutsLists();
 bindEvents();
 boot();

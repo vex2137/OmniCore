@@ -61,8 +61,21 @@ def _parse_optional_bool(raw: str | None) -> bool | None:
     raise ValueError(f"Invalid boolean flag value: {raw!r}")
 
 
-_VALID_KV_QUANTS = frozenset({"f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"})
+_VALID_KV_QUANTS = frozenset({"f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"})
 _VALID_FLASH_ATTN = frozenset({"on", "off", "auto"})
+_VALID_ROPE_SCALING = frozenset({"auto", "none", "linear", "yarn"})
+_VALID_SPEC_TYPES = frozenset(
+    {
+        "none",
+        "auto",
+        "draft-mtp",
+        "draft-dflash",
+        "draft-dflash2",
+        "draft-simple",
+        "ngram-simple",
+        "ngram-mod",
+    }
+)
 _VALID_VIDEO_RUNNERS = frozenset({"auto", "sd-cli", "ltx", "wan", "generic"})
 _VALID_AUDIO_RUNNERS = frozenset(
     {"auto", "piper", "kokoro", "bark", "audiocraft", "musicgen", "generic"}
@@ -89,6 +102,9 @@ class RuntimeConfig:
     strata_enabled: bool = False
     strata_url: str = "http://127.0.0.1:8081/v1"
     strata_preset: str | None = None
+    strata_binary: Path | None = None
+    strata_profile: Path | None = None
+    strata_port: int = 8082
     llama_server_enabled: bool = False
     llama_server_autostart: bool = False
     llama_server_binary: Path | None = None
@@ -97,12 +113,29 @@ class RuntimeConfig:
     llama_server_port: int = 8081
     llama_server_gpu_layers: int = 99
     llama_server_cpu_moe: bool | None = None
+    llama_server_n_cpu_moe: int | None = None
     llama_server_context_size: int = 16384
+    llama_server_batch_size: int | None = None
+    llama_server_ubatch_size: int | None = None
+    llama_server_threads: int | None = None
+    llama_server_threads_batch: int | None = None
     llama_server_cache_type_k: str = "q4_0"
     llama_server_cache_type_v: str = "q4_0"
+    llama_server_kv_offload: bool | None = None
+    llama_server_rope_scaling: str | None = None
+    llama_server_rope_scale: float | None = None
+    llama_server_rope_freq_base: float | None = None
+    llama_server_yarn_orig_ctx: int | None = None
     llama_server_flash_attn: str = "on"
     llama_server_parallel: int = 1
     llama_server_no_mmap: bool = True
+    llama_server_enable_mmproj: bool | None = None
+    llama_server_mmproj: Path | None = None
+    llama_server_mmproj_offload: bool | None = None
+    llama_server_draft_model: Path | None = None
+    llama_server_spec_type: str | None = "auto"
+    llama_server_draft_gpu_layers: int | None = None
+    llama_server_draft_max_tokens: int | None = None
     hf_token: str | None = field(default=None, repr=False)
     generation_timeout: float = 1800
     sd_cli: Path | None = None
@@ -208,6 +241,8 @@ class RuntimeConfig:
                 raise ValueError(
                     "Audio external URL must be an HTTP(S) URL without embedded credentials"
                 )
+        if not 1 <= self.strata_port <= 65535:
+            raise ValueError("Strata port must be in range 1..65535")
         if not 1 <= self.llama_server_port <= 65535:
             raise ValueError("llama-server port must be in range 1..65535")
         if not 0 <= self.llama_server_gpu_layers <= 999:
@@ -222,6 +257,59 @@ class RuntimeConfig:
             raise ValueError(f"llama-server flash_attn must be one of {sorted(_VALID_FLASH_ATTN)}")
         if not 1 <= self.llama_server_parallel <= 64:
             raise ValueError("llama-server parallel slots must be in range 1..64")
+        if self.llama_server_n_cpu_moe is not None and not 0 <= self.llama_server_n_cpu_moe <= 512:
+            raise ValueError("llama-server n_cpu_moe must be in range 0..512")
+        if (
+            self.llama_server_batch_size is not None
+            and not 64 <= self.llama_server_batch_size <= 8192
+        ):
+            raise ValueError("llama-server batch_size must be in range 64..8192")
+        if (
+            self.llama_server_ubatch_size is not None
+            and not 32 <= self.llama_server_ubatch_size <= 8192
+        ):
+            raise ValueError("llama-server ubatch_size must be in range 32..8192")
+        if (
+            self.llama_server_rope_scaling is not None
+            and self.llama_server_rope_scaling not in _VALID_ROPE_SCALING
+        ):
+            raise ValueError(
+                f"llama-server rope_scaling must be one of {sorted(_VALID_ROPE_SCALING)}"
+            )
+        if (
+            self.llama_server_rope_scale is not None
+            and not 0.0 < self.llama_server_rope_scale <= 32.0
+        ):
+            raise ValueError("llama-server rope_scale must be in range (0, 32]")
+        if self.llama_server_rope_freq_base is not None and self.llama_server_rope_freq_base <= 0.0:
+            raise ValueError("llama-server rope_freq_base must be > 0")
+        if (
+            self.llama_server_yarn_orig_ctx is not None
+            and not 512 <= self.llama_server_yarn_orig_ctx <= 1_048_576
+        ):
+            raise ValueError("llama-server yarn_orig_ctx must be in range 512..1048576")
+        if self.llama_server_threads is not None and not 1 <= self.llama_server_threads <= 256:
+            raise ValueError("llama-server threads must be in range 1..256")
+        if (
+            self.llama_server_threads_batch is not None
+            and not 1 <= self.llama_server_threads_batch <= 256
+        ):
+            raise ValueError("llama-server threads_batch must be in range 1..256")
+        if (
+            self.llama_server_spec_type is not None
+            and self.llama_server_spec_type not in _VALID_SPEC_TYPES
+        ):
+            raise ValueError(f"llama-server spec_type must be one of {sorted(_VALID_SPEC_TYPES)}")
+        if (
+            self.llama_server_draft_gpu_layers is not None
+            and not 0 <= self.llama_server_draft_gpu_layers <= 999
+        ):
+            raise ValueError("llama-server draft GPU layers must be in range 0..999")
+        if (
+            self.llama_server_draft_max_tokens is not None
+            and not 1 <= self.llama_server_draft_max_tokens <= 64
+        ):
+            raise ValueError("llama-server draft max tokens must be in range 1..64")
         if not self.llama_server_host or any(
             char in self.llama_server_host for char in "/*@?# \t\r\n"
         ):
@@ -265,12 +353,33 @@ class RuntimeConfig:
             port=self.llama_server_port,
             gpu_layers=self.llama_server_gpu_layers,
             cpu_moe=self.llama_server_cpu_moe,
+            n_cpu_moe=self.llama_server_n_cpu_moe,
             context_size=self.llama_server_context_size,
+            batch_size=self.llama_server_batch_size,
+            ubatch_size=self.llama_server_ubatch_size,
+            threads=self.llama_server_threads,
+            threads_batch=self.llama_server_threads_batch,
             cache_type_k=self.llama_server_cache_type_k,
             cache_type_v=self.llama_server_cache_type_v,
+            kv_offload=self.llama_server_kv_offload,
+            rope_scaling=self.llama_server_rope_scaling,
+            rope_scale=self.llama_server_rope_scale,
+            rope_freq_base=self.llama_server_rope_freq_base,
+            yarn_orig_ctx=self.llama_server_yarn_orig_ctx,
             flash_attn=self.llama_server_flash_attn,
             parallel=self.llama_server_parallel,
             no_mmap=self.llama_server_no_mmap,
+            enable_mmproj=self.llama_server_enable_mmproj,
+            mmproj_path=str(self.llama_server_mmproj)
+            if self.llama_server_mmproj is not None
+            else None,
+            mmproj_offload=self.llama_server_mmproj_offload,
+            draft_model_path=str(self.llama_server_draft_model)
+            if self.llama_server_draft_model is not None
+            else None,
+            spec_type=self.llama_server_spec_type,
+            draft_gpu_layers=self.llama_server_draft_gpu_layers,
+            draft_max_tokens=self.llama_server_draft_max_tokens,
         )
 
     @classmethod
@@ -319,6 +428,13 @@ class RuntimeConfig:
             strata_enabled=os.environ.get("OMNICORE_STRATA_ENABLED", "0") == "1",
             strata_url=os.environ.get("OMNICORE_STRATA_URL", "http://127.0.0.1:8081/v1"),
             strata_preset=os.environ.get("OMNICORE_STRATA_PRESET") or None,
+            strata_binary=Path(os.environ["OMNICORE_STRATA_BINARY"]).expanduser()
+            if os.environ.get("OMNICORE_STRATA_BINARY")
+            else None,
+            strata_profile=Path(os.environ["OMNICORE_STRATA_PROFILE"]).expanduser()
+            if os.environ.get("OMNICORE_STRATA_PROFILE")
+            else None,
+            strata_port=int(os.environ.get("OMNICORE_STRATA_PORT", "8082")),
             llama_server_enabled=os.environ.get("OMNICORE_LLAMA_SERVER_ENABLED", "0") == "1",
             llama_server_autostart=os.environ.get("OMNICORE_LLAMA_SERVER_AUTOSTART", "0") == "1",
             llama_server_binary=Path(os.environ["OMNICORE_LLAMA_SERVER_BINARY"]).expanduser()
@@ -333,16 +449,69 @@ class RuntimeConfig:
             llama_server_cpu_moe=_parse_optional_bool(
                 os.environ.get("OMNICORE_LLAMA_SERVER_CPU_MOE")
             ),
+            llama_server_n_cpu_moe=int(os.environ["OMNICORE_LLAMA_SERVER_N_CPU_MOE"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_N_CPU_MOE")
+            else None,
             llama_server_context_size=int(
                 os.environ.get("OMNICORE_LLAMA_SERVER_CTX_SIZE")
                 or os.environ.get("OMNICORE_LLAMA_SERVER_CONTEXT_SIZE")
                 or "16384"
             ),
+            llama_server_batch_size=int(os.environ["OMNICORE_LLAMA_SERVER_BATCH_SIZE"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_BATCH_SIZE")
+            else None,
+            llama_server_ubatch_size=int(os.environ["OMNICORE_LLAMA_SERVER_UBATCH_SIZE"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_UBATCH_SIZE")
+            else None,
+            llama_server_threads=int(os.environ["OMNICORE_LLAMA_SERVER_THREADS"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_THREADS")
+            else None,
+            llama_server_threads_batch=int(os.environ["OMNICORE_LLAMA_SERVER_THREADS_BATCH"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_THREADS_BATCH")
+            else None,
             llama_server_cache_type_k=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_K", "q4_0"),
             llama_server_cache_type_v=os.environ.get("OMNICORE_LLAMA_SERVER_CACHE_TYPE_V", "q4_0"),
+            llama_server_kv_offload=_parse_optional_bool(
+                os.environ.get("OMNICORE_LLAMA_SERVER_KV_OFFLOAD")
+            ),
+            llama_server_rope_scaling=(
+                os.environ.get("OMNICORE_LLAMA_SERVER_ROPE_SCALING", "").strip().lower() or None
+            ),
+            llama_server_rope_scale=float(os.environ["OMNICORE_LLAMA_SERVER_ROPE_SCALE"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_ROPE_SCALE")
+            else None,
+            llama_server_rope_freq_base=float(os.environ["OMNICORE_LLAMA_SERVER_ROPE_FREQ_BASE"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_ROPE_FREQ_BASE")
+            else None,
+            llama_server_yarn_orig_ctx=int(os.environ["OMNICORE_LLAMA_SERVER_YARN_ORIG_CTX"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_YARN_ORIG_CTX")
+            else None,
             llama_server_flash_attn=os.environ.get("OMNICORE_LLAMA_SERVER_FLASH_ATTN", "on"),
             llama_server_parallel=int(os.environ.get("OMNICORE_LLAMA_SERVER_PARALLEL", "1")),
             llama_server_no_mmap=os.environ.get("OMNICORE_LLAMA_SERVER_NO_MMAP", "1") != "0",
+            llama_server_enable_mmproj=_parse_optional_bool(
+                os.environ.get("OMNICORE_LLAMA_SERVER_ENABLE_MMPROJ")
+            ),
+            llama_server_mmproj=Path(os.environ["OMNICORE_LLAMA_SERVER_MMPROJ"]).expanduser()
+            if os.environ.get("OMNICORE_LLAMA_SERVER_MMPROJ")
+            else None,
+            llama_server_mmproj_offload=_parse_optional_bool(
+                os.environ.get("OMNICORE_LLAMA_SERVER_MMPROJ_OFFLOAD")
+            ),
+            llama_server_draft_model=Path(
+                os.environ["OMNICORE_LLAMA_SERVER_DRAFT_MODEL"]
+            ).expanduser()
+            if os.environ.get("OMNICORE_LLAMA_SERVER_DRAFT_MODEL")
+            else None,
+            llama_server_spec_type=(
+                os.environ.get("OMNICORE_LLAMA_SERVER_SPEC_TYPE", "auto").strip().lower() or "auto"
+            ),
+            llama_server_draft_gpu_layers=int(os.environ["OMNICORE_LLAMA_SERVER_DRAFT_GPU_LAYERS"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_DRAFT_GPU_LAYERS")
+            else None,
+            llama_server_draft_max_tokens=int(os.environ["OMNICORE_LLAMA_SERVER_DRAFT_MAX_TOKENS"])
+            if os.environ.get("OMNICORE_LLAMA_SERVER_DRAFT_MAX_TOKENS")
+            else None,
             hf_token=os.environ.get("HF_TOKEN"),
             generation_timeout=float(os.environ.get("OMNICORE_GENERATION_TIMEOUT", "1800")),
             max_body_bytes=int(os.environ.get("OMNICORE_MAX_BODY_BYTES", "65536")),

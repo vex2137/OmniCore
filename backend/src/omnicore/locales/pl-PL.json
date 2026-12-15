@@ -129,5 +129,12 @@
   "error.audio_generation_failed": "Generowanie audio nie powiodło się. Sprawdź wybrany backend, parametry i logi.",
   "error.audio_postprocess_failed": "Przetwarzanie końcowe lub konwersja formatu audio nie powiodła się.",
   "error.audio_invalid_endpoint": "Skonfigurowany adres URL zewnętrznego API audio jest nieprawidłowy lub zablokowany przez politykę bezpieczeństwa.",
-  "error.audio_format_unsupported": "Nieobsługiwany format wyjściowy audio. Obsługiwane formaty: wav, mp3, ogg, flac."
+  "error.audio_format_unsupported": "Nieobsługiwany format wyjściowy audio. Obsługiwane formaty: wav, mp3, ogg, flac.",
+  "error.artifact_not_found": "Nie znaleziono żądanego artefaktu kodu w tej rozmowie.",
+  "error.invalid_artifact_filename": "Nazwa pliku artefaktu jest nieprawidłowa lub zawiera niedozwolone znaki ścieżki.",
+  "error.artifact_patch_failed": "Nie udało się zastosować poprawki do artefaktu — szukany fragment lub diff nie pasuje.",
+  "error.artifact_patch_ambiguous": "Szukany fragment dopasował się w wielu miejscach — podaj więcej linii kontekstu.",
+  "error.artifact_too_large": "Artefakt przekracza maksymalny dozwolony rozmiar.",
+  "error.artifact_limit_reached": "Ta rozmowa osiągnęła maksymalną liczbę artefaktów kodu.",
+  "error.artifact_store_unavailable": "Magazyn artefaktów kodu jest obecnie niedostępny."
 }

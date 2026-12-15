@@ -1,5 +1,5 @@
 /**
- * OmniCore v1.1.0 API client (REST, SSE, WebSocket) with Bearer token support.
+ * OmniCore v1.4.0 API client (REST, SSE, WebSocket) with Bearer token support.
  */
 
 const TOKEN_STORAGE_KEY = "omnicore.api_token";
@@ -131,6 +131,18 @@ export class OmniClient {
       body: { delete_file: deleteFile, confirm_name: confirmName },
     });
   }
+  strataStatus() {
+    return this.request("/api/v1/text/strata/status");
+  }
+  strataStart(body = {}) {
+    return this.request("/api/v1/text/strata/start", { method: "POST", body });
+  }
+  strataStop() {
+    return this.request("/api/v1/text/strata/stop", { method: "POST" });
+  }
+  syncStrata() {
+    return this.request("/api/v1/text/models/sync-strata", { method: "POST" });
+  }
 
   // Hugging Face & Downloads
   hfSearch(query, sort = "downloads") {
@@ -161,8 +173,14 @@ export class OmniClient {
   deleteConversation(id) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
+  deleteAllConversations() {
+    return this.request("/api/v1/text/conversations", { method: "DELETE" });
+  }
   exportConversation(id) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}/export`);
+  }
+  exportAllConversations() {
+    return this.request("/api/v1/text/conversations/export-all");
   }
   listMessages(id) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}/messages`);
@@ -204,6 +222,35 @@ export class OmniClient {
   }
   cancelActiveGenerations() {
     return this.request("/api/v1/text/generations/cancel-active", { method: "POST" });
+  }
+
+  // Code Artifacts
+  listArtifacts(conversationId, includeContent = false) {
+    const q = includeContent ? "?include_content=true" : "";
+    return this.request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts${q}`);
+  }
+  getArtifact(conversationId, artifactId) {
+    return this.request(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(artifactId)}`
+    );
+  }
+  createArtifact(conversationId, body) {
+    return this.request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts`, {
+      method: "POST",
+      body,
+    });
+  }
+  patchArtifact(conversationId, artifactId, body) {
+    return this.request(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      { method: "PATCH", body }
+    );
+  }
+  deleteArtifact(conversationId, artifactId) {
+    return this.request(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      { method: "DELETE" }
+    );
   }
 
   // Agents
@@ -258,11 +305,18 @@ export class OmniClient {
       { method: "POST", body: { proposal_id: proposalId, approved } }
     );
   }
-  webSearch(query, maxResults = 5) {
-    return this.request("/api/v1/agents/web-search", {
-      method: "POST",
-      body: { query, max_results: maxResults },
-    });
+  async webSearch(query, maxResults = 5, { timeoutMs = 15000 } = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await this.request("/api/v1/agents/web-search", {
+        method: "POST",
+        body: { query, max_results: maxResults },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   }
   extractAttachment({ filename, content_type = "application/pdf", data_base64 }) {
     return this.request("/api/v1/attachments/extract", {
@@ -359,18 +413,35 @@ export class OmniClient {
   }
   audioStats() { return this.request("/api/v1/audio/stats"); }
 
-  // Authenticated media URL loader (uses blob URL when Bearer token is configured)
+  // Authenticated media URL loader (uses bounded blob URL cache when Bearer token is configured)
   async resolveImageSrc(url) {
     if (!this.getToken()) return url;
-    if (this._blobCache.has(url)) return this._blobCache.get(url);
+    if (this._blobCache.has(url)) {
+      const existing = this._blobCache.get(url);
+      this._blobCache.delete(url);
+      this._blobCache.set(url, existing);
+      return existing;
+    }
     const resp = await fetch(url, { headers: this.headers() });
     if (!resp.ok) return url;
     const blob = await resp.blob();
     const objUrl = URL.createObjectURL(blob);
     this._blobCache.set(url, objUrl);
+    if (this._blobCache.size > 80) {
+      const oldestKey = this._blobCache.keys().next().value;
+      const oldestVal = this._blobCache.get(oldestKey);
+      this._blobCache.delete(oldestKey);
+      if (oldestVal) URL.revokeObjectURL(oldestVal);
+    }
     return objUrl;
   }
   resolveMediaSrc(url) { return this.resolveImageSrc(url); }
+  revokeMediaSrc(url) {
+    if (!url || !this._blobCache.has(url)) return;
+    const objUrl = this._blobCache.get(url);
+    this._blobCache.delete(url);
+    if (objUrl) URL.revokeObjectURL(objUrl);
+  }
 
   // Streaming SSE via fetch (works with Authorization header unlike native EventSource)
   async streamSSE(path, onEvent, signal) {
@@ -385,26 +456,35 @@ export class OmniClient {
     if (!resp.ok || !resp.body) {
       throw new ApiError(resp.status, "stream_failed", resp.statusText);
     }
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop() || "";
-      for (const block of parts) {
-        for (const line of block.split("\n")) {
-          if (line.startsWith("data: ")) {
-            try {
-              onEvent(JSON.parse(line.slice(6)));
-            } catch {
-              // Ignore malformed frames
-            }
+    const dispatchBlock = (block) => {
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith("data: ")) {
+          try {
+            onEvent(JSON.parse(line.slice(6)));
+          } catch {
+            // Ignore malformed frames
           }
         }
       }
+    };
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() || "";
+        for (const block of parts) {
+          dispatchBlock(block);
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) dispatchBlock(buffer);
+    } finally {
+      reader.releaseLock();
     }
   }
 
@@ -417,8 +497,10 @@ export class OmniClient {
     let ws = null;
     let closed = false;
     let retryMs = 1000;
+    let retryTimer = null;
 
     const open = () => {
+      retryTimer = null;
       if (closed) return;
       onStatus("connecting");
       ws = new WebSocket(url, protocols);
@@ -440,7 +522,7 @@ export class OmniClient {
           return;
         }
         if (!closed) {
-          setTimeout(open, retryMs);
+          retryTimer = setTimeout(open, retryMs);
           retryMs = Math.min(10000, retryMs * 1.5);
         }
       };
@@ -453,6 +535,10 @@ export class OmniClient {
     return {
       close() {
         closed = true;
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
         if (ws) ws.close();
       },
     };

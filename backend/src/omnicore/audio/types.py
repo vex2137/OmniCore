@@ -2,12 +2,114 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
 from omnicore.schemas import BackendInfo, WireModel
 from omnicore.text.types import TextError
+
+_WORD_RE = re.compile(r"[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻäöüßÄÖÜàâçéèêëîïôùûœÀÂÇÉÈÊËÎÏÔÙÛŒñáíóúÑÁÍÓÚãõÃÕ]+")
+_PL_DIACRITICS = set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
+_DE_DIACRITICS = set("äöüßÄÖÜ")
+_FR_DIACRITICS = set("àâçéèêëîïôùûœÀÂÇÉÈÊËÎÏÔÙÛŒ")
+_ES_DIACRITICS = set("ñ¿¡Ñ")
+_PT_DIACRITICS = set("ãõÃÕ")
+_LANG_STOPWORDS: dict[str, frozenset[str]] = {
+    "pl": frozenset(
+        {
+            "jest",
+            "nie",
+            "się",
+            "sie",
+            "dla",
+            "oraz",
+            "przez",
+            "czy",
+            "jak",
+            "który",
+            "ktory",
+            "bardzo",
+            "teraz",
+            "dzień",
+            "dzien",
+            "proszę",
+            "prosze",
+            "cześć",
+            "czesc",
+            "witaj",
+            "jestem",
+            "może",
+            "moze",
+            "tylko",
+            "wszystko",
+        }
+    ),
+    "de": frozenset(
+        {"der", "die", "das", "und", "ist", "nicht", "mit", "für", "fur", "ein", "eine", "ich"}
+    ),
+    "fr": frozenset(
+        {"les", "des", "est", "pour", "dans", "avec", "pas", "une", "que", "bonjour", "merci"}
+    ),
+    "es": frozenset(
+        {"los", "las", "una", "por", "para", "con", "que", "del", "pero", "hola", "gracias"}
+    ),
+    "it": frozenset({"gli", "della", "sono", "per", "che", "con", "non", "una", "ciao", "grazie"}),
+    "pt": frozenset({"não", "nao", "para", "com", "uma", "dos", "das", "obrigado", "olá", "ola"}),
+}
+
+
+def detect_text_language(text: str) -> str:
+    """Lightweight deterministic language detector with clean 'en' fallback."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return "en"
+    # Script-based detection first (unambiguous non-Latin scripts)
+    kana = sum(1 for ch in cleaned if "\u3040" <= ch <= "\u30ff")
+    hangul = sum(1 for ch in cleaned if "\uac00" <= ch <= "\ud7af")
+    cjk = sum(1 for ch in cleaned if "\u4e00" <= ch <= "\u9fff")
+    cyrillic = sum(1 for ch in cleaned if "\u0400" <= ch <= "\u04ff")
+    arabic = sum(1 for ch in cleaned if "\u0600" <= ch <= "\u06ff")
+    greek = sum(1 for ch in cleaned if "\u0370" <= ch <= "\u03ff")
+    if kana >= 2:
+        return "ja"
+    if hangul >= 2:
+        return "ko"
+    if cjk >= 2:
+        return "zh"
+    if cyrillic >= 3:
+        if any(ch in cleaned for ch in "іїєґІЇЄҐ"):
+            return "uk"
+        return "ru"
+    if arabic >= 3:
+        return "ar"
+    if greek >= 3:
+        return "el"
+
+    # Latin script scoring (diacritics + common stopwords)
+    words = [w.casefold() for w in _WORD_RE.findall(cleaned)]
+    scores: dict[str, int] = {lang: 0 for lang in _LANG_STOPWORDS}
+    for ch in cleaned:
+        if ch in _PL_DIACRITICS:
+            scores["pl"] += 3
+        if ch in _DE_DIACRITICS:
+            scores["de"] += 2
+        if ch in _FR_DIACRITICS:
+            scores["fr"] += 2
+        if ch in _ES_DIACRITICS:
+            scores["es"] += 3
+        if ch in _PT_DIACRITICS:
+            scores["pt"] += 3
+    for w in words:
+        for lang, stops in _LANG_STOPWORDS.items():
+            if w in stops:
+                scores[lang] += 2
+    best_lang, best_score = max(scores.items(), key=lambda item: item[1])
+    if best_score >= 3:
+        return best_lang
+    return "en"
+
 
 AUDIO_TERMINAL = frozenset({"completed", "cancelled", "failed", "interrupted"})
 
@@ -169,15 +271,30 @@ AUDIO_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         id="minimax_music_3",
-        label="MiniMax Music 3.0 (30s · 44.1 kHz Stereo · 8 GB Layer-Streaming)",
+        label="MiniMax Music 3.0 (15s · 44.1 kHz Stereo · 8 GB Staged NF4)",
         mode="music",
         vram_tier="8gb_max",
         output_format="wav",
         sample_rate=44100,
         channels=2,
-        duration_seconds=30.0,
+        duration_seconds=15.0,
         bpm=96,
         style_tags="acoustic pop, warm vocals, fingerpicked guitar, piano",
+        recommended_device="cuda",
+        recommended_offload_to_cpu=True,
+        recommended_low_vram=True,
+    ),
+    AudioPreset(
+        id="yue2_music",
+        label="YuE2-3B (30s · 48 kHz Stereo · 8 GB Staged FP8)",
+        mode="music",
+        vram_tier="8gb_max",
+        output_format="wav",
+        sample_rate=48000,
+        channels=2,
+        duration_seconds=30.0,
+        bpm=100,
+        style_tags="indie pop, warm vocals, electric guitar, atmospheric synth, steady drums",
         recommended_device="cuda",
         recommended_offload_to_cpu=True,
         recommended_low_vram=True,
@@ -200,7 +317,7 @@ class AudioParameters(WireModel):
     )
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     language: str = Field(
-        default="en",
+        default="auto",
         min_length=2,
         max_length=32,
         pattern=r"^[a-zA-Z0-9_-]+$",
@@ -208,7 +325,8 @@ class AudioParameters(WireModel):
     pitch: float = Field(default=0.0, ge=-12.0, le=12.0)
     duration_seconds: float = Field(default=5.0, ge=0.5, le=300.0)
     bpm: int | None = Field(default=None, ge=30, le=260)
-    style_tags: str = Field(default="", max_length=512)
+    style: str = Field(default="", max_length=2000)
+    style_tags: str = Field(default="", max_length=2000)
     guidance_scale: float = Field(default=3.5, ge=1.0, le=20.0)
     seed: int = Field(default=-1, ge=-1, le=2**31 - 1)
     output_format: AudioFormat = "wav"
@@ -227,7 +345,7 @@ class AudioParameters(WireModel):
             raise ValueError("Voice identifier must not contain path separators or traversal")
         return value
 
-    @field_validator("negative_prompt", "style_tags")
+    @field_validator("negative_prompt", "style", "style_tags")
     @classmethod
     def strip_optional_text(cls, value: str) -> str:
         return value.strip()
@@ -240,6 +358,19 @@ class AudioParameters(WireModel):
         self.prompt = resolved
         if self.text is not None:
             self.text = resolved
+        # Keep `style` and legacy `style_tags` cleanly synchronized.
+        if self.style and not self.style_tags:
+            self.style_tags = self.style
+        elif self.style_tags and not self.style:
+            self.style = self.style_tags
+        elif self.style and self.style_tags and self.style != self.style_tags:
+            if self.style_tags.casefold() not in self.style.casefold():
+                combined = f"{self.style}, {self.style_tags}"[:2000]
+                self.style = combined
+                self.style_tags = combined
+        # Automatically detect language from input text when set to "auto".
+        if self.language.lower() == "auto":
+            self.language = detect_text_language(resolved)
         return self
 
 
@@ -267,6 +398,13 @@ class AudioBackendStatus(WireModel):
     api_style: str | None = None
     cuda_supported: bool = False
     default_model: str | None = None
+    active_device: str | None = None
+    memory_mode: str | None = None
+    gpu_name: str | None = None
+    vram_free_gb: float | None = None
+    process_rss_gb: float | None = None
+    system_ram_used_pct: float | None = None
+    weights_cached: bool | None = None
     error_code: str | None = None
     error_detail: str | None = None
     info: BackendInfo
@@ -308,6 +446,7 @@ class AudioJobRecord(WireModel):
     model_name: str | None = None
     state: AudioJobState = "queued"
     phase: AudioJobPhase = "queued"
+    phase_detail: str | None = None
     parameters: AudioParameters
     resolved_seed: int | None = None
     progress: float = Field(default=0.0, ge=0.0, le=1.0)

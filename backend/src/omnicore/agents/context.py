@@ -43,21 +43,36 @@ def messages_for_turn(base, rounds, record, parameters):
     )
     reserve = min(effective_max, max(128, parameters.context_size // 4))
     compacted_summary = []
+    initial_messages = base + [message for group in recent for message in group]
+    initial_tokens = estimate(initial_messages)
+    dropped_count = 0
     while True:
         messages = base + compacted_summary + [message for group in recent for message in group]
         used = estimate(messages)
         if used + reserve <= parameters.context_size:
-            record["context"] = {
+            context_info = {
                 "approx_tokens": used,
                 "limit": parameters.context_size,
                 "reserved_output": reserve,
                 "approximate": True,
             }
+            if dropped_count > 0 and used < initial_tokens:
+                context_info.update(
+                    compacted=True,
+                    dropped_count=dropped_count,
+                    before_tokens=initial_tokens,
+                    after_tokens=used,
+                    before_pct=round((initial_tokens / max(1, parameters.context_size)) * 100),
+                    after_pct=round((used / max(1, parameters.context_size)) * 100),
+                )
+            record["context"] = context_info
             return messages
         if len(base) > 2:
             base.pop(1)
+            dropped_count += 1
         elif len(recent) > 1:
             recent.pop(0)
+            dropped_count += 1
             if not compacted_summary and (record.get("steps") or record.get("plan")):
                 checkpoint = {
                     "plan": record.get("plan", []),
@@ -79,6 +94,7 @@ def messages_for_turn(base, rounds, record, parameters):
                 ]
         elif compacted_summary:
             compacted_summary = []
+            dropped_count += 1
         else:
             # Never silently discard the newest tool result or the current task.
             raise TextError("agent_context_limit", 422)

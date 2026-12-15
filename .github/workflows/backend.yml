@@ -21,6 +21,8 @@ jobs:
       - run: uv sync --frozen
       - run: uv run --frozen ruff check .
       - run: uv run --frozen ruff format --check .
+      - run: node --check backend/src/omnicore/web/app.js backend/src/omnicore/web/api.js backend/src/omnicore/web/i18n.js
+      - run: bash -n scripts/*.sh
       - run: uv run --frozen python scripts/export_contracts.py --check
       - run: uv run --frozen pytest
       - run: uv build

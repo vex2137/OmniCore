@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import anyio
 from fastapi import APIRouter, Query, Request
@@ -22,6 +23,7 @@ from omnicore.audio.types import (
     AUDIO_PRESETS,
     AUDIO_TERMINAL,
     AudioCapabilitiesResponse,
+    AudioError,
     AudioExternalApiStyle,
     AudioExternalConfigResponse,
     AudioExternalConfigUpdate,
@@ -34,6 +36,8 @@ from omnicore.database import Database
 from omnicore.events import EventHub
 from omnicore.text.files import FilePolicy
 from omnicore.vram import VRAMOrchestrator
+
+logger = logging.getLogger(__name__)
 
 
 class AudioService:
@@ -110,7 +114,9 @@ class AudioService:
         saved_style = str(saved.get("api_style") or "auto")
         if saved_style not in {"auto", "openai", "generic"}:
             saved_style = "auto"
-        saved_allow_private = bool(saved.get("allow_private_network"))
+        saved_allow_private = bool(saved.get("allow_private_network")) and bool(
+            self.config.audio_external_allow_private
+        )
         try:
             self.external_backend.configure(
                 str(saved_url) if saved_url else None,
@@ -118,7 +124,8 @@ class AudioService:
                 allow_private_network=saved_allow_private,
             )
             self._external_config_source = "saved"
-        except Exception:
+        except Exception as exc:
+            logger.warning("Ignoring invalid persisted external audio config: %s", exc)
             self._external_config_source = "env" if self.config.audio_external_url else "none"
 
     def external_config_snapshot(self) -> AudioExternalConfigResponse:
@@ -147,18 +154,30 @@ class AudioService:
             )
             self._external_config_source = "env" if self.config.audio_external_url else "none"
         else:
+            if payload.allow_private_network and not self.config.audio_external_allow_private:
+                raise AudioError(
+                    "audio_invalid_endpoint",
+                    403,
+                    detail=(
+                        "Private network audio endpoints require "
+                        "OMNICORE_AUDIO_EXTERNAL_ALLOW_PRIVATE=1 on the server."
+                    ),
+                )
             raw_url = (payload.external_url or "").strip() or None
             api_style: AudioExternalApiStyle = payload.api_style
+            effective_allow_private = bool(
+                payload.allow_private_network and self.config.audio_external_allow_private
+            )
             cleaned = self.external_backend.configure(
                 raw_url,
                 api_style=api_style,
-                allow_private_network=payload.allow_private_network,
+                allow_private_network=effective_allow_private,
             )
             await run_in_threadpool(
                 self.store.save_external_config,
                 external_url=cleaned,
                 api_style=api_style,
-                allow_private_network=payload.allow_private_network,
+                allow_private_network=effective_allow_private,
             )
             self._external_config_source = "saved"
         status = await self.external_backend.probe()

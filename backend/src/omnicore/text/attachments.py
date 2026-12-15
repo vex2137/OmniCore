@@ -20,6 +20,8 @@ from omnicore.text.types import TextError
 logger = logging.getLogger(__name__)
 MAX_PDF_BYTES = 12 * 1024 * 1024
 MAX_EXTRACTED_CHARS = 60_000
+MAX_PDF_STREAM_DECOMPRESSED_BYTES = 2 * 1024 * 1024
+MAX_PDF_TOTAL_DECOMPRESSED_BYTES = 8 * 1024 * 1024
 
 
 class AttachmentExtractRequest(WireModel):
@@ -69,11 +71,22 @@ def _unescape_pdf_literal(raw: bytes) -> str:
 
 def _extract_pdf_pure_python(raw: bytes) -> tuple[str, int | None]:
     chunks: list[bytes] = [raw]
+    total_decompressed = 0
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.S):
+        if total_decompressed >= MAX_PDF_TOTAL_DECOMPRESSED_BYTES:
+            break
+        remaining = min(
+            MAX_PDF_STREAM_DECOMPRESSED_BYTES,
+            MAX_PDF_TOTAL_DECOMPRESSED_BYTES - total_decompressed,
+        )
         payload = match.group(1)
         for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
-                chunks.append(zlib.decompress(payload, wbits))
+                decompressor = zlib.decompressobj(wbits)
+                decompressed = decompressor.decompress(payload, remaining)
+                if decompressed:
+                    chunks.append(decompressed)
+                    total_decompressed += len(decompressed)
                 break
             except zlib.error:
                 continue

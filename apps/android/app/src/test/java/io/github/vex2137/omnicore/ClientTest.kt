@@ -387,4 +387,120 @@ class ClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun conversationTitleDerivationAndEngineBadgeFormatting() {
+        assertTrue(isDefaultConversationTitle(""))
+        assertTrue(isDefaultConversationTitle("New chat"))
+        assertTrue(isDefaultConversationTitle("Nowa rozmowa"))
+        assertFalse(isDefaultConversationTitle("Weekend itinerary"))
+
+        assertEquals(
+            "Explain quantum",
+            deriveConversationTitle("  Explain   quantum\ntunneling simply  "),
+        )
+        val longPrompt = "Write a detailed architecture comparison between local GGUF inference and remote CUDA servers"
+        val derived = deriveConversationTitle(longPrompt, maxChars = 36)
+        assertTrue(derived.length <= 36)
+        assertTrue(derived.endsWith("…"))
+
+        assertEquals("llama.cpp", formatEngineBadge("llama.cpp-android"))
+        assertEquals("llama.cpp", formatEngineBadge("llama.cpp"))
+        assertEquals("Ollama", formatEngineBadge("ollama"))
+        assertEquals("Android", formatEngineSubtitle("llama.cpp-android"))
+    }
+
+    @Test
+    fun audioExternalConfigAndJobSubmissionRoundTrip() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setBody(
+                    """{
+                        "external_url":"http://127.0.0.1:8091/v1/audio",
+                        "api_style":"generic",
+                        "allow_private_network":false,
+                        "source":"saved",
+                        "status":{
+                            "id":"external-http",
+                            "kind":"external",
+                            "available":true,
+                            "active_device":"cuda",
+                            "memory_mode":"staged",
+                            "gpu_name":"RTX 4060",
+                            "vram_free_gb":7.2,
+                            "process_rss_gb":1.5
+                        }
+                    }"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setBody(
+                    """{
+                        "external_url":"http://192.168.1.25:8091/v1/audio",
+                        "api_style":"generic",
+                        "allow_private_network":true,
+                        "source":"saved",
+                        "status":{"id":"external-http","kind":"external","available":true,"active_device":"cuda"}
+                    }"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(202)
+                .setBody(
+                    """{
+                        "id":"aud-123",
+                        "mode":"music",
+                        "backend_id":"external-http",
+                        "state":"queued",
+                        "phase":"queued",
+                        "progress":0.0
+                    }"""
+                )
+        )
+        server.start()
+        val api = OmniApi(server.url("/").toString().trimEnd('/'), "test-only-token")
+        try {
+            val cfg = api.audioConfig()
+            assertEquals("http://127.0.0.1:8091/v1/audio", cfg.externalUrl)
+            assertEquals("cuda", cfg.status?.activeDevice)
+            assertEquals("staged", cfg.status?.memoryMode)
+
+            val saved =
+                api.saveAudioConfig(
+                    AudioExternalConfigUpdateDto(
+                        externalUrl = "http://192.168.1.25:8091/v1/audio",
+                        apiStyle = "generic",
+                        allowPrivateNetwork = true,
+                    )
+                )
+            assertEquals("http://192.168.1.25:8091/v1/audio", saved.externalUrl)
+            assertTrue(saved.allowPrivateNetwork)
+
+            val job =
+                api.submitAudioJob(
+                    AudioGenerationRequestDto(
+                        mode = "music",
+                        prompt = "Warm lo-fi synth pad",
+                        backendId = "external-http",
+                        durationSeconds = 30.0,
+                    )
+                )
+            assertEquals("aud-123", job.id)
+            assertEquals("queued", job.state)
+
+            assertEquals("/api/v1/audio/config", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+            val putCall = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("PUT", putCall.method)
+            assertEquals("/api/v1/audio/config", putCall.path)
+            val postCall = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("POST", postCall.method)
+            assertEquals("/api/v1/audio/jobs", postCall.path)
+        } finally {
+            api.close()
+            server.shutdown()
+        }
+    }
 }

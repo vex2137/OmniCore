@@ -249,7 +249,29 @@ def test_model_snapshot_statistics_export_and_old_idempotency_survive_restart(tm
         assert messages[-1].reasoning_content == "Consider"
         # Legacy persisted hashes lack optional fields added later when unset/default.
         old_parameters = result.parameters.model_dump(
-            exclude={"thinking", "enable_thinking", "flash_attention", "min_p", "threads"}
+            exclude={
+                "thinking",
+                "enable_thinking",
+                "flash_attention",
+                "min_p",
+                "threads",
+                "threads_batch",
+                "ubatch_size",
+                "n_cpu_moe",
+                "enable_mmproj",
+                "mmproj_path",
+                "mmproj_offload",
+                "spec_type",
+                "draft_model_path",
+                "draft_gpu_layers",
+                "draft_max_tokens",
+                "kv_offload",
+                "batch_size",
+                "rope_scaling",
+                "rope_scale",
+                "rope_freq_base",
+                "yarn_orig_ctx",
+            }
         )
         old_hash = hashlib.sha256(
             json.dumps(

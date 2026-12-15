@@ -21,6 +21,7 @@ import httpx
 from omnicore.config import is_loopback
 from omnicore.schemas import BackendInfo, Capability, ResourceUsage
 from omnicore.text import nvidia
+from omnicore.text.gguf import discover_companion_mmproj, infer_draft_spec_type
 from omnicore.text.native import engine_candidates
 from omnicore.text.offload import (
     MAX_OOM_RETRIES,
@@ -31,7 +32,9 @@ from omnicore.text.offload import (
     is_unsupported_architecture_log,
     next_stepdown_layers,
     parse_startup_layers,
+    recommended_batch_sizes,
     resolve_offload_mode,
+    resolve_rope_yarn_params,
 )
 from omnicore.text.reasoning import normalize_stream, sse_data
 from omnicore.text.types import EngineModel, GenerationParameters, TextChunk, TextError, TextMessage
@@ -380,6 +383,8 @@ class LlamaEngine:
         self.parameters: tuple | None = None
         self._desired_kv_cache: tuple[str, str] = ("f16", "f16")
         self._loaded_kv_cache: tuple[str, str] = ("f16", "f16")
+        self._desired_extras: tuple = ()
+        self._loaded_extras: tuple = ()
         self.version: str | None = None
         self.devices: list[str] = []
         self._lock = asyncio.Lock()
@@ -528,6 +533,77 @@ class LlamaEngine:
     async def load(self, path: Path, parameters: GenerationParameters, file_descriptor=None):
         async with self._lock:
             self._desired_kv_cache = (parameters.cache_type_k, parameters.cache_type_v)
+            mmproj = None
+            if parameters.enable_mmproj is not False:
+                mmproj = parameters.mmproj_path
+                if not mmproj and path.is_file():
+                    found_mm = discover_companion_mmproj(path)
+                    if found_mm is not None:
+                        mmproj = str(found_mm)
+            spec_type = parameters.spec_type
+            draft_path = parameters.draft_model_path
+            if spec_type == "none":
+                spec_type, draft_path = None, None
+            elif draft_path and (not spec_type or spec_type == "auto"):
+                spec_type = infer_draft_spec_type(Path(draft_path).expanduser())
+            elif spec_type == "auto":
+                spec_type = None
+
+            if parameters.flash_attention is not None:
+                eff_flash_attn: bool | None = parameters.flash_attention
+            elif parameters.cache_type_v != "f16" or parameters.context_size >= 32768:
+                eff_flash_attn = True
+            else:
+                eff_flash_attn = None
+
+            eff_batch = parameters.batch_size
+            eff_ubatch = parameters.ubatch_size
+            if parameters.context_size >= 65536:
+                rec_b, rec_ub = recommended_batch_sizes(
+                    parameters.context_size,
+                    is_moe=bool(parameters.n_cpu_moe),
+                )
+                if eff_batch is None:
+                    eff_batch = rec_b
+                if eff_ubatch is None:
+                    eff_ubatch = rec_ub
+
+            probe_layout = inspect_gguf_layout(path) if path.is_file() else None
+            native_ctx = probe_layout.get("context_length") if probe_layout else None
+            (
+                eff_rope_scaling,
+                eff_rope_scale,
+                eff_rope_freq_base,
+                eff_yarn_orig_ctx,
+            ) = resolve_rope_yarn_params(
+                parameters.context_size,
+                native_ctx,
+                rope_scaling=parameters.rope_scaling,
+                rope_scale=parameters.rope_scale,
+                rope_freq_base=parameters.rope_freq_base,
+                yarn_orig_ctx=parameters.yarn_orig_ctx,
+            )
+
+            extras = (
+                eff_flash_attn,
+                parameters.threads,
+                parameters.threads_batch,
+                eff_ubatch,
+                parameters.n_cpu_moe,
+                mmproj,
+                parameters.mmproj_offload,
+                spec_type,
+                draft_path,
+                parameters.draft_gpu_layers,
+                parameters.draft_max_tokens,
+                parameters.kv_offload,
+                eff_batch,
+                eff_rope_scaling,
+                eff_rope_scale,
+                eff_rope_freq_base,
+                eff_yarn_orig_ctx,
+            )
+            self._desired_extras = extras if any(item is not None for item in extras) else ()
             mode = resolve_offload_mode(parameters)
             explicit_cpu_zero = (
                 parameters.gpu_offload_mode is None
@@ -590,6 +666,7 @@ class LlamaEngine:
                     if (
                         self.parameters == desired
                         and self._loaded_kv_cache == self._desired_kv_cache
+                        and self._loaded_extras == self._desired_extras
                     ):
                         await self._load_selected(
                             path,
@@ -649,7 +726,7 @@ class LlamaEngine:
                 layers = parameters.gpu_layers
                 reason = "manual_layers"
             else:
-                layout = inspect_gguf_layout(path)
+                layout = probe_layout or inspect_gguf_layout(path)
                 free_vram = await self._available_vram_bytes(selected_device)
                 layers, est_total, reason = estimate_auto_gpu_layers(
                     path,
@@ -657,6 +734,9 @@ class LlamaEngine:
                     parameters.gpu_layers,
                     free_vram,
                     layout,
+                    cache_type_k=parameters.cache_type_k,
+                    cache_type_v=parameters.cache_type_v,
+                    kv_offload=parameters.kv_offload is not False,
                 )
 
             self.offload_mode = mode
@@ -710,7 +790,14 @@ class LlamaEngine:
                             current_free = await self._available_vram_bytes(selected_device)
                             if current_free is not None and current_free > 0:
                                 est_fit, _, _ = estimate_auto_gpu_layers(
-                                    path, parameters.context_size, layers, current_free, layout
+                                    path,
+                                    parameters.context_size,
+                                    layers,
+                                    current_free,
+                                    layout,
+                                    cache_type_k=parameters.cache_type_k,
+                                    cache_type_v=parameters.cache_type_v,
+                                    kv_offload=parameters.kv_offload is not False,
                                 )
                                 if 0 < est_fit < nxt:
                                     nxt = est_fit
@@ -747,9 +834,11 @@ class LlamaEngine:
     ):
         desired = (str(path), context_size, layers, selected_device, str(selected))
         desired_kv = self._desired_kv_cache
+        desired_extras = self._desired_extras
         if (
             self.parameters == desired
             and self._loaded_kv_cache == desired_kv
+            and self._loaded_extras == desired_extras
             and self.process
             and self.process.returncode is None
         ):
@@ -786,6 +875,71 @@ class LlamaEngine:
             arguments += ["--cache-type-k", cache_type_k]
         if cache_type_v != "f16":
             arguments += ["--cache-type-v", cache_type_v]
+        if len(desired_extras) == 17:
+            (
+                flash_attn,
+                threads,
+                threads_batch,
+                ubatch_size,
+                n_cpu_moe,
+                mmproj,
+                mmproj_offload,
+                spec_type,
+                draft_path,
+                draft_gpu_layers,
+                draft_max_tokens,
+                kv_offload,
+                batch_size,
+                rope_scaling,
+                rope_scale,
+                rope_freq_base,
+                yarn_orig_ctx,
+            ) = desired_extras
+            if flash_attn is True:
+                arguments += ["--flash-attn", "on"]
+            elif flash_attn is False:
+                arguments += ["--flash-attn", "off"]
+            if kv_offload is False:
+                arguments.append("--no-kv-offload")
+            if threads is not None:
+                arguments += ["--threads", str(threads)]
+            if threads_batch is not None:
+                arguments += ["--threads-batch", str(threads_batch)]
+            if batch_size is not None:
+                arguments += ["--batch-size", str(batch_size)]
+            if ubatch_size is not None:
+                arguments += ["--ubatch-size", str(ubatch_size)]
+            if n_cpu_moe is not None and n_cpu_moe > 0:
+                arguments += ["--n-cpu-moe", str(n_cpu_moe)]
+            if rope_scaling is not None:
+                arguments += ["--rope-scaling", rope_scaling]
+            if rope_scale is not None:
+                arguments += ["--rope-scale", f"{rope_scale:g}"]
+            if rope_freq_base is not None:
+                arguments += ["--rope-freq-base", f"{rope_freq_base:g}"]
+            if yarn_orig_ctx is not None:
+                arguments += ["--yarn-orig-ctx", str(yarn_orig_ctx)]
+            if mmproj:
+                arguments += ["--mmproj", str(Path(mmproj).expanduser())]
+                if mmproj_offload is False:
+                    arguments.append("--no-mmproj-offload")
+            if spec_type:
+                arguments += ["--spec-type", spec_type]
+                if spec_type == "ngram-mod":
+                    arguments += [
+                        "--spec-ngram-mod-n-min",
+                        "4",
+                        "--spec-ngram-mod-n-max",
+                        "16",
+                        "--spec-ngram-mod-n-match",
+                        "24",
+                    ]
+                if draft_path:
+                    arguments += ["-md", str(Path(draft_path).expanduser())]
+                    if draft_gpu_layers is not None:
+                        arguments += ["--spec-draft-ngl", str(draft_gpu_layers)]
+                if draft_max_tokens is not None and not spec_type.startswith("ngram-"):
+                    arguments += ["--spec-draft-n-max", str(draft_max_tokens)]
         if self.chat_template:
             arguments += ["--chat-template", self.chat_template]
         try:
@@ -807,6 +961,7 @@ class LlamaEngine:
                             self.model = str(path)
                             self.parameters = desired
                             self._loaded_kv_cache = desired_kv
+                            self._loaded_extras = desired_extras
                             startup_log = os.pread(self._log.fileno(), 131072, 0).decode(
                                 errors="replace"
                             )
@@ -878,12 +1033,23 @@ class LlamaEngine:
         if not self.client or self.model != model:
             raise TextError("model_not_loaded", 409)
         self._generation_task = asyncio.current_task()
+        formatted_messages = []
+        for item in messages:
+            if item.images:
+                parts: list[dict] = []
+                if item.content:
+                    parts.append({"type": "text", "text": item.content})
+                for data_url in item.images:
+                    parts.append({"type": "image_url", "image_url": {"url": data_url}})
+                formatted_messages.append({"role": item.role, "content": parts})
+            else:
+                formatted_messages.append({"role": item.role, "content": item.content})
         try:
             async with self.client.stream(
                 "POST",
                 "/v1/chat/completions",
                 json={
-                    "messages": [item.model_dump() for item in messages],
+                    "messages": formatted_messages,
                     "stream": True,
                     "temperature": parameters.temperature,
                     "top_p": parameters.top_p,
@@ -962,22 +1128,39 @@ class LlamaEngine:
             await self.client.aclose()
             self.client = None
         process, self.process = self.process, None
-        if process and process.returncode is None:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(process.wait(), 5)
-            except TimeoutError:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+        if process is not None:
+            if process.returncode is None:
+                signaled = False
+                with suppress(ProcessLookupError, OSError):
+                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                    signaled = True
+                if not signaled:
+                    with suppress(ProcessLookupError, OSError):
+                        process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                except TimeoutError:
+                    killed = False
+                    with suppress(ProcessLookupError, OSError):
+                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                        killed = True
+                    if not killed:
+                        with suppress(ProcessLookupError, OSError):
+                            process.kill()
+                    with suppress(TimeoutError, OSError):
+                        await asyncio.wait_for(process.wait(), timeout=3.0)
+            else:
+                with suppress(Exception):
+                    await process.wait()
         self.execution_device, self.offloaded_layers = None, None
         self.total_layers, self.offload_mode, self.offload_reason = None, None, None
         self.model, self.parameters = None, None
         self._loaded_kv_cache = ("f16", "f16")
+        self._loaded_extras = ()
         self._verified_text_models.clear()
         if self._log:
-            self._log.close()
+            with suppress(OSError):
+                self._log.close()
             self._log = None
 
     async def stop(self):

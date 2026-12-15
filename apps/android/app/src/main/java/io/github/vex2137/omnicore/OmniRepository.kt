@@ -59,6 +59,18 @@ interface OmniRepository {
 
     suspend fun diagnostics(): Diagnostics
 
+    suspend fun audioConfig(): AudioExternalConfigDto? = null
+
+    suspend fun saveAudioConfig(update: AudioExternalConfigUpdateDto): AudioExternalConfigDto =
+        throw ApiFailure("not_supported")
+
+    suspend fun audioCapabilities(): AudioCapabilitiesDto? = null
+
+    suspend fun listAudioJobs(): List<AudioJobDto> = emptyList()
+
+    suspend fun submitAudioJob(request: AudioGenerationRequestDto): AudioJobDto =
+        throw ApiFailure("not_supported")
+
     fun watch(id: String, snapshot: (Generation) -> Unit, failure: (String) -> Unit): StreamHandle
 
     fun close()

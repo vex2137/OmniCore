@@ -10,6 +10,7 @@ from pathlib import Path
 from omnicore.schemas import Preferences
 
 SCHEMA_VERSION = 1
+MAX_STARTUP_BACKUPS = 5
 MIGRATIONS = (files("omnicore").joinpath("migrations/001_preferences.sql").read_text(),)
 
 
@@ -63,12 +64,37 @@ class Database:
             backup_path.unlink(missing_ok=True)
             raise
 
+    def prune_backups(self, keep: int = MAX_STARTUP_BACKUPS) -> int:
+        """Retain at most ``keep`` newest startup backups and delete older snapshots."""
+        parent = self.path.parent
+        if keep < 0 or parent.is_symlink() or not parent.is_dir():
+            return 0
+        candidates: list[tuple[int, str, Path]] = []
+        for entry in parent.glob("omnicore-backup-*.sqlite3"):
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            try:
+                mtime_ns = entry.stat().st_mtime_ns
+            except OSError:
+                continue
+            candidates.append((mtime_ns, entry.name, entry))
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        removed = 0
+        for _, _, old_backup in candidates[keep:]:
+            try:
+                old_backup.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+        return removed
+
     def initialize(self) -> None:
         if self.path.parent.is_symlink() or self.path.is_symlink():
             raise ValueError("Database and data directory must not be symlinks")
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.path.exists() and self.path.stat().st_size:
             self.backup()
+            self.prune_backups()
         self.path.parent.chmod(0o700)
         descriptor = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         os.close(descriptor)

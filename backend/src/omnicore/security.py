@@ -1,6 +1,10 @@
 """ASGI boundary: authenticate before parsing, bound incoming bodies, check origins."""
 
+import ipaddress
+import re
 import secrets
+import socket
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 from starlette.datastructures import Headers
@@ -28,6 +32,81 @@ def error_response(
     )
 
 
+_ARTIFACT_WRITE_PATH_RE = re.compile(r"^/api/v1/conversations/[^/]+/artifacts(?:/[^/]+)?$")
+_ARTIFACT_MAX_BODY_BYTES = 2 * 1024 * 1024
+_MULTIMODAL_MAX_BODY_BYTES = 16 * 1024 * 1024
+
+
+def is_blocked_external_ip(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_private_network: bool,
+) -> bool:
+    """Return True if an IP target is forbidden for outbound external media HTTP requests."""
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address.is_loopback:
+        return False
+    if address.is_link_local or address.is_multicast or address.is_unspecified:
+        return True
+    if address.is_reserved:
+        return True
+    if address.is_private and not allow_private_network:
+        return True
+    return False
+
+
+def validate_external_http_url(
+    raw_url: str,
+    *,
+    allow_private_network: bool = False,
+    resolve_dns: bool = False,
+) -> tuple[str | None, str | None, int]:
+    """Validate an external HTTP(S) endpoint URL against SSRF targets.
+
+    Returns ``(cleaned_url, None, 200)`` on success or ``(None, error_kind, status)``
+    where ``error_kind`` is ``"invalid"`` (422), ``"blocked"`` (403), or ``"dns"`` (502).
+    """
+    cleaned = raw_url.strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None, "invalid", 422
+
+    host = parsed.hostname.strip().lower()
+    if host in {"metadata.google.internal", "metadata.goog"}:
+        return None, "blocked", 403
+
+    ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    with suppress(ValueError):
+        ip_literal = ipaddress.ip_address(host)
+
+    if ip_literal is not None:
+        if is_blocked_external_ip(ip_literal, allow_private_network=allow_private_network):
+            return None, "blocked", 403
+    elif resolve_dns and host != "localhost":
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except (socket.gaierror, UnicodeError):
+            return None, "dns", 502
+        if not infos:
+            return None, "dns", 502
+        for info in infos:
+            addr = ipaddress.ip_address(info[4][0])
+            if is_blocked_external_ip(addr, allow_private_network=allow_private_network):
+                return None, "blocked", 403
+
+    return cleaned, None, 200
+
+
 class SecurityBoundary:
     def __init__(self, app: ASGIApp, config: RuntimeConfig):
         self.app = app
@@ -37,8 +116,12 @@ class SecurityBoundary:
         if config.host not in {"0.0.0.0", "::"}:  # noqa: S104 — comparison, not a binding.
             self.hosts.add(config.host.lower())
         if is_loopback(config.host):
-            host = f"[{config.host}]" if ":" in config.host else config.host
-            self.origins.add(f"http://{host}:{config.port}")
+            loopback_hosts = {config.host.lower()} | {
+                h for h in ("127.0.0.1", "localhost", "::1") if h in self.hosts
+            }
+            for lh in loopback_hosts:
+                formatted = f"[{lh}]" if ":" in lh else lh
+                self.origins.add(f"http://{formatted}:{config.port}")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in {"http", "websocket"}:
@@ -90,14 +173,17 @@ class SecurityBoundary:
         path = scope.get("path", "")
         is_multimodal_upload = (
             path == "/api/v1/attachments/extract"
+            or path == "/api/v1/text/conversations/import"
             or (path.startswith("/api/v1/text/conversations/") and path.endswith("/generations"))
             or (path.startswith("/api/v1/agents/conversations/") and path.endswith("/runs"))
         )
-        max_bytes = (
-            max(self.config.max_body_bytes, 16 * 1024 * 1024)
-            if is_multimodal_upload
-            else self.config.max_body_bytes
-        )
+        is_artifact_write = bool(_ARTIFACT_WRITE_PATH_RE.match(path))
+        if is_multimodal_upload:
+            max_bytes = max(self.config.max_body_bytes, _MULTIMODAL_MAX_BODY_BYTES)
+        elif is_artifact_write:
+            max_bytes = max(self.config.max_body_bytes, _ARTIFACT_MAX_BODY_BYTES)
+        else:
+            max_bytes = self.config.max_body_bytes
         body = bytearray()
         while True:
             event = await receive()

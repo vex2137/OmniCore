@@ -23,15 +23,28 @@ from pydantic import Field, field_validator
 from omnicore.config import is_loopback
 from omnicore.schemas import BackendInfo, Capability, ResourceUsage, WireModel
 from omnicore.text import nvidia
-from omnicore.text.gguf import read_gguf, total_gguf_size_bytes
+from omnicore.text.gguf import (
+    discover_companion_draft,
+    discover_companion_mmproj,
+    discover_companion_small_draft,
+    infer_draft_spec_type,
+    read_gguf,
+    total_gguf_size_bytes,
+)
 from omnicore.text.offload import (
+    detect_p_core_topology,
+    estimate_kv_cache_bytes,
+    estimate_moe_cpu_layers,
     extract_error_diagnostic,
+    inspect_gguf_layout,
     is_cuda_illegal_memory_access_log,
     is_cuda_oom_log,
     is_invalid_argument_log,
     is_unsupported_architecture_log,
     parse_startup_layers,
+    recommended_batch_sizes,
     resolve_offload_mode,
+    resolve_rope_yarn_params,
 )
 from omnicore.text.reasoning import normalize_stream, sse_data
 from omnicore.text.strata import MIN_VRAM_RESERVE_MB, normalize_strata_base_url
@@ -44,7 +57,9 @@ DEFAULT_LLAMA_SERVER_PORT = 8081
 DEFAULT_LLAMA_SERVER_URL = f"http://{DEFAULT_LLAMA_SERVER_HOST}:{DEFAULT_LLAMA_SERVER_PORT}/v1"
 DEFAULT_LLAMA_SERVER_GPU_LAYERS = 99
 DEFAULT_LLAMA_SERVER_CONTEXT = 16384
-DEFAULT_LLAMA_SERVER_KV_QUANT: Literal["f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"] = "q4_0"
+DEFAULT_LLAMA_SERVER_KV_QUANT: Literal["f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"] = (
+    "q4_0"
+)
 DEFAULT_LLAMA_SERVER_FLASH_ATTN: Literal["on", "off", "auto"] = "on"
 DEFAULT_LLAMA_SERVER_PARALLEL = 1
 DEFAULT_LLAMA_SERVER_VRAM_BUDGET_BYTES = 8 * 1024**3
@@ -61,8 +76,49 @@ _EXPERT_MULT_PARAMS_PATTERN = re.compile(
     r"(?:^|[-_.])(\d+)x(\d+(?:\.\d+)?)b(?:$|[-_.])", re.IGNORECASE
 )
 
-KvCacheQuant = Literal["f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"]
+KvCacheQuant = Literal["f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"]
 FlashAttnMode = Literal["on", "off", "auto"]
+RopeScalingMode = Literal["auto", "none", "linear", "yarn"]
+SpecType = Literal[
+    "none",
+    "auto",
+    "draft-mtp",
+    "draft-dflash",
+    "draft-dflash2",
+    "draft-simple",
+    "ngram-simple",
+    "ngram-mod",
+]
+DEFAULT_MOE_UBATCH_SIZE = 256
+DEFAULT_NGRAM_MIN_TOKENS = 4
+DEFAULT_NGRAM_MAX_TOKENS = 16
+DEFAULT_NGRAM_MATCH_LENGTH = 24
+
+
+def default_enable_mmproj_for_model(
+    model_path: str | Path,
+    *,
+    layout: dict | None = None,
+    free_vram_bytes: int | None = None,
+    vram_budget_bytes: int = DEFAULT_LLAMA_SERVER_VRAM_BUDGET_BYTES,
+) -> bool:
+    """Return default ``enable_mmproj`` for a model when not explicitly toggled.
+
+    - Large MoE models (> 6 GiB active weights) on <= 8.5 GiB VRAM GPUs default to ``False``
+      (Fast / No-mmproj mode) so the ~1.3 GiB vision encoder does not crowd out MoE GPU layers.
+    - Smaller dense VLMs (<= 9B / < 10 GiB) default to ``True``.
+    """
+    is_moe = is_moe_model(model_path)
+    est_size = _estimate_model_size_bytes(model_path)
+    if layout is not None and layout.get("shard1_size_bytes"):
+        shard1 = int(layout["shard1_size_bytes"])
+        if shard1 >= _MIN_REAL_GGUF_SIZE_BYTES:
+            est_size = shard1
+    budget = free_vram_bytes if (free_vram_bytes and free_vram_bytes > 0) else vram_budget_bytes
+    if is_moe and budget <= int(8.5 * 1024**3):
+        if est_size is None or est_size > 6 * 1024**3:
+            return False
+    return True
 
 
 def resolve_llama_server_binary(binary: str | Path | None = None) -> Path:
@@ -209,20 +265,42 @@ class LlamaServerConfig(WireModel):
     port: int = Field(default=DEFAULT_LLAMA_SERVER_PORT, ge=1, le=65535)
     gpu_layers: int = Field(default=DEFAULT_LLAMA_SERVER_GPU_LAYERS, ge=0, le=999)
     cpu_moe: bool | None = None
+    n_cpu_moe: int | None = Field(default=None, ge=0, le=512)
+    override_tensors: list[str] = Field(default_factory=list)
     context_size: int = Field(default=DEFAULT_LLAMA_SERVER_CONTEXT, ge=128, le=1_048_576)
+    batch_size: int | None = Field(default=None, ge=64, le=8192)
+    ubatch_size: int | None = Field(default=None, ge=32, le=8192)
     cache_type_k: KvCacheQuant = DEFAULT_LLAMA_SERVER_KV_QUANT
     cache_type_v: KvCacheQuant = DEFAULT_LLAMA_SERVER_KV_QUANT
+    kv_offload: bool | None = None
+    rope_scaling: RopeScalingMode | None = None
+    rope_scale: float | None = Field(default=None, gt=0.0, le=32.0)
+    rope_freq_base: float | None = Field(default=None, gt=0.0)
+    yarn_orig_ctx: int | None = Field(default=None, ge=512, le=1_048_576)
     flash_attn: FlashAttnMode = DEFAULT_LLAMA_SERVER_FLASH_ATTN
     flash_attention: bool | None = None
     threads: int | None = Field(default=None, ge=1, le=256)
+    threads_batch: int | None = Field(default=None, ge=1, le=256)
     parallel: int = Field(default=DEFAULT_LLAMA_SERVER_PARALLEL, ge=1, le=64)
     no_mmap: bool = True
+    enable_mmproj: bool | None = None
+    mmproj_path: str | None = Field(default=None, max_length=4096)
+    mmproj_offload: bool | None = None
+    draft_model_path: str | None = Field(default=None, max_length=4096)
+    spec_type: SpecType | None = None
+    draft_gpu_layers: int | None = Field(default=None, ge=0, le=999)
+    draft_max_tokens: int | None = Field(default=None, ge=1, le=64)
+    ngram_min_tokens: int | None = Field(default=None, ge=1, le=128)
+    ngram_max_tokens: int | None = Field(default=None, ge=1, le=256)
+    ngram_match_length: int | None = Field(default=None, ge=1, le=256)
+    draft_cache_type_k: KvCacheQuant | None = None
+    draft_cache_type_v: KvCacheQuant | None = None
     vram_budget_bytes: int = Field(
         default=DEFAULT_LLAMA_SERVER_VRAM_BUDGET_BYTES,
         ge=MIN_VRAM_RESERVE_MB * 1024**2,
     )
 
-    @field_validator("model_path", "binary_path", mode="before")
+    @field_validator("model_path", "binary_path", "mmproj_path", "draft_model_path", mode="before")
     @classmethod
     def _coerce_path(cls, value):
         if value is None:
@@ -266,7 +344,20 @@ class LlamaServerConfig(WireModel):
             return "on"
         if self.flash_attention is False:
             return "off"
+        if self.flash_attn != "on":
+            return self.flash_attn
+        if self.cache_type_v != "f16" or self.context_size >= 32768:
+            return "on"
         return self.flash_attn
+
+    def resolved_spec_type(self) -> str | None:
+        if self.spec_type == "none":
+            return None
+        if self.spec_type and self.spec_type != "auto":
+            return self.spec_type
+        if self.draft_model_path:
+            return infer_draft_spec_type(Path(self.draft_model_path).expanduser())
+        return None
 
     def to_server_args(self) -> list[str]:
         """Build deterministic ``llama-server`` CLI arguments for MoE/8 GB VRAM operation."""
@@ -276,7 +367,15 @@ class LlamaServerConfig(WireModel):
             "-ngl",
             str(self.gpu_layers),
         ]
-        if self.resolved_cpu_moe():
+        if self.override_tensors:
+            for override in self.override_tensors:
+                cleaned = override.strip()
+                if cleaned:
+                    args += ["-ot", cleaned]
+        elif self.n_cpu_moe is not None:
+            if self.n_cpu_moe > 0:
+                args += ["--n-cpu-moe", str(self.n_cpu_moe)]
+        elif self.resolved_cpu_moe():
             args.append("--cpu-moe")
         args += [
             "-c",
@@ -290,10 +389,50 @@ class LlamaServerConfig(WireModel):
             "-np",
             str(self.parallel),
         ]
+        if self.kv_offload is False:
+            args.append("--no-kv-offload")
+        if self.batch_size is not None:
+            args += ["-b", str(self.batch_size)]
+        if self.ubatch_size is not None:
+            args += ["-ub", str(self.ubatch_size)]
+        if self.rope_scaling in ("linear", "yarn"):
+            args += ["--rope-scaling", self.rope_scaling]
+        if self.rope_scale is not None:
+            args += ["--rope-scale", f"{self.rope_scale:g}"]
+        if self.rope_freq_base is not None:
+            args += ["--rope-freq-base", f"{self.rope_freq_base:g}"]
+        if self.yarn_orig_ctx is not None and self.rope_scaling == "yarn":
+            args += ["--yarn-orig-ctx", str(self.yarn_orig_ctx)]
         if self.threads is not None:
             args += ["-t", str(self.threads)]
+        if self.threads_batch is not None:
+            args += ["-tb", str(self.threads_batch)]
         if self.no_mmap:
             args += ["--load-mode", "none"]
+        if self.mmproj_path and self.enable_mmproj is not False:
+            args += ["--mmproj", str(Path(self.mmproj_path).expanduser())]
+            if self.mmproj_offload is False:
+                args.append("--no-mmproj-offload")
+        spec = self.resolved_spec_type()
+        if spec:
+            args += ["--spec-type", spec]
+            if spec == "ngram-mod":
+                if self.ngram_min_tokens is not None:
+                    args += ["--spec-ngram-mod-n-min", str(self.ngram_min_tokens)]
+                if self.ngram_max_tokens is not None:
+                    args += ["--spec-ngram-mod-n-max", str(self.ngram_max_tokens)]
+                if self.ngram_match_length is not None:
+                    args += ["--spec-ngram-mod-n-match", str(self.ngram_match_length)]
+            if self.draft_model_path:
+                args += ["-md", str(Path(self.draft_model_path).expanduser())]
+                if self.draft_gpu_layers is not None:
+                    args += ["--spec-draft-ngl", str(self.draft_gpu_layers)]
+                if self.draft_cache_type_k is not None:
+                    args += ["-ctkd", self.draft_cache_type_k]
+                if self.draft_cache_type_v is not None:
+                    args += ["-ctvd", self.draft_cache_type_v]
+            if self.draft_max_tokens is not None and not spec.startswith("ngram-"):
+                args += ["--spec-draft-n-max", str(self.draft_max_tokens)]
         args += [
             "--host",
             self.host,
@@ -316,13 +455,34 @@ class LlamaServerConfig(WireModel):
             "host": self.host,
             "port": self.port,
             "gpu_layers": self.gpu_layers,
-            "cpu_moe": self.resolved_cpu_moe(),
+            "cpu_moe": self.resolved_cpu_moe() if self.n_cpu_moe is None else self.n_cpu_moe > 0,
+            "n_cpu_moe": self.n_cpu_moe,
             "context_size": self.context_size,
+            "batch_size": self.batch_size,
+            "ubatch_size": self.ubatch_size,
+            "threads": self.threads,
+            "threads_batch": self.threads_batch,
             "cache_type_k": self.cache_type_k,
             "cache_type_v": self.cache_type_v,
+            "kv_offload": self.kv_offload,
+            "rope_scaling": self.rope_scaling,
+            "rope_scale": self.rope_scale,
+            "rope_freq_base": self.rope_freq_base,
+            "yarn_orig_ctx": self.yarn_orig_ctx,
             "flash_attn": self.resolved_flash_attn(),
             "parallel": self.parallel,
             "no_mmap": self.no_mmap,
+            "enable_mmproj": bool(self.mmproj_path and self.enable_mmproj is not False),
+            "mmproj_path": (
+                str(Path(self.mmproj_path).expanduser())
+                if (self.mmproj_path and self.enable_mmproj is not False)
+                else None
+            ),
+            "vision_enabled": bool(self.mmproj_path and self.enable_mmproj is not False),
+            "spec_type": self.resolved_spec_type(),
+            "draft_model_path": (
+                str(Path(self.draft_model_path).expanduser()) if self.draft_model_path else None
+            ),
             "read_timeout_seconds": None,
             "command": self.build_command(),
         }
@@ -342,9 +502,24 @@ class LlamaServerStatus(WireModel):
     binary_path: str | None = None
     gpu_layers: int | None = None
     cpu_moe: bool | None = None
+    n_cpu_moe: int | None = None
     context_size: int | None = None
+    batch_size: int | None = None
+    ubatch_size: int | None = None
+    threads: int | None = None
+    threads_batch: int | None = None
     cache_type_k: str | None = None
     cache_type_v: str | None = None
+    kv_offload: bool | None = None
+    rope_scaling: str | None = None
+    rope_scale: float | None = None
+    rope_freq_base: float | None = None
+    yarn_orig_ctx: int | None = None
+    enable_mmproj: bool = False
+    mmproj_path: str | None = None
+    vision_enabled: bool = False
+    spec_type: str | None = None
+    draft_model_path: str | None = None
     last_error_code: str | None = None
     last_error_detail: str | None = None
     stderr_tail: list[str] = Field(default_factory=list)
@@ -365,9 +540,12 @@ class LlamaServerEngine:
         timeout: float | None = None,
         startup_timeout: float = 180.0,
         defaults=None,
+        model_policy=None,
     ):
         self.config: LlamaServerConfig | None = config
+        self._explicit_base_config: LlamaServerConfig | None = config
         self._defaults = defaults
+        self._model_policy = model_policy
         target_url = (
             url
             if url is not None
@@ -408,12 +586,78 @@ class LlamaServerEngine:
             raise TextError("model_required", 422)
         return cfg.build_command()
 
+    async def _available_vram_bytes(self) -> int | None:
+        with suppress(Exception):
+            gpu_list = await nvidia.devices()
+            if not gpu_list:
+                return None
+            entry = gpu_list[0]
+            free = entry.get("free_bytes")
+            total = entry.get("total_bytes")
+            if isinstance(free, int) and free >= 0:
+                if self.is_running:
+                    own_res = await self.resources()
+                    own_vram = own_res.vram_bytes or 0
+                    if own_vram > 0:
+                        free += own_vram
+                        if isinstance(total, int) and total > 0:
+                            free = min(total, free)
+                if free > 0:
+                    return free
+            if isinstance(total, int) and total > 0:
+                return int(total * 0.85)
+        return None
+
+    def _validate_auxiliary_model_path(
+        self,
+        raw_path: str,
+        *,
+        model_path: Path,
+        from_request: bool,
+    ) -> tuple[str, int]:
+        """Validate an auxiliary GGUF path (mmproj or draft model) against FilePolicy & symlinks."""
+        cleaned = raw_path.strip()
+        if not cleaned or "\x00" in cleaned:
+            raise TextError("invalid_path", 403, detail="Invalid auxiliary model path.")
+        cand = Path(cleaned).expanduser()
+        if cand.is_symlink() or ".." in cand.parts:
+            raise TextError("invalid_path", 403, detail="Refusing symlink auxiliary model path.")
+        if from_request:
+            if self._model_policy is not None:
+                with self._model_policy.open(cand, registered=True) as stream:
+                    size = os.fstat(stream.fileno()).st_size
+                return str(cand.resolve()), size
+            if not cand.is_file():
+                raise TextError("invalid_path", 403, detail="Auxiliary model file not found.")
+            resolved = cand.resolve()
+            model_dir = model_path.expanduser().resolve().parent
+            if not resolved.is_relative_to(model_dir):
+                raise TextError(
+                    "model_directory_unauthorized",
+                    403,
+                    detail="Auxiliary model must reside inside an authorized model directory.",
+                )
+            with suppress(OSError):
+                return str(resolved), resolved.stat().st_size
+            return str(resolved), 0
+        if not cand.is_file():
+            raise TextError("invalid_path", 403, detail="Configured auxiliary model not found.")
+        size = 0
+        with suppress(OSError):
+            size = cand.stat().st_size
+        return str(cand), size
+
     def build_config_for_load(
-        self, path: Path, parameters: GenerationParameters
+        self,
+        path: Path,
+        parameters: GenerationParameters,
+        *,
+        free_vram_bytes: int | None = None,
     ) -> LlamaServerConfig:
         """Build a ``LlamaServerConfig`` from a local GGUF path and UI generation parameters."""
         defaults = self._defaults
         base_cfg = self.config
+        explicit_base = self._explicit_base_config
         binary = None
         if defaults is not None:
             binary = defaults.llama_server_binary or defaults.llama_server
@@ -465,10 +709,276 @@ class LlamaServerEngine:
             if base_cfg is not None
             else None
         )
+
+        layout = inspect_gguf_layout(path) if path.is_file() else None
+        is_moe = is_moe_model(path)
+        has_engram = bool(layout and layout.get("embedding_length_per_layer_input"))
+        # Models with SSD-offloadable Engram tables (e.g., Qwen4-35B-A3B 10.7 GiB shard 2)
+        # must use mmap rather than --load-mode none so 32 GiB RAM hosts never thrash/OOM.
+        if has_engram and no_mmap:
+            no_mmap = False
+
+        # Resolve Vision projector (mmproj) toggle:
+        # - Large MoE models on <= 8.5 GiB VRAM default to Off/Fast (saving ~1.3 GiB VRAM).
+        # - Smaller dense VLMs (<= 9B) default to On when companion mmproj exists.
+        explicit_enable_mmproj = (
+            parameters.enable_mmproj
+            if parameters.enable_mmproj is not None
+            else defaults.llama_server_enable_mmproj
+            if defaults is not None and defaults.llama_server_enable_mmproj is not None
+            else explicit_base.enable_mmproj
+            if explicit_base is not None and explicit_base.enable_mmproj is not None
+            else None
+        )
+        if explicit_enable_mmproj is not None:
+            effective_enable_mmproj = bool(explicit_enable_mmproj)
+        elif parameters.mmproj_path:
+            effective_enable_mmproj = True
+        else:
+            effective_enable_mmproj = default_enable_mmproj_for_model(
+                path, layout=layout, free_vram_bytes=free_vram_bytes
+            )
+
+        mmproj_path: str | None = None
+        mmproj_size = 0
+        if effective_enable_mmproj:
+            mmproj_from_request = bool(parameters.mmproj_path)
+            mmproj_raw = (
+                parameters.mmproj_path
+                or (
+                    str(defaults.llama_server_mmproj)
+                    if defaults is not None and defaults.llama_server_mmproj is not None
+                    else None
+                )
+                or (explicit_base.mmproj_path if explicit_base is not None else None)
+            )
+            if not mmproj_raw and path.is_file():
+                discovered_mm = discover_companion_mmproj(path)
+                if discovered_mm is not None:
+                    mmproj_raw = str(discovered_mm)
+            if mmproj_raw:
+                if mmproj_from_request:
+                    mmproj_path, mmproj_size = self._validate_auxiliary_model_path(
+                        mmproj_raw, model_path=path, from_request=True
+                    )
+                else:
+                    cand_mm = Path(mmproj_raw).expanduser()
+                    if not cand_mm.is_symlink() and cand_mm.is_file():
+                        mmproj_path = str(cand_mm)
+                        with suppress(OSError):
+                            mmproj_size = cand_mm.stat().st_size
+
+        mmproj_offload = (
+            parameters.mmproj_offload
+            if parameters.mmproj_offload is not None
+            else defaults.llama_server_mmproj_offload
+            if defaults is not None
+            else base_cfg.mmproj_offload
+            if base_cfg is not None
+            else None
+        )
+
         mode = resolve_offload_mode(parameters)
-        if mode == "cpu" or parameters.device == "cpu":
+        is_cpu_only = mode == "cpu" or parameters.device == "cpu"
+
+        # Resolve speculative decoding:
+        # - For MoE models, "auto" selects zero-VRAM N-gram (Code) boost (ngram-mod) instead of
+        #   DFlash-2; DFlash-2, Built-in MTP, and Draft 0.8B remain explicitly selectable.
+        raw_spec = (
+            parameters.spec_type
+            if parameters.spec_type is not None
+            else defaults.llama_server_spec_type
+            if defaults is not None and defaults.llama_server_spec_type is not None
+            else explicit_base.spec_type
+            if explicit_base is not None and explicit_base.spec_type is not None
+            else "auto"
+        )
+        # On pure CPU mode, skip inherited "auto" speculative decoding unless requested.
+        if is_cpu_only and parameters.spec_type is None and not parameters.draft_model_path:
+            raw_spec = "none"
+        spec_type: SpecType | None = raw_spec  # type: ignore[assignment]
+        draft_from_request = bool(parameters.draft_model_path)
+        draft_raw = (
+            parameters.draft_model_path
+            or (
+                str(defaults.llama_server_draft_model)
+                if defaults is not None and defaults.llama_server_draft_model is not None
+                else None
+            )
+            or (explicit_base.draft_model_path if explicit_base is not None else None)
+        )
+        draft_model_path: str | None = None
+        draft_size = 0
+        if spec_type == "none":
+            draft_model_path = None
+        else:
+            if draft_raw:
+                if draft_from_request:
+                    draft_model_path, draft_size = self._validate_auxiliary_model_path(
+                        draft_raw, model_path=path, from_request=True
+                    )
+                    cand_draft = Path(draft_model_path)
+                else:
+                    cand_draft = Path(draft_raw).expanduser()
+                    if not cand_draft.is_symlink() and cand_draft.is_file():
+                        draft_model_path = str(cand_draft)
+                        with suppress(OSError):
+                            draft_size = cand_draft.stat().st_size
+                    else:
+                        draft_model_path = None
+                if draft_model_path and (not spec_type or spec_type == "auto"):
+                    spec_type = infer_draft_spec_type(cand_draft)  # type: ignore[assignment]
+            elif spec_type == "auto" and path.is_file():
+                if is_moe:
+                    spec_type = "ngram-mod"
+                elif layout and (layout.get("nextn_predict_layers") or 0) > 0:
+                    spec_type = "draft-mtp"
+                else:
+                    spec_type = None
+            elif spec_type in {"draft-dflash2", "draft-dflash"} and path.is_file():
+                companion = discover_companion_draft(path)
+                if companion is not None and companion[1] in {"draft-dflash2", "draft-dflash"}:
+                    draft_model_path = str(companion[0])
+                    spec_type = companion[1]  # type: ignore[assignment]
+                    with suppress(OSError):
+                        draft_size = companion[0].stat().st_size
+                else:
+                    logger.warning(
+                        "Requested %s for %s, but no matching companion DFlash GGUF was found; "
+                        "falling back to standard decoding.",
+                        spec_type,
+                        path.name,
+                    )
+                    spec_type = None
+            elif spec_type == "draft-mtp" and path.is_file():
+                has_builtin_mtp = bool(layout and (layout.get("nextn_predict_layers") or 0) > 0)
+                if not has_builtin_mtp:
+                    companion = discover_companion_draft(path)
+                    if companion is not None and companion[1] == "draft-mtp":
+                        draft_model_path = str(companion[0])
+                        with suppress(OSError):
+                            draft_size = companion[0].stat().st_size
+                    else:
+                        logger.warning(
+                            "Requested draft-mtp for %s, but model has no built-in MTP or "
+                            "companion MTP head; falling back to standard decoding.",
+                            path.name,
+                        )
+                        spec_type = None
+            elif spec_type == "draft-simple" and path.is_file():
+                small_draft = discover_companion_small_draft(path)
+                if small_draft is not None:
+                    draft_model_path = str(small_draft)
+                    with suppress(OSError):
+                        draft_size = small_draft.stat().st_size
+                else:
+                    logger.warning(
+                        "Requested draft-simple for %s without draft_model_path and no small "
+                        "draft GGUF found; falling back to standard decoding.",
+                        path.name,
+                    )
+                    spec_type = None
+
+        p_phys, p_logical, _ = detect_p_core_topology()
+        cache_type_k = parameters.cache_type_k
+        cache_type_v = parameters.cache_type_v
+        kv_offload: bool | None = (
+            parameters.kv_offload
+            if parameters.kv_offload is not None
+            else defaults.llama_server_kv_offload
+            if defaults is not None and defaults.llama_server_kv_offload is not None
+            else explicit_base.kv_offload
+            if explicit_base is not None and explicit_base.kv_offload is not None
+            else None
+        )
+        explicit_batch_size = (
+            parameters.batch_size
+            if parameters.batch_size is not None
+            else defaults.llama_server_batch_size
+            if defaults is not None and defaults.llama_server_batch_size is not None
+            else base_cfg.batch_size
+            if base_cfg is not None and base_cfg.batch_size is not None
+            else None
+        )
+        explicit_ubatch_size = (
+            parameters.ubatch_size
+            if parameters.ubatch_size is not None
+            else defaults.llama_server_ubatch_size
+            if defaults is not None and defaults.llama_server_ubatch_size is not None
+            else base_cfg.ubatch_size
+            if base_cfg is not None and base_cfg.ubatch_size is not None
+            else None
+        )
+
+        # Resolve automatic RoPE / YaRN scaling when extending beyond native training context.
+        raw_rope_scaling = (
+            parameters.rope_scaling
+            if parameters.rope_scaling is not None
+            else defaults.llama_server_rope_scaling
+            if defaults is not None and defaults.llama_server_rope_scaling is not None
+            else explicit_base.rope_scaling
+            if explicit_base is not None and explicit_base.rope_scaling is not None
+            else None
+        )
+        raw_rope_scale = (
+            parameters.rope_scale
+            if parameters.rope_scale is not None
+            else defaults.llama_server_rope_scale
+            if defaults is not None and defaults.llama_server_rope_scale is not None
+            else explicit_base.rope_scale
+            if explicit_base is not None and explicit_base.rope_scale is not None
+            else None
+        )
+        raw_rope_freq_base = (
+            parameters.rope_freq_base
+            if parameters.rope_freq_base is not None
+            else defaults.llama_server_rope_freq_base
+            if defaults is not None and defaults.llama_server_rope_freq_base is not None
+            else explicit_base.rope_freq_base
+            if explicit_base is not None and explicit_base.rope_freq_base is not None
+            else None
+        )
+        raw_yarn_orig_ctx = (
+            parameters.yarn_orig_ctx
+            if parameters.yarn_orig_ctx is not None
+            else defaults.llama_server_yarn_orig_ctx
+            if defaults is not None and defaults.llama_server_yarn_orig_ctx is not None
+            else explicit_base.yarn_orig_ctx
+            if explicit_base is not None and explicit_base.yarn_orig_ctx is not None
+            else None
+        )
+        native_ctx = layout.get("context_length") if layout else None
+        rope_scaling, rope_scale, rope_freq_base, yarn_orig_ctx = resolve_rope_yarn_params(
+            parameters.context_size,
+            native_ctx,
+            rope_scaling=raw_rope_scaling,
+            rope_scale=raw_rope_scale,
+            rope_freq_base=raw_rope_freq_base,
+            yarn_orig_ctx=raw_yarn_orig_ctx,
+        )
+
+        if is_cpu_only:
             gpu_layers = 0
             cpu_moe: bool | None = False
+            n_cpu_moe: int | None = None
+            draft_gpu_layers = 0 if draft_model_path else None
+            rec_batch, rec_ubatch = recommended_batch_sizes(parameters.context_size, is_moe=is_moe)
+            batch_size = (
+                explicit_batch_size
+                if explicit_batch_size is not None
+                else (rec_batch if parameters.context_size >= 65_536 else None)
+            )
+            ubatch_size = (
+                explicit_ubatch_size
+                if explicit_ubatch_size is not None
+                else (rec_ubatch if parameters.context_size >= 65_536 else None)
+            )
+            threads = parameters.threads or (
+                defaults.llama_server_threads if defaults is not None else None
+            )
+            threads_batch = parameters.threads_batch or (
+                defaults.llama_server_threads_batch if defaults is not None else None
+            )
         else:
             gpu_layers = (
                 DEFAULT_LLAMA_SERVER_GPU_LAYERS
@@ -476,6 +986,166 @@ class LlamaServerEngine:
                 else parameters.gpu_layers
             )
             cpu_moe = default_cpu_moe
+            tight_gpu = free_vram_bytes is None or free_vram_bytes <= 12 * 1024**3
+            tight_8gb_gpu = (
+                free_vram_bytes is not None and free_vram_bytes <= int(8.5 * 1024**3)
+            ) or (
+                free_vram_bytes is None
+                and (
+                    base_cfg.vram_budget_bytes
+                    if base_cfg is not None
+                    else DEFAULT_LLAMA_SERVER_VRAM_BUDGET_BYTES
+                )
+                <= int(8.5 * 1024**3)
+            )
+
+            # Avoid VRAM-heavy separate draft models at >=128K on <=8 GB VRAM GPUs
+            # unless the caller explicitly forced a draft spec_type.
+            if (
+                parameters.context_size >= 131_072
+                and tight_8gb_gpu
+                and draft_model_path is not None
+                and parameters.spec_type in {None, "auto"}
+            ):
+                logger.info(
+                    "Disabling VRAM-resident draft model %s at n_ctx=%d on <=8 GB GPU; "
+                    "using %s instead.",
+                    draft_model_path,
+                    parameters.context_size,
+                    "ngram-mod" if is_moe else "standard decoding",
+                )
+                draft_model_path = None
+                draft_size = 0
+                spec_type = "ngram-mod" if is_moe else None
+
+            # Auto KV quantization on <=12 GB GPUs when caller left default f16:
+            # - At >=64K context, use q4_0 (72% KV savings, requires -fa on).
+            # - For MoE models <64K, keep q8_0 balance.
+            if cache_type_k == "f16" and cache_type_v == "f16" and tight_gpu:
+                if parameters.context_size >= 65_536:
+                    cache_type_k = "q4_0"
+                    cache_type_v = "q4_0"
+                elif is_moe and layout is not None:
+                    cache_type_k = "q8_0"
+                    cache_type_v = "q8_0"
+
+            # Force Flash Attention on for >=32K contexts or any quantized V cache
+            # unless the caller explicitly opted out (flash_attention=False).
+            if (parameters.context_size >= 32_768 or cache_type_v != "f16") and (
+                parameters.flash_attention is not False
+            ):
+                flash_attn = "on"
+
+            # Auto-offload KV cache to system RAM (--no-kv-offload) when GPU KV alone
+            # would consume >45% of free VRAM (e.g., dense models at 128K-256K on 8 GB GPU).
+            if (
+                kv_offload is None
+                and layout is not None
+                and free_vram_bytes is not None
+                and free_vram_bytes > 0
+            ):
+                est_kv = estimate_kv_cache_bytes(
+                    layout,
+                    parameters.context_size,
+                    cache_type_k=cache_type_k,
+                    cache_type_v=cache_type_v,
+                )
+                if est_kv > int(free_vram_bytes * 0.45):
+                    kv_offload = False
+
+            draft_gpu_layers = (
+                parameters.draft_gpu_layers
+                if parameters.draft_gpu_layers is not None
+                else defaults.llama_server_draft_gpu_layers
+                if defaults is not None and defaults.llama_server_draft_gpu_layers is not None
+                else base_cfg.draft_gpu_layers
+                if base_cfg is not None and base_cfg.draft_gpu_layers is not None
+                else (99 if draft_model_path else None)
+            )
+            n_cpu_moe = (
+                parameters.n_cpu_moe
+                if parameters.n_cpu_moe is not None
+                else defaults.llama_server_n_cpu_moe
+                if defaults is not None and defaults.llama_server_n_cpu_moe is not None
+                else explicit_base.n_cpu_moe
+                if explicit_base is not None and explicit_base.n_cpu_moe is not None
+                else None
+            )
+            if n_cpu_moe is None and is_moe and cpu_moe is not False and layout is not None:
+                vram_for_est = free_vram_bytes
+                if vram_for_est is not None and vram_for_est > 0:
+                    est_ncmoe, _ = estimate_moe_cpu_layers(
+                        layout,
+                        free_vram_bytes=vram_for_est,
+                        context_size=parameters.context_size,
+                        cache_type_k=cache_type_k,
+                        cache_type_v=cache_type_v,
+                        kv_offload=kv_offload is not False,
+                        mmproj_size_bytes=(
+                            mmproj_size
+                            if (effective_enable_mmproj and mmproj_offload is not False)
+                            else 0
+                        ),
+                        draft_size_bytes=draft_size if (draft_gpu_layers or 0) > 0 else 0,
+                        spec_type=spec_type if spec_type not in {None, "none"} else None,
+                    )
+                    n_cpu_moe = est_ncmoe
+
+            rec_batch, rec_ubatch = recommended_batch_sizes(parameters.context_size, is_moe=is_moe)
+            batch_size = (
+                explicit_batch_size
+                if explicit_batch_size is not None
+                else (rec_batch if parameters.context_size >= 65_536 else None)
+            )
+            ubatch_size = (
+                explicit_ubatch_size
+                if explicit_ubatch_size is not None
+                else (
+                    rec_ubatch
+                    if parameters.context_size >= 65_536
+                    else (DEFAULT_MOE_UBATCH_SIZE if is_moe and path.is_file() else None)
+                )
+            )
+            if batch_size is not None and ubatch_size is not None and ubatch_size > batch_size:
+                ubatch_size = batch_size
+            threads = (
+                parameters.threads
+                if parameters.threads is not None
+                else defaults.llama_server_threads
+                if defaults is not None and defaults.llama_server_threads is not None
+                else base_cfg.threads
+                if base_cfg is not None and base_cfg.threads is not None
+                else (p_phys if is_moe and path.is_file() else None)
+            )
+            threads_batch = (
+                parameters.threads_batch
+                if parameters.threads_batch is not None
+                else defaults.llama_server_threads_batch
+                if defaults is not None and defaults.llama_server_threads_batch is not None
+                else base_cfg.threads_batch
+                if base_cfg is not None and base_cfg.threads_batch is not None
+                else (p_logical if is_moe and path.is_file() and p_logical > p_phys else None)
+            )
+
+        draft_max_tokens = (
+            parameters.draft_max_tokens
+            if parameters.draft_max_tokens is not None
+            else defaults.llama_server_draft_max_tokens
+            if defaults is not None and defaults.llama_server_draft_max_tokens is not None
+            else base_cfg.draft_max_tokens
+            if base_cfg is not None and base_cfg.draft_max_tokens is not None
+            else (
+                5
+                if spec_type == "draft-simple" and draft_model_path
+                else 3
+                if spec_type == "draft-mtp"
+                else None
+            )
+        )
+        ngram_min = DEFAULT_NGRAM_MIN_TOKENS if spec_type == "ngram-mod" else None
+        ngram_max = DEFAULT_NGRAM_MAX_TOKENS if spec_type == "ngram-mod" else None
+        ngram_match = DEFAULT_NGRAM_MATCH_LENGTH if spec_type == "ngram-mod" else None
+
         return LlamaServerConfig(
             model_path=str(path),
             binary_path=str(binary) if binary is not None else None,
@@ -483,22 +1153,162 @@ class LlamaServerEngine:
             port=port,
             gpu_layers=gpu_layers,
             cpu_moe=cpu_moe,
+            n_cpu_moe=n_cpu_moe,
             context_size=parameters.context_size,
-            cache_type_k=parameters.cache_type_k,
-            cache_type_v=parameters.cache_type_v,
+            batch_size=batch_size,
+            ubatch_size=ubatch_size,
+            cache_type_k=cache_type_k,
+            cache_type_v=cache_type_v,
+            kv_offload=kv_offload,
+            rope_scaling=rope_scaling,
+            rope_scale=rope_scale,
+            rope_freq_base=rope_freq_base,
+            yarn_orig_ctx=yarn_orig_ctx,
             flash_attn=flash_attn,
-            threads=parameters.threads,
+            threads=threads,
+            threads_batch=threads_batch,
             parallel=parallel,
             no_mmap=no_mmap,
+            enable_mmproj=effective_enable_mmproj,
+            mmproj_path=mmproj_path,
+            mmproj_offload=mmproj_offload,
+            draft_model_path=draft_model_path,
+            spec_type=spec_type,
+            draft_gpu_layers=draft_gpu_layers,
+            draft_max_tokens=draft_max_tokens,
+            ngram_min_tokens=ngram_min,
+            ngram_max_tokens=ngram_max,
+            ngram_match_length=ngram_match,
         )
 
     async def load(
         self, path: Path, parameters: GenerationParameters, file_descriptor=None
     ) -> BackendInfo:
         """Load or reload a local GGUF model in the managed ``llama-server`` process."""
-        cfg = self.build_config_for_load(path, parameters)
-        info = await self.start(cfg)
         mode = resolve_offload_mode(parameters)
+        free_vram = None
+        if mode != "cpu" and parameters.device != "cpu":
+            free_vram = await self._available_vram_bytes()
+        cfg = self.build_config_for_load(path, parameters, free_vram_bytes=free_vram)
+        layout = inspect_gguf_layout(path) if path.is_file() else None
+        block_count = int(layout["block_count"]) if layout and layout.get("block_count") else None
+
+        # Bounded CUDA OOM stepdown & unsupported-flag fallback on tight VRAM GPUs / older binaries.
+        oom_step = 0
+        while True:
+            try:
+                info = await self.start(cfg)
+                break
+            except TextError as exc:
+                if (
+                    exc.code == "model_load_failed"
+                    and cfg.resolved_spec_type() == "ngram-mod"
+                    and is_invalid_argument_log(self._last_startup_log)
+                ):
+                    logger.warning(
+                        "llama-server does not support ngram-mod flags; falling back to "
+                        "standard decoding."
+                    )
+                    cfg = cfg.model_copy(
+                        update={
+                            "spec_type": "none",
+                            "ngram_min_tokens": None,
+                            "ngram_max_tokens": None,
+                            "ngram_match_length": None,
+                        }
+                    )
+                    continue
+                if exc.code != "out_of_memory" or cfg.gpu_layers == 0 or oom_step >= 7:
+                    raise
+                oom_step += 1
+                if cfg.n_cpu_moe is not None:
+                    if block_count and cfg.n_cpu_moe + 2 < block_count:
+                        cfg = cfg.model_copy(update={"n_cpu_moe": cfg.n_cpu_moe + 2})
+                    else:
+                        cfg = cfg.model_copy(update={"n_cpu_moe": None, "cpu_moe": True})
+                    logger.warning(
+                        "llama-server CUDA OOM (step %d); stepping down MoE GPU offload "
+                        "-> n_cpu_moe=%s cpu_moe=%s",
+                        oom_step,
+                        cfg.n_cpu_moe,
+                        cfg.cpu_moe,
+                    )
+                    continue
+                if cfg.mmproj_path and cfg.mmproj_offload is not False:
+                    cfg = cfg.model_copy(update={"mmproj_offload": False})
+                    logger.warning(
+                        "llama-server CUDA OOM (step %d); disabling mmproj GPU offload", oom_step
+                    )
+                    continue
+                if cfg.cache_type_k == "f16" or cfg.cache_type_v == "f16":
+                    cfg = cfg.model_copy(
+                        update={
+                            "cache_type_k": "q8_0",
+                            "cache_type_v": "q8_0",
+                            "flash_attn": "on",
+                        }
+                    )
+                    logger.warning(
+                        "llama-server CUDA OOM (step %d); quantizing KV cache to q8_0 (-fa on)",
+                        oom_step,
+                    )
+                    continue
+                if cfg.cache_type_k not in {"q4_0", "iq4_nl"} or cfg.cache_type_v not in {
+                    "q4_0",
+                    "iq4_nl",
+                }:
+                    cfg = cfg.model_copy(
+                        update={
+                            "cache_type_k": "q4_0",
+                            "cache_type_v": "q4_0",
+                            "flash_attn": "on",
+                        }
+                    )
+                    logger.warning(
+                        "llama-server CUDA OOM (step %d); quantizing KV cache to q4_0 (-fa on)",
+                        oom_step,
+                    )
+                    continue
+                if cfg.kv_offload is not False:
+                    smaller_ubatch = min(cfg.ubatch_size or 128, 128)
+                    smaller_batch = min(cfg.batch_size or 512, 512)
+                    cfg = cfg.model_copy(
+                        update={
+                            "kv_offload": False,
+                            "ubatch_size": smaller_ubatch,
+                            "batch_size": max(smaller_ubatch, smaller_batch),
+                        }
+                    )
+                    logger.warning(
+                        "llama-server CUDA OOM (step %d); offloading KV cache to CPU RAM "
+                        "(--no-kv-offload -b %d -ub %d)",
+                        oom_step,
+                        cfg.batch_size,
+                        cfg.ubatch_size,
+                    )
+                    continue
+                if cfg.draft_model_path and cfg.draft_gpu_layers != 0:
+                    cfg = cfg.model_copy(update={"draft_gpu_layers": 0})
+                    logger.warning(
+                        "llama-server CUDA OOM (step %d); moving draft model to CPU", oom_step
+                    )
+                    continue
+                if cfg.resolved_spec_type() is not None:
+                    cfg = cfg.model_copy(
+                        update={
+                            "spec_type": "none",
+                            "draft_model_path": None,
+                            "draft_gpu_layers": None,
+                        }
+                    )
+                    logger.warning(
+                        "llama-server CUDA OOM (step %d); falling back to standard decoding "
+                        "(disabling speculative decoding)",
+                        oom_step,
+                    )
+                    continue
+                raise
+
         self.model = str(path)
         self.offload_mode = mode
         if cfg.gpu_layers == 0:
@@ -506,7 +1316,12 @@ class LlamaServerEngine:
             self.offload_reason = "cpu_mode"
         else:
             self.execution_device = "CUDA0"
-            self.offload_reason = "cpu_moe" if cfg.resolved_cpu_moe() else "gpu_offload"
+            if cfg.n_cpu_moe is not None and cfg.n_cpu_moe > 0:
+                self.offload_reason = f"n_cpu_moe={cfg.n_cpu_moe}"
+            elif cfg.resolved_cpu_moe():
+                self.offload_reason = "cpu_moe"
+            else:
+                self.offload_reason = "gpu_offload"
         return info
 
     def _guarded_command(self, executable: Path, *arguments: str) -> list[str]:
@@ -577,6 +1392,14 @@ class LlamaServerEngine:
                 self.base_url, self.endpoint_url = new_base, new_endpoint
 
             args = cfg.to_server_args()
+            _, _, p_core_cpus = detect_p_core_topology()
+
+            def _pin_p_cores() -> None:
+                if p_core_cpus and hasattr(os, "sched_setaffinity"):
+                    with suppress(OSError, ValueError):
+                        os.sched_setaffinity(0, set(p_core_cpus))
+
+            preexec = _pin_p_cores if (p_core_cpus and hasattr(os, "sched_setaffinity")) else None
             try:
                 self._last_startup_log = ""
                 self._log = tempfile.TemporaryFile()
@@ -585,6 +1408,7 @@ class LlamaServerEngine:
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=self._log,
                     start_new_session=True,
+                    preexec_fn=preexec,
                 )
                 async with asyncio.timeout(self.startup_timeout):
                     while self.process.returncode is None:
@@ -707,10 +1531,29 @@ class LlamaServerEngine:
             model_path=cfg.model_path if cfg else None,
             binary_path=str(cfg.resolved_binary()) if cfg else None,
             gpu_layers=cfg.gpu_layers if cfg else None,
-            cpu_moe=cfg.resolved_cpu_moe() if cfg else None,
+            cpu_moe=(
+                (cfg.n_cpu_moe > 0 if cfg.n_cpu_moe is not None else cfg.resolved_cpu_moe())
+                if cfg
+                else None
+            ),
+            n_cpu_moe=cfg.n_cpu_moe if cfg else None,
             context_size=cfg.context_size if cfg else None,
+            batch_size=cfg.batch_size if cfg else None,
+            ubatch_size=cfg.ubatch_size if cfg else None,
+            threads=cfg.threads if cfg else None,
+            threads_batch=cfg.threads_batch if cfg else None,
             cache_type_k=cfg.cache_type_k if cfg else None,
             cache_type_v=cfg.cache_type_v if cfg else None,
+            kv_offload=cfg.kv_offload if cfg else None,
+            rope_scaling=cfg.rope_scaling if cfg else None,
+            rope_scale=cfg.rope_scale if cfg else None,
+            rope_freq_base=cfg.rope_freq_base if cfg else None,
+            yarn_orig_ctx=cfg.yarn_orig_ctx if cfg else None,
+            enable_mmproj=bool(cfg and cfg.mmproj_path and cfg.enable_mmproj is not False),
+            mmproj_path=(cfg.mmproj_path if (cfg and cfg.enable_mmproj is not False) else None),
+            vision_enabled=bool(cfg and cfg.mmproj_path and cfg.enable_mmproj is not False),
+            spec_type=cfg.resolved_spec_type() if cfg else None,
+            draft_model_path=cfg.draft_model_path if cfg else None,
             last_error_code=self.last_error_code,
             last_error_detail=self.last_error_detail,
             stderr_tail=self.recent_stderr_lines(15),
@@ -718,7 +1561,11 @@ class LlamaServerEngine:
         )
 
     async def capabilities(self, model: str) -> list[str]:
-        return ["text-generation", "tool-calling"]
+        caps = ["text-generation", "tool-calling"]
+        cfg = self._active_config or self.config
+        if cfg is not None and cfg.mmproj_path and cfg.enable_mmproj is not False:
+            caps.append("vision-input")
+        return caps
 
     async def models(self) -> list[EngineModel]:
         from omnicore.text.engines import engine_error
@@ -919,7 +1766,7 @@ class LlamaServerEngine:
         """Cancel active streams without tearing down the persistent managed server."""
         await self.cancel()
 
-    async def _terminate_process(self) -> None:
+    async def _terminate_process(self) -> list[int]:
         await self.cancel()
         process, self.process = self.process, None
         self._active_config = None
@@ -929,23 +1776,58 @@ class LlamaServerEngine:
         self.total_layers = None
         self.offload_mode = None
         self.offload_reason = None
-        if process and process.returncode is None:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(process.wait(), 5)
-            except TimeoutError:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+        terminated_pids: list[int] = []
+        if process is not None:
+            pgid: int | None = None
+            with suppress(ProcessLookupError, OSError):
+                pgid = os.getpgid(process.pid)
+            if pgid is not None:
+                proc_root = Path("/proc")
+                if proc_root.is_dir():
+                    for entry in proc_root.iterdir():
+                        if not entry.name.isdigit():
+                            continue
+                        pid = int(entry.name)
+                        with suppress(OSError, ProcessLookupError):
+                            if os.getpgid(pid) == pgid:
+                                terminated_pids.append(pid)
+            if isinstance(process.pid, int) and process.pid not in terminated_pids:
+                terminated_pids.append(process.pid)
+            if process.returncode is None:
+                signaled = False
+                if pgid is not None:
+                    with suppress(ProcessLookupError, OSError):
+                        os.killpg(pgid, signal.SIGTERM)
+                        signaled = True
+                if not signaled:
+                    with suppress(ProcessLookupError, OSError):
+                        process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                except TimeoutError:
+                    killed = False
+                    if pgid is not None:
+                        with suppress(ProcessLookupError, OSError):
+                            os.killpg(pgid, signal.SIGKILL)
+                            killed = True
+                    if not killed:
+                        with suppress(ProcessLookupError, OSError):
+                            process.kill()
+                    with suppress(TimeoutError, OSError):
+                        await asyncio.wait_for(process.wait(), timeout=3.0)
+            else:
+                with suppress(Exception):
+                    await process.wait()
         if self._log:
-            self._log.close()
+            with suppress(OSError):
+                self._log.close()
             self._log = None
+        return list(dict.fromkeys(terminated_pids))
 
-    async def stop_process(self) -> None:
+    async def stop_process(self) -> list[int]:
         """Stop the managed ``llama-server`` subprocess while keeping the HTTP client open."""
         async with self._lock:
-            await self._terminate_process()
+            return await self._terminate_process()
 
     async def resources(self) -> ResourceUsage:
         ram = None

@@ -70,6 +70,7 @@ class TextStore:
                 version = row[0] if row else 0
                 if version == 5 and len(TEXT_MIGRATIONS) == 3:
                     self._validate_v5(connection)
+                    self._ensure_summary_table(connection)
                     connection.commit()
                     return
                 if version > len(TEXT_MIGRATIONS):
@@ -78,6 +79,7 @@ class TextStore:
                     for statement in TEXT_MIGRATIONS[index].split(";"):
                         if statement.strip():
                             connection.execute(statement)
+                self._ensure_summary_table(connection)
                 connection.execute(
                     "INSERT INTO text_schema VALUES(1,?) "
                     "ON CONFLICT(id) DO UPDATE SET version=excluded.version",
@@ -341,6 +343,82 @@ class TextStore:
         if row is None:
             raise TextError("not_found", 404)
         return json.loads(row[0])
+
+    @staticmethod
+    def _ensure_summary_table(connection) -> None:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversation_summaries (
+                conversation_id TEXT PRIMARY KEY
+                    REFERENCES text_conversations(id) ON DELETE CASCADE,
+                context_summary TEXT NOT NULL,
+                summary_upto_message_id TEXT NOT NULL,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+    def get_conversation_summary(self, conversation_id: str) -> dict | None:
+        with self.db.connect() as connection:
+            row = connection.execute(
+                "SELECT context_summary, summary_upto_message_id, message_count, updated_at "
+                "FROM conversation_summaries WHERE conversation_id=?",
+                (conversation_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "context_summary": row[0],
+            "summary_upto_message_id": row[1],
+            "message_count": int(row[2] or 0),
+            "updated_at": row[3],
+        }
+
+    def save_conversation_summary(
+        self,
+        conversation_id: str,
+        context_summary: str,
+        summary_upto_message_id: str,
+        *,
+        message_count: int = 0,
+    ) -> dict:
+        now = timestamp()
+        with self.db.connect() as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                INSERT INTO conversation_summaries(
+                    conversation_id, context_summary, summary_upto_message_id,
+                    message_count, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(conversation_id) DO UPDATE SET
+                    context_summary=excluded.context_summary,
+                    summary_upto_message_id=excluded.summary_upto_message_id,
+                    message_count=excluded.message_count,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    conversation_id,
+                    context_summary,
+                    summary_upto_message_id,
+                    int(message_count),
+                    now,
+                ),
+            )
+        return {
+            "context_summary": context_summary,
+            "summary_upto_message_id": summary_upto_message_id,
+            "message_count": int(message_count),
+            "updated_at": now,
+        }
+
+    def clear_conversation_summary(self, conversation_id: str) -> None:
+        with self.db.connect() as connection, connection:
+            connection.execute(
+                "DELETE FROM conversation_summaries WHERE conversation_id=?",
+                (conversation_id,),
+            )
 
     def jobs(self, kind: str):
         with self.db.connect() as connection:

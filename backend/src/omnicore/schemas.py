@@ -103,6 +103,8 @@ class ServerEvent(WireModel):
         "video.updated",
         "audio.updated",
         "vram.updated",
+        "artifact_updated",
+        "context_compacted",
     ]
     settings: Preferences | None = None
     error: ErrorDetail | None = None

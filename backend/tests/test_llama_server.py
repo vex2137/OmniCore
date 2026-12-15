@@ -1110,3 +1110,840 @@ def test_llama_server_multimodal_images_and_unsupported_error():
         await engine.stop()
 
     asyncio.run(exercise())
+
+
+def test_companion_mmproj_and_draft_discovery_and_aux_filtering(tmp_path):
+    from omnicore.text.gguf import (
+        discover_companion_draft,
+        discover_companion_mmproj,
+        infer_draft_spec_type,
+        is_auxiliary_gguf,
+    )
+    from omnicore.text.offload import (
+        detect_p_core_count,
+        detect_p_core_topology,
+        estimate_moe_cpu_layers,
+    )
+
+    def pack_str(s: str) -> bytes:
+        raw = s.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    # Main Qwen4-35B-A3B model (embedding_length=2048, Engram + MTP + 256 experts)
+    main = _write_test_gguf(
+        tmp_path / "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+        [
+            ("general.architecture", 8, pack_str("qwen4exp")),
+            ("general.name", 8, pack_str("Qwen4-35B-A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("qwen4exp.block_count", 4, struct.pack("<I", 41)),
+            ("qwen4exp.embedding_length", 4, struct.pack("<I", 2048)),
+            ("qwen4exp.embedding_length_per_layer_input", 4, struct.pack("<I", 128)),
+            ("qwen4exp.expert_count", 4, struct.pack("<I", 256)),
+            ("qwen4exp.expert_used_count", 4, struct.pack("<I", 8)),
+            ("qwen4exp.attention.head_count_kv", 4, struct.pack("<I", 2)),
+            ("qwen4exp.attention.key_length", 4, struct.pack("<I", 256)),
+            ("qwen4exp.full_attention_interval", 4, struct.pack("<I", 4)),
+            ("qwen4exp.nextn_predict_layers", 4, struct.pack("<I", 1)),
+            ("split.count", 4, struct.pack("<I", 2)),
+            ("split.no", 4, struct.pack("<I", 0)),
+        ],
+    )
+    (tmp_path / "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
+
+    # Mismatched 2560-dim mmproj must be rejected
+    _write_test_gguf(
+        tmp_path / "mmproj-Qwen4-WrongDim-BF16.gguf",
+        [
+            ("general.architecture", 8, pack_str("clip")),
+            ("general.type", 8, pack_str("mmproj")),
+            ("general.name", 8, pack_str("Qwen4-35B-A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("clip.has_vision_encoder", 7, struct.pack("<?", True)),
+            ("clip.vision.projection_dim", 4, struct.pack("<I", 2560)),
+        ],
+    )
+    # Matching 2048-dim mmproj must be selected
+    good_mm = _write_test_gguf(
+        tmp_path / "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        [
+            ("general.architecture", 8, pack_str("clip")),
+            ("general.type", 8, pack_str("mmproj")),
+            ("general.name", 8, pack_str("Qwen4-35B-A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("clip.has_vision_encoder", 7, struct.pack("<?", True)),
+            ("clip.vision.projection_dim", 4, struct.pack("<I", 2048)),
+        ],
+    )
+    # Companion DFlash-2 draft model
+    dflash = _write_test_gguf(
+        tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf",
+        [
+            ("general.architecture", 8, pack_str("dflash")),
+            ("general.name", 8, pack_str("Df2_Hf")),
+            ("general.base_model.0.name", 8, pack_str("Qwen4 35B A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("dflash.embedding_length", 4, struct.pack("<I", 2048)),
+            ("dflash.selector_rank", 4, struct.pack("<I", 256)),
+        ],
+    )
+    # Standalone small LLM draft model
+    small_llm = _write_test_gguf(
+        tmp_path / "Qwen3.5-0.8B-Q8_0.gguf",
+        [
+            ("general.architecture", 8, pack_str("qwen35")),
+            ("general.name", 8, pack_str("Qwen3.5-0.8B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("qwen35.embedding_length", 4, struct.pack("<I", 1024)),
+        ],
+    )
+
+    assert is_auxiliary_gguf(good_mm) is True
+    assert is_auxiliary_gguf(dflash) is True
+    assert is_auxiliary_gguf(small_llm) is False
+    assert is_auxiliary_gguf(main) is False
+
+    assert discover_companion_mmproj(main) == good_mm
+    assert discover_companion_draft(main) == (dflash, "draft-dflash2")
+    assert infer_draft_spec_type(dflash) == "draft-dflash2"
+    assert infer_draft_spec_type(small_llm) == "draft-simple"
+    assert detect_p_core_count() >= 1
+    p_phys, p_logical, p_cpus = detect_p_core_topology()
+    assert p_phys >= 1 and p_logical >= p_phys
+    assert isinstance(p_cpus, list)
+
+    # Calibrated 8 GB VRAM MoE offload estimation packs GPU MoE layers tightly without mmproj,
+    # and accounts for mmproj + dflash2 when enabled.
+    layout = {
+        "file_size_bytes": 33 * 1024**3,
+        "shard1_size_bytes": 22 * 1024**3,
+        "architecture": "qwen4exp",
+        "block_count": 41,
+        "full_attention_interval": 4,
+        "head_count_kv": 2,
+        "key_length": 256,
+        "value_length": 256,
+        "embedding_length": 2048,
+        "embedding_length_per_layer_input": 128,
+        "expert_count": 256,
+    }
+    ncmoe_fast, reason_fast = estimate_moe_cpu_layers(
+        layout,
+        free_vram_bytes=int(7.1 * 1024**3),
+        context_size=16384,
+        cache_type_k="q8_0",
+        cache_type_v="q8_0",
+        mmproj_size_bytes=0,
+        draft_size_bytes=0,
+        spec_type="ngram-mod",
+    )
+    assert ncmoe_fast is not None and 30 <= ncmoe_fast <= 37
+    assert reason_fast == "moe_partial_gpu_offload"
+
+    ncmoe_vision, reason_vision = estimate_moe_cpu_layers(
+        layout,
+        free_vram_bytes=int(7.1 * 1024**3),
+        context_size=8192,
+        cache_type_k="q8_0",
+        cache_type_v="q8_0",
+        mmproj_size_bytes=int(0.84 * 1024**3),
+        draft_size_bytes=int(0.40 * 1024**3),
+        spec_type="draft-dflash2",
+    )
+    assert ncmoe_vision is not None and 34 <= ncmoe_vision <= 40
+    assert ncmoe_vision > ncmoe_fast
+    assert reason_vision == "moe_partial_gpu_offload"
+
+    # build_config_for_load defaults large MoE on <=8.5 GiB VRAM to Fast (no mmproj, ngram-mod),
+    # while explicit enable_mmproj=True + spec_type="draft-dflash2" wires mmproj & DFlash-2.
+    engine = LlamaServerEngine()
+    cfg_fast = engine.build_config_for_load(
+        main,
+        GenerationParameters(
+            device="auto",
+            gpu_offload_mode="auto",
+            gpu_layers=99,
+            context_size=16384,
+            spec_type="auto",
+        ),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg_fast.no_mmap is False  # Engram detected -> mmap enabled
+    assert cfg_fast.enable_mmproj is False
+    assert cfg_fast.mmproj_path is None
+    assert cfg_fast.resolved_spec_type() == "ngram-mod"
+    assert cfg_fast.draft_model_path is None
+    assert cfg_fast.ubatch_size == 256
+    assert cfg_fast.cache_type_k == "q8_0" and cfg_fast.cache_type_v == "q8_0"
+    assert cfg_fast.threads == p_phys
+    if p_logical > p_phys:
+        assert cfg_fast.threads_batch == p_logical
+    args_fast = cfg_fast.to_server_args()
+    assert "--load-mode" not in args_fast
+    assert "--mmproj" not in args_fast
+    assert "--spec-type" in args_fast and "ngram-mod" in args_fast
+    assert "--spec-ngram-mod-n-min" in args_fast and "4" in args_fast
+    assert "--spec-ngram-mod-n-max" in args_fast and "16" in args_fast
+    assert "--spec-ngram-mod-n-match" in args_fast and "24" in args_fast
+    assert "-ub" in args_fast and "256" in args_fast
+    if p_logical > p_phys:
+        assert "-tb" in args_fast and str(p_logical) in args_fast
+
+    cfg = engine.build_config_for_load(
+        main,
+        GenerationParameters(
+            device="auto",
+            gpu_offload_mode="auto",
+            gpu_layers=99,
+            context_size=8192,
+            enable_mmproj=True,
+            spec_type="draft-dflash2",
+        ),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg.enable_mmproj is True
+    assert cfg.mmproj_path == str(good_mm)
+    assert cfg.draft_model_path == str(dflash)
+    assert cfg.resolved_spec_type() == "draft-dflash2"
+    assert cfg.draft_gpu_layers == 99
+    args = cfg.to_server_args()
+    assert "--mmproj" in args and str(good_mm) in args
+    assert "--spec-type" in args and "draft-dflash2" in args
+    assert "-md" in args and str(dflash) in args
+    assert "--spec-draft-ngl" in args
+
+    # Explicit external 0.8B draft model selects draft-simple with draft_max_tokens=5
+    cfg_08b = engine.build_config_for_load(
+        main,
+        GenerationParameters(
+            device="auto",
+            gpu_offload_mode="auto",
+            gpu_layers=99,
+            context_size=8192,
+            draft_model_path=str(small_llm),
+            n_cpu_moe=38,
+        ),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg_08b.resolved_spec_type() == "draft-simple"
+    assert cfg_08b.draft_max_tokens == 5
+    assert cfg_08b.n_cpu_moe == 38
+    args_08b = cfg_08b.to_server_args()
+    assert "--n-cpu-moe" in args_08b and "38" in args_08b
+    assert "--cpu-moe" not in args_08b
+    assert "--spec-draft-n-max" in args_08b and "5" in args_08b
+
+
+def test_llama_server_oom_stepdown_on_moe_and_mmproj(tmp_path):
+    from omnicore.text.types import TextError
+
+    def pack_str(s: str) -> bytes:
+        raw = s.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    main = _write_test_gguf(
+        tmp_path / "Qwen4-35B-A3B-Q4_K_M.gguf",
+        [
+            ("general.architecture", 8, pack_str("qwen4exp")),
+            ("general.name", 8, pack_str("Qwen4-35B-A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("qwen4exp.block_count", 4, struct.pack("<I", 41)),
+            ("qwen4exp.embedding_length", 4, struct.pack("<I", 2048)),
+            ("qwen4exp.expert_count", 4, struct.pack("<I", 256)),
+        ],
+    )
+    mm = _write_test_gguf(
+        tmp_path / "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        [
+            ("general.architecture", 8, pack_str("clip")),
+            ("general.type", 8, pack_str("mmproj")),
+            ("general.name", 8, pack_str("Qwen4-35B-A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("clip.vision.projection_dim", 4, struct.pack("<I", 2048)),
+        ],
+    )
+
+    seen_cfgs: list[LlamaServerConfig] = []
+
+    async def fake_start(cfg: LlamaServerConfig | None = None):
+        assert cfg is not None
+        seen_cfgs.append(cfg)
+        if len(seen_cfgs) < 3:
+            raise TextError("out_of_memory", 503, detail="cudaMalloc failed")
+        from omnicore.schemas import BackendInfo, Capability
+
+        return BackendInfo(id="llama-server", available=True, capabilities=[Capability.TEXT])
+
+    async def exercise():
+        engine = LlamaServerEngine()
+        engine.start = fake_start  # type: ignore[method-assign]
+        engine._available_vram_bytes = lambda: asyncio.sleep(0, result=int(7.0 * 1024**3))  # type: ignore[method-assign]
+        await engine.load(
+            main,
+            GenerationParameters(
+                device="auto",
+                gpu_offload_mode="auto",
+                gpu_layers=99,
+                n_cpu_moe=39,
+                mmproj_path=str(mm),
+            ),
+        )
+        assert len(seen_cfgs) == 3
+        assert seen_cfgs[0].n_cpu_moe == 39
+        assert seen_cfgs[1].n_cpu_moe is None and seen_cfgs[1].cpu_moe is True
+        assert seen_cfgs[2].mmproj_offload is False
+
+    asyncio.run(exercise())
+
+
+def test_default_spec_type_auto_and_safe_fallback(tmp_path):
+    from omnicore.text.gguf import discover_companion_small_draft
+    from omnicore.text.types import TextError
+
+    def pack_str(s: str) -> bytes:
+        raw = s.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    # RuntimeConfig defaults llama_server_spec_type to "auto" out-of-the-box.
+    rt_cfg = RuntimeConfig(data_dir=tmp_path)
+    assert rt_cfg.llama_server_spec_type == "auto"
+
+    # Qwen4-35B-A3B + companion mmproj + companion DFlash-2 + standalone 0.8B draft
+    main = _write_test_gguf(
+        tmp_path / "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+        [
+            ("general.architecture", 8, pack_str("qwen4exp")),
+            ("general.name", 8, pack_str("Qwen4-35B-A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("qwen4exp.block_count", 4, struct.pack("<I", 41)),
+            ("qwen4exp.embedding_length", 4, struct.pack("<I", 2048)),
+            ("qwen4exp.embedding_length_per_layer_input", 4, struct.pack("<I", 128)),
+            ("qwen4exp.expert_count", 4, struct.pack("<I", 256)),
+            ("qwen4exp.nextn_predict_layers", 4, struct.pack("<I", 1)),
+            ("split.count", 4, struct.pack("<I", 2)),
+            ("split.no", 4, struct.pack("<I", 0)),
+        ],
+    )
+    (tmp_path / "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
+    mm = _write_test_gguf(
+        tmp_path / "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        [
+            ("general.architecture", 8, pack_str("clip")),
+            ("general.type", 8, pack_str("mmproj")),
+            ("general.name", 8, pack_str("Qwen4-35B-A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("clip.vision.projection_dim", 4, struct.pack("<I", 2048)),
+        ],
+    )
+    dflash = _write_test_gguf(
+        tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf",
+        [
+            ("general.architecture", 8, pack_str("dflash")),
+            ("general.name", 8, pack_str("Df2_Hf")),
+            ("general.base_model.0.name", 8, pack_str("Qwen4 35B A3B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("dflash.embedding_length", 4, struct.pack("<I", 2048)),
+            ("dflash.selector_rank", 4, struct.pack("<I", 256)),
+        ],
+    )
+    small = _write_test_gguf(
+        tmp_path / "Qwen3.5-0.8B-Q8_0.gguf",
+        [
+            ("general.architecture", 8, pack_str("qwen35")),
+            ("general.name", 8, pack_str("Qwen3.5-0.8B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("qwen35.embedding_length", 4, struct.pack("<I", 1024)),
+        ],
+    )
+
+    assert discover_companion_small_draft(main) == small
+
+    # Zero-override GenerationParameters for large MoE on 8 GB VRAM auto-selects zero-VRAM
+    # N-gram (Code) speculative decoding and keeps mmproj off until enabled!
+    engine = LlamaServerEngine(defaults=rt_cfg)
+    cfg_zero = engine.build_config_for_load(
+        main,
+        GenerationParameters(device="auto", gpu_offload_mode="auto", gpu_layers=99),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg_zero.resolved_spec_type() == "ngram-mod"
+    assert cfg_zero.draft_model_path is None
+    assert cfg_zero.enable_mmproj is False
+    assert cfg_zero.mmproj_path is None
+
+    # Explicitly enabling Vision attaches companion mmproj; selecting DFlash-2 attaches dflash.
+    cfg_vision = engine.build_config_for_load(
+        main,
+        GenerationParameters(
+            device="auto",
+            gpu_offload_mode="auto",
+            gpu_layers=99,
+            enable_mmproj=True,
+            spec_type="draft-dflash2",
+        ),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg_vision.enable_mmproj is True
+    assert cfg_vision.mmproj_path == str(mm)
+    assert cfg_vision.resolved_spec_type() == "draft-dflash2"
+    assert cfg_vision.draft_model_path == str(dflash)
+
+    # Smaller dense VLM (<= 9B) defaults enable_mmproj=True and auto-attaches companion mmproj.
+    dense_vlm_dir = tmp_path / "dense_vlm"
+    dense_vlm_dir.mkdir()
+    dense_vlm = _write_test_gguf(
+        dense_vlm_dir / "Qwen3-VL-4B-Q4_K_M.gguf",
+        [
+            ("general.architecture", 8, pack_str("qwen3vl")),
+            ("general.name", 8, pack_str("Qwen3-VL-4B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("qwen3vl.block_count", 4, struct.pack("<I", 36)),
+            ("qwen3vl.embedding_length", 4, struct.pack("<I", 2560)),
+        ],
+    )
+    dense_mm = _write_test_gguf(
+        dense_vlm_dir / "mmproj-Qwen3-VL-4B-BF16.gguf",
+        [
+            ("general.architecture", 8, pack_str("clip")),
+            ("general.type", 8, pack_str("mmproj")),
+            ("general.name", 8, pack_str("Qwen3-VL-4B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("clip.has_vision_encoder", 7, struct.pack("<?", True)),
+            ("clip.vision.projection_dim", 4, struct.pack("<I", 2560)),
+        ],
+    )
+    cfg_dense_vlm = engine.build_config_for_load(
+        dense_vlm,
+        GenerationParameters(device="auto", gpu_offload_mode="auto", gpu_layers=99),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg_dense_vlm.enable_mmproj is True
+    assert cfg_dense_vlm.mmproj_path == str(dense_mm)
+
+    # Requesting draft-simple without explicit draft_model_path auto-discovers Qwen3.5-0.8B
+    cfg_simple = engine.build_config_for_load(
+        main,
+        GenerationParameters(
+            device="auto", gpu_offload_mode="auto", gpu_layers=99, spec_type="draft-simple"
+        ),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg_simple.resolved_spec_type() == "draft-simple"
+    assert cfg_simple.draft_model_path == str(small)
+
+    # Dense model with no companion draft or MTP falls back cleanly to standard decoding
+    other_dir = tmp_path / "plain"
+    other_dir.mkdir()
+    plain = _write_test_gguf(
+        other_dir / "Llama-3.1-8B-Q4_K_M.gguf",
+        [
+            ("general.architecture", 8, pack_str("llama")),
+            ("general.name", 8, pack_str("Llama-3.1-8B")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("llama.block_count", 4, struct.pack("<I", 32)),
+            ("llama.embedding_length", 4, struct.pack("<I", 4096)),
+        ],
+    )
+    cfg_plain = engine.build_config_for_load(
+        plain,
+        GenerationParameters(device="auto", gpu_offload_mode="auto", gpu_layers=99),
+        free_vram_bytes=int(7.1 * 1024**3),
+    )
+    assert cfg_plain.resolved_spec_type() is None
+    assert cfg_plain.draft_model_path is None
+    assert cfg_plain.mmproj_path is None
+
+    # OOM step-down falls back all the way to disabling speculative decoding if needed
+    seen: list[LlamaServerConfig] = []
+
+    async def fake_start_oom(cfg: LlamaServerConfig | None = None):
+        assert cfg is not None
+        seen.append(cfg)
+        if cfg.resolved_spec_type() is not None:
+            raise TextError("out_of_memory", 503, detail="cudaMalloc failed")
+        from omnicore.schemas import BackendInfo, Capability
+
+        return BackendInfo(id="llama-server", available=True, capabilities=[Capability.TEXT])
+
+    async def exercise_oom():
+        oom_engine = LlamaServerEngine(defaults=rt_cfg)
+        oom_engine.start = fake_start_oom  # type: ignore[method-assign]
+        oom_engine._available_vram_bytes = lambda: asyncio.sleep(0, result=int(7.0 * 1024**3))  # type: ignore[method-assign]
+        await oom_engine.load(
+            main,
+            GenerationParameters(
+                device="auto", gpu_offload_mode="auto", gpu_layers=99, spec_type="draft-dflash2"
+            ),
+        )
+        assert seen[0].resolved_spec_type() == "draft-dflash2"
+        assert seen[-1].resolved_spec_type() is None
+        assert seen[-1].draft_model_path is None
+
+        # Unsupported ngram-mod flag in older llama-server falls back cleanly to standard decoding
+        seen_ngram: list[LlamaServerConfig] = []
+
+        async def fake_start_invalid_ngram(cfg: LlamaServerConfig | None = None):
+            assert cfg is not None
+            seen_ngram.append(cfg)
+            if cfg.resolved_spec_type() == "ngram-mod":
+                oom_engine._last_startup_log = "error: invalid argument: --spec-ngram-mod-n-min"
+                raise TextError("model_load_failed", 502, detail="invalid argument")
+            from omnicore.schemas import BackendInfo, Capability
+
+            return BackendInfo(id="llama-server", available=True, capabilities=[Capability.TEXT])
+
+        oom_engine.start = fake_start_invalid_ngram  # type: ignore[method-assign]
+        await oom_engine.load(
+            main,
+            GenerationParameters(device="auto", gpu_offload_mode="auto", gpu_layers=99),
+        )
+        assert seen_ngram[0].resolved_spec_type() == "ngram-mod"
+        assert seen_ngram[-1].resolved_spec_type() is None
+
+    asyncio.run(exercise_oom())
+
+
+def test_extended_kv_quants_rope_yarn_batching_and_env_config(tmp_path, monkeypatch):
+    from omnicore.text.offload import (
+        estimate_auto_gpu_layers,
+        estimate_kv_bytes_per_token,
+        estimate_kv_cache_bytes,
+        estimate_moe_cpu_layers,
+        recommended_batch_sizes,
+        resolve_rope_yarn_params,
+    )
+
+    # 1. All new KV quant types validate in GenerationParameters & LlamaServerConfig.
+    for kv_q in ("q4_1", "q5_0", "q5_1", "iq4_nl"):
+        gp = GenerationParameters(cache_type_k=kv_q, cache_type_v=kv_q)
+        assert gp.cache_type_k == kv_q
+        cfg = LlamaServerConfig(
+            model_path="/models/Dense-8B-Q4_K_M.gguf",
+            cache_type_k=kv_q,
+            cache_type_v=kv_q,
+            kv_offload=False,
+            context_size=131072,
+            batch_size=1024,
+            ubatch_size=256,
+            rope_scaling="yarn",
+            rope_scale=4.0,
+            rope_freq_base=1_000_000.0,
+            yarn_orig_ctx=32768,
+        )
+        args = cfg.to_server_args()
+        assert args[args.index("-ctk") + 1] == kv_q
+        assert args[args.index("-ctv") + 1] == kv_q
+        assert "--no-kv-offload" in args
+        assert args[args.index("-b") + 1] == "1024"
+        assert args[args.index("-ub") + 1] == "256"
+        assert args[args.index("-fa") + 1] == "on"
+        assert args[args.index("--rope-scaling") + 1] == "yarn"
+        assert args[args.index("--rope-scale") + 1] == "4"
+        assert args[args.index("--rope-freq-base") + 1] == "1e+06"
+        assert args[args.index("--yarn-orig-ctx") + 1] == "32768"
+
+    # 2. RuntimeConfig.from_env reads all new OMNICORE_LLAMA_SERVER_* fields.
+    for key, val in {
+        "OMNICORE_DATA_DIR": str(tmp_path / "data"),
+        "OMNICORE_LLAMA_SERVER_CACHE_TYPE_K": "iq4_nl",
+        "OMNICORE_LLAMA_SERVER_CACHE_TYPE_V": "q5_0",
+        "OMNICORE_LLAMA_SERVER_KV_OFFLOAD": "0",
+        "OMNICORE_LLAMA_SERVER_BATCH_SIZE": "512",
+        "OMNICORE_LLAMA_SERVER_ROPE_SCALING": "yarn",
+        "OMNICORE_LLAMA_SERVER_ROPE_SCALE": "4.0",
+        "OMNICORE_LLAMA_SERVER_ROPE_FREQ_BASE": "500000",
+        "OMNICORE_LLAMA_SERVER_YARN_ORIG_CTX": "32768",
+        "OMNICORE_LLAMA_SERVER_MODEL": "/models/test.gguf",
+    }.items():
+        monkeypatch.setenv(key, val)
+    env_cfg = RuntimeConfig.from_env()
+    assert env_cfg.llama_server_cache_type_k == "iq4_nl"
+    assert env_cfg.llama_server_cache_type_v == "q5_0"
+    assert env_cfg.llama_server_kv_offload is False
+    assert env_cfg.llama_server_batch_size == 512
+    assert env_cfg.llama_server_rope_scaling == "yarn"
+    assert env_cfg.llama_server_rope_scale == 4.0
+    assert env_cfg.llama_server_rope_freq_base == 500000.0
+    assert env_cfg.llama_server_yarn_orig_ctx == 32768
+    ls_cfg = env_cfg.to_llama_server_config()
+    assert ls_cfg is not None
+    assert ls_cfg.kv_offload is False
+    assert ls_cfg.batch_size == 512
+    assert ls_cfg.rope_scaling == "yarn"
+
+    # 3. Auto-YaRN activates when context_size > native_ctx and rope_scaling is None or "auto".
+    assert resolve_rope_yarn_params(131072, 32768, rope_scaling=None) == (
+        "yarn",
+        4.0,
+        None,
+        32768,
+    )
+    assert resolve_rope_yarn_params(131072, 32768, rope_scaling="auto") == (
+        "yarn",
+        4.0,
+        None,
+        32768,
+    )
+    # Within native context -> no scaling flags emitted.
+    assert resolve_rope_yarn_params(131072, 262144, rope_scaling="auto") == (
+        None,
+        None,
+        None,
+        None,
+    )
+    # Explicit "none" suppresses auto-YaRN cleanly without emitting --rope-scaling.
+    assert resolve_rope_yarn_params(131072, 32768, rope_scaling="none") == (
+        None,
+        None,
+        None,
+        None,
+    )
+    # Explicit "linear" computes linear RoPE scale automatically when exceeding native_ctx.
+    assert resolve_rope_yarn_params(65536, 32768, rope_scaling="linear") == (
+        "linear",
+        2.0,
+        None,
+        None,
+    )
+
+    # 4. Recommended chunked prefill batch sizes scale down at 64K and >128K.
+    assert recommended_batch_sizes(16384, is_moe=True) == (2048, 256)
+    assert recommended_batch_sizes(65536, is_moe=True) == (1024, 128)
+    assert recommended_batch_sizes(65536, is_moe=False) == (1024, 256)
+    assert recommended_batch_sizes(262144, is_moe=False) == (512, 128)
+
+    # 5. KV memory math reflects iq4_nl/q4_0 vs f16 and kv_offload=False on GPU layer estimators.
+    dense_layout = {
+        "architecture": "llama",
+        "file_size_bytes": int(4.5 * 1024**3),
+        "block_count": 32,
+        "head_count_kv": 8,
+        "key_length": 128,
+        "value_length": 128,
+    }
+    bpt_f16 = estimate_kv_bytes_per_token(dense_layout, cache_type_k="f16", cache_type_v="f16")
+    bpt_iq4 = estimate_kv_bytes_per_token(
+        dense_layout, cache_type_k="iq4_nl", cache_type_v="iq4_nl"
+    )
+    assert bpt_f16 == 32 * 8 * (128 * 2 + 128 * 2)
+    assert bpt_iq4 < bpt_f16 * 0.35
+    # With kv_offload=False at 128K on 8 GB GPU, all dense layers still fit in VRAM!
+    layers_gpu_kv, _, _ = estimate_auto_gpu_layers(
+        tmp_path / "dense.gguf",
+        131072,
+        99,
+        int(7.2 * 1024**3),
+        dense_layout,
+        cache_type_k="q4_0",
+        cache_type_v="q4_0",
+        kv_offload=True,
+    )
+    layers_ram_kv, _, _ = estimate_auto_gpu_layers(
+        tmp_path / "dense.gguf",
+        131072,
+        99,
+        int(7.2 * 1024**3),
+        dense_layout,
+        cache_type_k="q4_0",
+        cache_type_v="q4_0",
+        kv_offload=False,
+    )
+    assert layers_ram_kv > layers_gpu_kv
+
+    # Hybrid MoE (like Qwen4-35B-A3B): 10 KV attention layers + 31 SSM layers.
+    qwen4_layout = {
+        "architecture": "qwen4exp",
+        "file_size_bytes": int(17.5 * 1024**3),
+        "block_count": 41,
+        "full_attention_interval": 4,
+        "head_count_kv": 2,
+        "key_length": 256,
+        "value_length": 256,
+        "expert_count": 256,
+        "expert_used_count": 8,
+    }
+    kv_128k_q4 = estimate_kv_cache_bytes(
+        qwen4_layout, 131072, cache_type_k="q4_0", cache_type_v="q4_0"
+    )
+    # 10 attn layers * 2 heads * (256+256) * 0.5625 * 131072 + 31*4 MiB SSM ≈ 844 MiB
+    assert 700 * 1024**2 < kv_128k_q4 < 1000 * 1024**2
+    ncmoe_gpu_kv, _ = estimate_moe_cpu_layers(
+        qwen4_layout,
+        free_vram_bytes=int(7.2 * 1024**3),
+        context_size=262144,
+        cache_type_k="q4_0",
+        cache_type_v="q4_0",
+        kv_offload=True,
+    )
+    ncmoe_ram_kv, _ = estimate_moe_cpu_layers(
+        qwen4_layout,
+        free_vram_bytes=int(7.2 * 1024**3),
+        context_size=262144,
+        cache_type_k="q4_0",
+        cache_type_v="q4_0",
+        kv_offload=False,
+    )
+    # Offloading 256K KV to RAM leaves more VRAM for GPU MoE expert layers.
+    assert ncmoe_ram_kv is not None
+    assert ncmoe_gpu_kv is None or ncmoe_ram_kv <= ncmoe_gpu_kv
+
+
+def test_build_config_long_context_auto_yarn_kv_offload_and_draft_guard(tmp_path):
+    def pack_str(s: str) -> bytes:
+        raw = s.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    # Dense 8B model with native 32K context -> requesting 131072 on 7.2 GiB GPU:
+    # - Auto-quantizes KV to q4_0 (-fa on)
+    # - Auto-enables YaRN (rope_scale=4, yarn_orig_ctx=32768)
+    # - Auto-offloads KV to RAM (--no-kv-offload) since dense 128K q4_0 KV (~4.5 GiB) > 45% VRAM
+    # - Scales batch/ubatch down to (1024, 256)
+    # - Disables VRAM-heavy separate draft model at >=128K on <=8 GB GPU
+    dense = _write_test_gguf(
+        tmp_path / "Llama-3.1-8B-Q4_K_M.gguf",
+        [
+            ("general.architecture", 8, pack_str("llama")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("llama.context_length", 4, struct.pack("<I", 32768)),
+            ("llama.block_count", 4, struct.pack("<I", 32)),
+            ("llama.attention.head_count_kv", 4, struct.pack("<I", 8)),
+            ("llama.attention.key_length", 4, struct.pack("<I", 128)),
+            ("llama.attention.value_length", 4, struct.pack("<I", 128)),
+        ],
+    )
+    draft = tmp_path / "draft-0.8b.gguf"
+    draft.write_bytes(b"GGUF" + b"\x00" * 64)
+
+    engine = LlamaServerEngine(defaults=RuntimeConfig(data_dir=tmp_path / "data"))
+    cfg = engine.build_config_for_load(
+        dense,
+        GenerationParameters(
+            device="auto",
+            gpu_offload_mode="auto",
+            gpu_layers=99,
+            context_size=131072,
+            draft_model_path=str(draft),
+        ),
+        free_vram_bytes=int(7.2 * 1024**3),
+    )
+    assert cfg.cache_type_k == "q4_0"
+    assert cfg.cache_type_v == "q4_0"
+    assert cfg.resolved_flash_attn() == "on"
+    assert cfg.kv_offload is False
+    assert cfg.batch_size == 1024
+    assert cfg.ubatch_size == 256
+    assert cfg.rope_scaling == "yarn"
+    assert cfg.rope_scale == 4.0
+    assert cfg.yarn_orig_ctx == 32768
+    assert cfg.draft_model_path is None
+    args = cfg.to_server_args()
+    assert "--no-kv-offload" in args
+    assert args[args.index("-b") + 1] == "1024"
+    assert args[args.index("-ub") + 1] == "256"
+    assert args[args.index("--rope-scaling") + 1] == "yarn"
+    assert args[args.index("--yarn-orig-ctx") + 1] == "32768"
+
+
+def test_llama_server_oom_retry_steps_through_kv_quant_and_cpu_kv_offload(tmp_path):
+    from omnicore.text.types import TextError
+
+    def pack_str(s: str) -> bytes:
+        raw = s.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    dense = _write_test_gguf(
+        tmp_path / "Dense-8B-Q4_K_M.gguf",
+        [
+            ("general.architecture", 8, pack_str("llama")),
+            ("general.alignment", 4, struct.pack("<I", 32)),
+            ("llama.context_length", 4, struct.pack("<I", 131072)),
+            ("llama.block_count", 4, struct.pack("<I", 32)),
+            ("llama.attention.head_count_kv", 4, struct.pack("<I", 4)),
+            ("llama.attention.key_length", 4, struct.pack("<I", 64)),
+            ("llama.attention.value_length", 4, struct.pack("<I", 64)),
+        ],
+    )
+
+    seen_cfgs: list[LlamaServerConfig] = []
+
+    async def fake_start(cfg: LlamaServerConfig | None = None):
+        assert cfg is not None
+        seen_cfgs.append(cfg)
+        if cfg.kv_offload is not False:
+            raise TextError("out_of_memory", 503, detail="cudaMalloc failed")
+        from omnicore.schemas import BackendInfo, Capability
+
+        return BackendInfo(id="llama-server", available=True, capabilities=[Capability.TEXT])
+
+    async def exercise():
+        engine = LlamaServerEngine()
+        engine.start = fake_start  # type: ignore[method-assign]
+        engine._available_vram_bytes = lambda: asyncio.sleep(0, result=int(16.0 * 1024**3))  # type: ignore[method-assign]
+        await engine.load(
+            dense,
+            GenerationParameters(
+                device="auto",
+                gpu_offload_mode="auto",
+                gpu_layers=99,
+                context_size=65536,
+                cache_type_k="f16",
+                cache_type_v="f16",
+            ),
+        )
+        # Step 0: f16 -> Step 1: q8_0 (-fa on) -> Step 2: q4_0 (-fa on)
+        # -> Step 3: --no-kv-offload -b<=512 -ub<=128
+        assert len(seen_cfgs) == 4
+        assert (seen_cfgs[0].cache_type_k, seen_cfgs[0].cache_type_v) == ("f16", "f16")
+        assert (seen_cfgs[1].cache_type_k, seen_cfgs[1].cache_type_v) == ("q8_0", "q8_0")
+        assert seen_cfgs[1].resolved_flash_attn() == "on"
+        assert (seen_cfgs[2].cache_type_k, seen_cfgs[2].cache_type_v) == ("q4_0", "q4_0")
+        assert seen_cfgs[2].resolved_flash_attn() == "on"
+        assert seen_cfgs[3].kv_offload is False
+        assert (seen_cfgs[3].batch_size or 9999) <= 512
+        assert (seen_cfgs[3].ubatch_size or 9999) <= 128
+        assert "--no-kv-offload" in seen_cfgs[3].to_server_args()
+
+    asyncio.run(exercise())
+
+
+def test_llama_server_rejects_unconfined_and_symlink_mmproj_and_draft_paths(tmp_path):
+    from omnicore.text.files import FilePolicy
+    from omnicore.text.types import TextError
+
+    allowed_root = tmp_path / "models"
+    allowed_root.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+
+    main = allowed_root / "Qwen4-35B-A3B.gguf"
+    main.write_bytes(b"GGUF" + b"\x00" * 64)
+    outside_file = outside_dir / "secret.gguf"
+    outside_file.write_bytes(b"GGUF" + b"\x00" * 64)
+    symlink_mm = allowed_root / "mmproj-link.gguf"
+    symlink_mm.symlink_to(outside_file)
+
+    engine = LlamaServerEngine(
+        defaults=RuntimeConfig(data_dir=tmp_path / "data"),
+        model_policy=FilePolicy((allowed_root,)),
+    )
+
+    with pytest.raises(TextError) as mm_exc:
+        engine.build_config_for_load(
+            main,
+            GenerationParameters(enable_mmproj=True, mmproj_path=str(outside_file)),
+        )
+    assert mm_exc.value.status == 403
+
+    with pytest.raises(TextError) as sym_exc:
+        engine.build_config_for_load(
+            main,
+            GenerationParameters(enable_mmproj=True, mmproj_path=str(symlink_mm)),
+        )
+    assert sym_exc.value.status == 403
+
+    with pytest.raises(TextError) as draft_exc:
+        engine.build_config_for_load(
+            main,
+            GenerationParameters(spec_type="draft-simple", draft_model_path=str(outside_file)),
+        )
+    assert draft_exc.value.status == 403

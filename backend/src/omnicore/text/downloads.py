@@ -364,6 +364,8 @@ class DownloadManager:
                             else:
                                 raise TextError("download_network_error", 502)
                             record.etag = response.headers.get("ETag")
+                            last_save_at = 0.0
+                            last_saved_offset = offset
                             async for chunk in response.aiter_bytes(128 * 1024):
                                 if offset + len(chunk) > record.source.size_bytes:
                                     raise TextError("download_integrity_error", 422)
@@ -371,7 +373,8 @@ class DownloadManager:
                                 offset += len(chunk)
                                 record.received_bytes = offset
                                 record.percent = 100 * offset / record.source.size_bytes
-                                elapsed = time.monotonic() - started_at
+                                now = time.monotonic()
+                                elapsed = now - started_at
                                 if elapsed > 0:
                                     speed = (offset - starting_offset) / elapsed
                                     record.speed_bytes_per_second = speed
@@ -380,7 +383,14 @@ class DownloadManager:
                                         if speed
                                         else None
                                     )
-                                self.save(record)
+                                if (
+                                    now - last_save_at >= 0.5
+                                    or offset - last_saved_offset >= 8 * 1024 * 1024
+                                    or offset >= record.source.size_bytes
+                                ):
+                                    await asyncio.to_thread(self.save, record)
+                                    last_save_at = now
+                                    last_saved_offset = offset
                     await asyncio.to_thread(output.flush)
                     await asyncio.to_thread(os.fsync, output.fileno())
                 if part.stat().st_size != record.source.size_bytes:

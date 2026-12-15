@@ -3,6 +3,7 @@
 import ast
 import ctypes
 import difflib
+import errno
 import hashlib
 import math
 import operator
@@ -23,6 +24,7 @@ from omnicore.schemas import WireModel
 from omnicore.text.types import TextError
 
 LIMIT = 65536
+EDIT_LIMIT = 512 * 1024
 
 
 class FileArgs(WireModel):
@@ -39,8 +41,36 @@ class WriteArgs(FileArgs):
     content: str = Field(max_length=LIMIT)
 
 
+class EditFileArgs(FileArgs):
+    edits: list[dict[str, str]] | None = Field(default=None, max_length=64)
+    search: str | None = Field(default=None, max_length=EDIT_LIMIT)
+    replace: str | None = Field(default=None, max_length=EDIT_LIMIT)
+    unified_diff: str | None = Field(default=None, max_length=EDIT_LIMIT)
+
+
 class CalculateArgs(WireModel):
     expression: str = Field(min_length=1, max_length=256)
+
+
+class CreateArtifactArgs(WireModel):
+    filename: str = Field(min_length=1, max_length=200)
+    content: str = Field(max_length=500_000)
+    language: str | None = Field(default=None, max_length=64)
+    summary: str | None = Field(default=None, max_length=256)
+
+
+class ReadArtifactLinesArgs(WireModel):
+    artifact_id: str = Field(min_length=1, max_length=200)
+    start_line: int = Field(default=1, ge=1, le=500_000)
+    end_line: int = Field(default=120, ge=1, le=500_000)
+
+
+class PatchArtifactArgs(WireModel):
+    artifact_id: str = Field(min_length=1, max_length=200)
+    edits: list[dict[str, str]] | None = Field(default=None, max_length=64)
+    unified_diff: str | None = Field(default=None, max_length=500_000)
+    content: str | None = Field(default=None, max_length=500_000)
+    summary: str | None = Field(default=None, max_length=256)
 
 
 TOOLS = {
@@ -60,6 +90,12 @@ TOOLS = {
         "Create or overwrite a UTF-8 file inside a granted directory "
         "(args: grant_id, path, content, mode='overwrite'|'create'|'edit').",
     ),
+    "edit_file": (
+        EditFileArgs,
+        "Apply targeted in-place edits directly to an existing UTF-8 file inside a granted "
+        "directory without rewriting the whole file "
+        "(args: grant_id, path, edits=[{search, replace}] OR search+replace OR unified_diff).",
+    ),
     "calculate": (
         CalculateArgs,
         "Basic arithmetic: + - * / // % ** and parentheses; no code execution.",
@@ -75,6 +111,24 @@ TOOLS = {
     "web_fetch": (
         FetchArgs,
         "Read text of a public http(s) page in 3500-character chunks; use next_start to continue.",
+    ),
+    "create_artifact": (
+        CreateArtifactArgs,
+        "Create a NEW named conversation code artifact (args: filename, content, language?). "
+        "Split multi-file projects into modular files (e.g. index.html, physics.js, render.js). "
+        "Do NOT use this to rewrite an already existing artifact unless asked to rewrite from "
+        "scratch; use read_artifact_lines + patch_artifact instead.",
+    ),
+    "read_artifact_lines": (
+        ReadArtifactLinesArgs,
+        "Read numbered line slices from an existing code artifact before patching "
+        "(args: artifact_id, start_line=1, end_line=120).",
+    ),
+    "patch_artifact": (
+        PatchArtifactArgs,
+        "ALWAYS use this to edit an existing code artifact via targeted search/replace blocks "
+        "(only the modified functions/sections + 2-3 lines of surrounding context) or unified_diff "
+        "(args: artifact_id, edits=[{search, replace}] or unified_diff).",
     ),
 }
 # Extension point: a tool is (arguments model, description) plus a branch in Agents.execute.
@@ -93,7 +147,7 @@ def schemas(settings=None):
         if not allowed(name, settings):
             continue
         params = model.model_json_schema()
-        if name in {"read_text", "file_info"}:
+        if name in {"read_text", "file_info", "edit_file"}:
             req = list(params.get("required", []))
             if "path" not in req:
                 req.append("path")
@@ -361,15 +415,15 @@ class FileTools:
             os.close(fd)
 
     @staticmethod
-    def read_at(parent, name):
+    def read_at(parent, name, *, max_bytes: int = LIMIT):
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > LIMIT:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > max_bytes:
                 raise TextError("agent_file_limit", 422)
             data = bytearray()
-            while len(data) <= LIMIT:
-                block = os.read(fd, LIMIT + 1 - len(data))
+            while len(data) <= max_bytes:
+                block = os.read(fd, max_bytes + 1 - len(data))
                 if not block:
                     break
                 data.extend(block)
@@ -381,7 +435,7 @@ class FileTools:
             ):
                 raise TextError("agent_file_conflict", 409)
             data = bytes(data)
-            if len(data) > LIMIT:
+            if len(data) > max_bytes:
                 raise TextError("agent_file_limit", 422)
             data.decode("utf-8")
             return data, (info.st_dev, info.st_ino, hashlib.sha256(data).hexdigest())
@@ -494,13 +548,101 @@ class FileTools:
         return {
             "grant": grant,
             "parts": parts,
+            "path": args.path,
             "before": before,
             "identity": identity,
             "content": args.content,
+            "max_bytes": LIMIT,
             "diff": "".join(
                 difflib.unified_diff(
                     before.decode("utf-8").splitlines(True),
                     args.content.splitlines(True),
+                    fromfile=args.path,
+                    tofile=args.path,
+                )
+            ),
+        }
+
+    def propose_edit(self, args: EditFileArgs, conversation_id, cancelled):
+        from omnicore.text.artifacts import (
+            ArtifactEdit,
+            apply_search_replace_edits,
+            apply_unified_diff,
+            compute_line_delta,
+        )
+
+        grant = self.get(args.grant_id, conversation_id)
+        if not grant.allow_write:
+            raise TextError("agent_permission_denied", 403)
+        parts = self.parts(grant, args.path)
+        if not parts:
+            raise TextError("agent_invalid_path", 422)
+        with self.directory(grant, parts[:-1], cancelled, create_missing=False) as parent:
+            before, identity = self.read_at(parent, parts[-1], max_bytes=EDIT_LIMIT)
+        original_text = before.decode("utf-8")
+
+        edit_items: list[ArtifactEdit] = []
+        if args.edits:
+            for item in args.edits:
+                if not isinstance(item, dict):
+                    raise TextError(
+                        "agent_invalid_arguments",
+                        422,
+                        detail="Each edit item must be an object with search and replace.",
+                    )
+                search = item.get("search")
+                replace = item.get("replace")
+                if not isinstance(search, str) or not search:
+                    raise TextError(
+                        "agent_invalid_arguments",
+                        422,
+                        detail="Each edit item requires a non-empty 'search' string.",
+                    )
+                edit_items.append(
+                    ArtifactEdit(search=search, replace="" if replace is None else str(replace))
+                )
+        elif args.search is not None:
+            if not args.search:
+                raise TextError(
+                    "agent_invalid_arguments",
+                    422,
+                    detail="'search' must be a non-empty string.",
+                )
+            edit_items.append(
+                ArtifactEdit(
+                    search=args.search,
+                    replace="" if args.replace is None else args.replace,
+                )
+            )
+
+        if edit_items:
+            updated_text = apply_search_replace_edits(original_text, edit_items)
+        elif args.unified_diff is not None:
+            updated_text = apply_unified_diff(original_text, args.unified_diff)
+        else:
+            raise TextError(
+                "agent_invalid_arguments",
+                422,
+                detail="edit_file requires 'edits', 'search'+'replace', or 'unified_diff'.",
+            )
+
+        if len(updated_text.encode("utf-8")) > EDIT_LIMIT:
+            raise TextError("agent_file_limit", 422)
+        added_lines, removed_lines = compute_line_delta(original_text, updated_text)
+        return {
+            "grant": grant,
+            "parts": parts,
+            "path": args.path,
+            "before": before,
+            "identity": identity,
+            "content": updated_text,
+            "max_bytes": EDIT_LIMIT,
+            "added_lines": added_lines,
+            "removed_lines": removed_lines,
+            "diff": "".join(
+                difflib.unified_diff(
+                    original_text.splitlines(True),
+                    updated_text.splitlines(True),
                     fromfile=args.path,
                     tofile=args.path,
                 )
@@ -527,10 +669,15 @@ class FileTools:
 
     def commit(self, proposal, cancelled):
         grant, parts = proposal["grant"], proposal["parts"]
+        max_bytes = int(proposal.get("max_bytes") or LIMIT)
         with self.write_lock, grant.lock, self.directory(grant, parts[:-1], cancelled) as parent:
             self.check(grant, cancelled)
+            existing_mode: int | None = None
             try:
-                _, current = self.read_at(parent, parts[-1])
+                _, current = self.read_at(parent, parts[-1], max_bytes=max_bytes)
+                existing_mode = stat.S_IMODE(
+                    os.stat(parts[-1], dir_fd=parent, follow_symlinks=False).st_mode
+                )
             except FileNotFoundError:
                 current = None
             if current != proposal["identity"]:
@@ -539,8 +686,14 @@ class FileTools:
             fd = os.open(
                 temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent
             )
+            if existing_mode is not None:
+                try:
+                    os.fchmod(fd, existing_mode)
+                except OSError:
+                    pass
             staged = os.fstat(fd)
             keep = False
+            backup_name: str | None = None
             try:
                 data = proposal["content"].encode("utf-8")
                 while data:
@@ -567,21 +720,54 @@ class FileTools:
                 else:
                     # Preserve the exchanged original inode; a concurrent replacement is
                     # detected AFTER the atomic exchange and is never silently destroyed.
-                    self.exchange(parent, temp, parts[-1])
-                    keep = True
                     try:
-                        _, exchanged = self.read_at(parent, temp)
-                    except (OSError, TextError, UnicodeError):
-                        exchanged = None
-                    if exchanged != current:
                         self.exchange(parent, temp, parts[-1])
-                        keep = False
-                        raise TextError("agent_file_conflict", 409)
-                proposal["committed_result"] = {
+                        keep = True
+                        backup_name = temp
+                        try:
+                            _, exchanged = self.read_at(parent, temp, max_bytes=max_bytes)
+                        except (OSError, TextError, UnicodeError):
+                            exchanged = None
+                        if exchanged != current:
+                            self.exchange(parent, temp, parts[-1])
+                            keep = False
+                            backup_name = None
+                            raise TextError("agent_file_conflict", 409)
+                    except OSError as exc:
+                        if exc.errno not in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                            raise
+                        # Filesystems without RENAME_EXCHANGE (e.g., FUSE/NTFS/exFAT):
+                        # snapshot original into backup file, then atomically replace target.
+                        backup_file = ".omnicore-backup-" + uuid.uuid4().hex
+                        bfd = os.open(
+                            backup_file,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                            0o600,
+                            dir_fd=parent,
+                        )
+                        try:
+                            before_bytes = proposal["before"]
+                            while before_bytes:
+                                before_bytes = before_bytes[os.write(bfd, before_bytes) :]
+                            os.fsync(bfd)
+                        finally:
+                            os.close(bfd)
+                        _, verify_cur = self.read_at(parent, parts[-1], max_bytes=max_bytes)
+                        if verify_cur != current:
+                            os.unlink(backup_file, dir_fd=parent)
+                            raise TextError("agent_file_conflict", 409) from None
+                        os.replace(temp, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+                        backup_name = backup_file
+                result_payload: dict = {
                     "written": True,
+                    "path": proposal.get("path") or "/".join(parts),
                     "bytes": len(proposal["content"].encode("utf-8")),
-                    "backup": temp if keep else None,
+                    "backup": backup_name,
                 }
+                if "added_lines" in proposal:
+                    result_payload["added_lines"] = proposal["added_lines"]
+                    result_payload["removed_lines"] = proposal["removed_lines"]
+                proposal["committed_result"] = result_payload
                 os.fsync(parent)
                 return proposal["committed_result"]
             except FileExistsError as exc:

@@ -129,5 +129,12 @@
   "error.audio_generation_failed": "Audio generation failed. Check the selected backend, parameters, and logs.",
   "error.audio_postprocess_failed": "Audio post-processing or format conversion failed.",
   "error.audio_invalid_endpoint": "The configured external audio endpoint URL is invalid or blocked by security policy.",
-  "error.audio_format_unsupported": "Unsupported audio output format. Supported formats: wav, mp3, ogg, flac."
+  "error.audio_format_unsupported": "Unsupported audio output format. Supported formats: wav, mp3, ogg, flac.",
+  "error.artifact_not_found": "The requested code artifact was not found in this conversation.",
+  "error.invalid_artifact_filename": "The artifact filename is invalid or contains disallowed path characters.",
+  "error.artifact_patch_failed": "Could not apply patch to the artifact because the search block or diff hunk did not match.",
+  "error.artifact_patch_ambiguous": "The patch search block matched multiple locations; provide more surrounding context lines.",
+  "error.artifact_too_large": "The artifact exceeds the maximum allowed size.",
+  "error.artifact_limit_reached": "This conversation has reached the maximum number of code artifacts.",
+  "error.artifact_store_unavailable": "The code artifact store is currently unavailable."
 }

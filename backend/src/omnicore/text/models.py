@@ -3,7 +3,15 @@ from pathlib import Path
 
 from omnicore.text.downloads import is_multipart_gguf
 from omnicore.text.files import FilePolicy
-from omnicore.text.gguf import multipart_shard_paths, parse_multipart_gguf, read_gguf
+from omnicore.text.gguf import (
+    discover_companion_draft,
+    discover_companion_mmproj,
+    discover_companion_small_draft,
+    is_auxiliary_gguf,
+    multipart_shard_paths,
+    parse_multipart_gguf,
+    read_gguf,
+)
 from omnicore.text.store import TextStore
 from omnicore.text.types import TextError
 
@@ -50,6 +58,27 @@ class ModelManager:
         elif isinstance(metadata.get("split_count"), int) and metadata["split_count"] > 1:
             raise TextError("multipart_gguf_unsupported", 422)
         metadata["file_mtime_ns"] = info.st_mtime_ns
+        capabilities: list[str] = []
+        mmproj = discover_companion_mmproj(path, metadata)
+        if mmproj is not None:
+            metadata["mmproj_path"] = str(mmproj)
+            capabilities.append("vision-input")
+        companion_draft = discover_companion_draft(path, metadata)
+        if companion_draft is not None:
+            metadata["companion_draft_path"] = str(companion_draft[0])
+            metadata["companion_spec_type"] = companion_draft[1]
+        small_draft = discover_companion_small_draft(path, metadata)
+        if small_draft is not None:
+            metadata["companion_small_draft_path"] = str(small_draft)
+        inner_meta = metadata.get("metadata") if isinstance(metadata.get("metadata"), dict) else {}
+        if any(
+            isinstance(k, str)
+            and k.endswith(".nextn_predict_layers")
+            and isinstance(v, int)
+            and v > 0
+            for k, v in inner_meta.items()
+        ):
+            metadata["has_builtin_mtp"] = True
         return self.store.add_model(
             backend="llama.cpp",
             location=str(path),
@@ -58,6 +87,7 @@ class ModelManager:
             format="GGUF",
             quantization=metadata["quantization"],
             license=metadata["license"],
+            capabilities=capabilities,
             metadata=metadata,
             device=info.st_dev,
             inode=info.st_ino,
@@ -127,6 +157,8 @@ class ModelManager:
             for entry in entries:
                 if entry.suffix.lower() != ".gguf" or entry.is_symlink() or not entry.is_file():
                     continue
+                if is_auxiliary_gguf(entry):
+                    continue
                 if is_multipart_gguf(entry.name):
                     shards = multipart_shard_paths(entry)
                     if shards is None or any(
@@ -152,10 +184,21 @@ class ModelManager:
             try:
                 with self.policy.open(location, registered=True) as stream:
                     info = os.fstat(stream.fileno())
+                    total_size, _ = self._validated_multipart_shards(
+                        location, info.st_size, registered=True
+                    )
+                    expected_dev, expected_ino = self.store.model_identity(record.id)
+                    stored_mtime = record.metadata.get("file_mtime_ns")
+                    if (
+                        info.st_dev == expected_dev
+                        and info.st_ino == expected_ino
+                        and total_size == record.size_bytes
+                        and stored_mtime is not None
+                        and info.st_mtime_ns == stored_mtime
+                        and record.metadata.get("file_status", "available") == "available"
+                    ):
+                        continue
                     meta = read_gguf(stream)
-                total_size, _ = self._validated_multipart_shards(
-                    location, info.st_size, registered=True
-                )
                 if (
                     total_size == record.size_bytes
                     and meta["name"] == record.name
@@ -250,6 +293,122 @@ class ModelManager:
                 )
             )
         return records
+
+    async def register_strata(
+        self,
+        engine,
+        *,
+        profile_path: str | None = None,
+        context_length: int | None = None,
+        max_context_length: int | None = None,
+    ):
+        from omnicore.text.strata import (
+            DEFAULT_STRATA_PROFILE_CONTEXT,
+            MAX_STRATA_CONTEXT,
+            _strata_profile_info,
+        )
+
+        prof_info = _strata_profile_info(Path(profile_path)) if profile_path else None
+        resolved_ctx = context_length
+        if resolved_ctx is None and prof_info and prof_info.get("context_length"):
+            resolved_ctx = int(prof_info["context_length"])
+        effective_ctx = int(resolved_ctx or DEFAULT_STRATA_PROFILE_CONTEXT)
+        resolved_max = max_context_length
+        if resolved_max is None and prof_info and prof_info.get("max_context_length"):
+            resolved_max = int(prof_info["max_context_length"])
+        effective_max_ctx = int(resolved_max or max(MAX_STRATA_CONTEXT, effective_ctx))
+
+        records = []
+        for model in await engine.models():
+            meta: dict = {
+                "context_length": effective_ctx,
+                "max_context_length": effective_max_ctx,
+            }
+            if profile_path:
+                meta["strata_profile"] = profile_path
+            display_name = (
+                f"{model.name} (Strata)" if "strata" not in model.name.lower() else model.name
+            )
+            record = self.store.add_model(
+                backend="strata",
+                location=model.name,
+                name=display_name,
+                size_bytes=model.size_bytes,
+                format="Strata",
+                quantization=model.quantization or "IQ3_S",
+                license=model.license[:256] if model.license else None,
+                metadata=meta,
+                capabilities=model.capabilities or await engine.capabilities(model.name),
+            )
+            dirty = False
+            if record.compatibility == "unverified":
+                record.compatibility = "load_verified"
+                dirty = True
+            for key, val in meta.items():
+                if record.metadata.get(key) != val:
+                    record.metadata[key] = val
+                    dirty = True
+            if record.parameters.get("context_size") != effective_ctx:
+                record.parameters = {**record.parameters, "context_size": effective_ctx}
+                dirty = True
+            if dirty:
+                record = self.store.update_model(record)
+            records.append(record)
+        return records
+
+    def sync_strata_profile_metadata(
+        self,
+        *,
+        model_name: str | None = None,
+        profile_path: str | None = None,
+        context_length: int | None = None,
+        max_context_length: int | None = None,
+    ) -> list:
+        """Update stored ``backend='strata'`` model records to reflect the live profile n_ctx."""
+        from omnicore.text.strata import (
+            DEFAULT_STRATA_PROFILE_CONTEXT,
+            MAX_STRATA_CONTEXT,
+            _strata_profile_info,
+        )
+
+        prof_info = _strata_profile_info(Path(profile_path)) if profile_path else None
+        resolved_ctx = context_length
+        if resolved_ctx is None and prof_info and prof_info.get("context_length"):
+            resolved_ctx = int(prof_info["context_length"])
+        if resolved_ctx is None:
+            return []
+        effective_ctx = int(resolved_ctx or DEFAULT_STRATA_PROFILE_CONTEXT)
+        resolved_max = max_context_length
+        if resolved_max is None and prof_info and prof_info.get("max_context_length"):
+            resolved_max = int(prof_info["max_context_length"])
+        effective_max_ctx = int(resolved_max or max(MAX_STRATA_CONTEXT, effective_ctx))
+        updated = []
+        for record in self.store.models():
+            if record.backend != "strata":
+                continue
+            matches_model = bool(model_name and record.location == model_name)
+            matches_profile = bool(
+                profile_path and record.metadata.get("strata_profile") == profile_path
+            )
+            if not (matches_model or matches_profile):
+                continue
+            dirty = False
+            if record.metadata.get("context_length") != effective_ctx:
+                record.metadata["context_length"] = effective_ctx
+                dirty = True
+            if record.metadata.get("max_context_length") != effective_max_ctx:
+                record.metadata["max_context_length"] = effective_max_ctx
+                dirty = True
+            if profile_path and record.metadata.get("strata_profile") != profile_path:
+                record.metadata["strata_profile"] = profile_path
+                dirty = True
+            if record.parameters.get("context_size") != effective_ctx:
+                record.parameters = {**record.parameters, "context_size": effective_ctx}
+                dirty = True
+            if dirty:
+                record = self.store.update_model(record)
+            updated.append(record)
+        return updated
 
     def remove(self, model_id, *, delete_file=False, confirm_name=None):
         record = self.store.model(model_id)

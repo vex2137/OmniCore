@@ -658,7 +658,11 @@ class AgentPanel(QWidget):
         path_lbl.setWordWrap(True)
         layout.addWidget(path_lbl)
         dialog.path_label = path_lbl
-        required = (run or {}).get("requested_folder_path") if isinstance(run, dict) else None
+        required = (
+            (run or {}).get("requested_target_path") or (run or {}).get("requested_folder_path")
+            if isinstance(run, dict)
+            else None
+        )
         if required:
             req_lbl = QLabel(f"{tr('agent_folder_required_label')} {required}")
             req_lbl.setTextFormat(Qt.PlainText)

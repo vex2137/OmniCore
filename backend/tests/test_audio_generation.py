@@ -722,6 +722,22 @@ def test_audio_postprocessor_ffmpeg_transcoding_and_fallback(tmp_path):
     # 2. Real FFmpeg transcode if ffmpeg is available on the machine
     if shutil.which("ffmpeg"):
         pp_real = AudioPostProcessor()
+        # Loudness normalization with auto sample_rate must preserve input rate
+        # instead of letting ffmpeg loudnorm upsample to 192 kHz.
+        res_norm = asyncio.run(
+            pp_real.process(
+                input_path=src,
+                work_dir=work,
+                media_dir=media,
+                job_id="job-norm-sr",
+                requested_format="wav",
+                sample_rate=None,
+                channels=None,
+                normalize=True,
+            )
+        )
+        assert res_norm.fallback_used is False
+        assert res_norm.sample_rate == 24000
         for fmt in ("mp3", "ogg", "flac"):
             res = asyncio.run(
                 pp_real.process(
@@ -828,7 +844,7 @@ def test_minimax_music3_preset_and_external_timeout_wiring(tmp_path):
     assert mm3.output_format == "wav"
     assert mm3.sample_rate == 44100
     assert mm3.channels == 2
-    assert mm3.duration_seconds == 30.0
+    assert mm3.duration_seconds == 15.0
     assert mm3.recommended_offload_to_cpu is True
     assert mm3.recommended_low_vram is True
 
@@ -1020,3 +1036,256 @@ def test_audio_external_config_api_persistence_ssrf_and_error_detail(tmp_path, m
         reset_body = reset.json()
         assert reset_body["source"] == "env"
         assert reset_body["external_url"] == "http://127.0.0.1:8091/v1/audio"
+
+
+def test_external_http_audio_runner_telemetry_headers_and_phase_detail(tmp_path):
+    wav_payload = make_wav_bytes(duration_seconds=0.3, sample_rate=44100, channels=2)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path in {"/health", "/v1/audio/health"}:
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "version": "1.1.0",
+                    "active_device": "cuda",
+                    "memory_mode": "staged",
+                    "gpu_name": "NVIDIA GeForce RTX 4060",
+                    "vram_free_gb": 7.1,
+                    "process_rss_gb": 1.4,
+                    "system_ram_used_pct": 41.2,
+                    "weights_cached": True,
+                },
+            )
+        if request.method == "POST" and request.url.path == "/v1/audio/generations":
+            return httpx.Response(
+                200,
+                content=wav_payload,
+                headers={
+                    "content-type": "audio/wav",
+                    "X-MiniMax-Device": "cuda",
+                    "X-MiniMax-Memory-Mode": "staged",
+                    "X-MiniMax-Peak-Rss-Bytes": str(6 * 1024**3),
+                    "X-MiniMax-Peak-Vram-Bytes": str(5 * 1024**3),
+                },
+            )
+        return httpx.Response(404)
+
+    backend = ExternalHttpAudioBackend(
+        endpoint_url="http://127.0.0.1:8091/v1/audio",
+        api_style="generic",
+        transport=httpx.MockTransport(handler),
+    )
+
+    status = asyncio.run(backend.probe())
+    assert status.available is True
+    assert status.active_device == "cuda"
+    assert status.memory_mode == "staged"
+    assert status.gpu_name == "NVIDIA GeForce RTX 4060"
+    assert status.vram_free_gb == pytest.approx(7.1)
+    assert status.process_rss_gb == pytest.approx(1.4)
+    assert status.system_ram_used_pct == pytest.approx(41.2)
+    assert status.weights_cached is True
+
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data_telemetry",
+        ffmpeg_bin=Path("/nonexistent/ffmpeg"),
+        ollama_enabled=False,
+    )
+    app = create_app(cfg)
+    app.state.audio.registry.register(backend, replace=True)
+    with TestClient(app, base_url="http://localhost") as client:
+        caps = client.get("/api/v1/audio/capabilities").json()
+        ext = next(b for b in caps["backends"] if b["id"] == "external-http")
+        assert ext["active_device"] == "cuda"
+        assert ext["memory_mode"] == "staged"
+        assert ext["weights_cached"] is True
+
+        resp = client.post(
+            "/api/v1/audio/jobs",
+            json={
+                "backend_id": "external-http",
+                "mode": "music",
+                "prompt": "synthwave instrumental",
+                "device": "cpu",
+            },
+        )
+        assert resp.status_code == 202
+        done = wait_audio_job(client, resp.json()["id"])
+        assert done["state"] == "completed"
+        # Actual runner device from X-MiniMax-Device overrides requested fallback label
+        assert done["execution_device"] == "cuda"
+        assert done["peak_ram_bytes"] == 6 * 1024**3
+        assert done["peak_vram_bytes"] == 5 * 1024**3
+        assert "phase_detail" in done
+
+
+def test_audio_language_auto_detection_and_style_wiring(tmp_path):
+    from omnicore.audio.types import detect_text_language
+
+    assert detect_text_language("Cześć, jak się masz dzisiaj? Proszę o muzykę.") == "pl"
+    assert detect_text_language("Hello world, this is an English prompt.") == "en"
+    assert detect_text_language("Guten Morgen, das ist eine deutsche Nachricht für dich.") == "de"
+    assert detect_text_language("Bonjour, merci beaucoup pour votre aide aujourd'hui.") == "fr"
+    assert detect_text_language("こんにちは、静かなピアノの曲を作ってください。") == "ja"
+    assert detect_text_language("12345 !!!") == "en"
+
+    params_pl = AudioParameters(
+        mode="music",
+        prompt="Spokojna ballada wieczorna, bardzo ciepły nastrój.",
+        style="acoustic guitar, warm soft vocals, intimate reverb",
+    )
+    assert params_pl.language == "pl"
+    assert params_pl.style == "acoustic guitar, warm soft vocals, intimate reverb"
+    assert params_pl.style_tags == "acoustic guitar, warm soft vocals, intimate reverb"
+
+    # Explicit language override is still respected
+    params_explicit = AudioParameters(
+        mode="tts", prompt="Hello world", language="de", style="calm narrator"
+    )
+    assert params_explicit.language == "de"
+
+    captured_body: dict = {}
+    wav_payload = make_wav_bytes(duration_seconds=0.25, sample_rate=44100, channels=2)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/audio/generations":
+            captured_body.update(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, content=wav_payload, headers={"content-type": "audio/wav"})
+        return httpx.Response(200, json={"status": "ok"})
+
+    backend = ExternalHttpAudioBackend(
+        endpoint_url="http://127.0.0.1:8091/v1/audio",
+        api_style="generic",
+        transport=httpx.MockTransport(handler),
+    )
+    work = tmp_path / "style_work"
+    work.mkdir()
+    ctx = AudioGenerationContext(job_id="style-e2e", parameters=params_pl, resolved_seed=7)
+    artifact = asyncio.run(backend.generate(ctx, work))
+    assert artifact.audio_path.is_file()
+    assert captured_body["language"] == "pl"
+    assert captured_body["style"] == "acoustic guitar, warm soft vocals, intimate reverb"
+    assert captured_body["style_tags"] == "acoustic guitar, warm soft vocals, intimate reverb"
+
+
+def test_yue2_music_preset_and_generic_audio_telemetry_headers(tmp_path):
+    presets = {preset.id: preset for preset in AUDIO_PRESETS}
+    assert "yue2_music" in presets
+    yue2 = presets["yue2_music"]
+    assert yue2.mode == "music"
+    assert yue2.vram_tier == "8gb_max"
+    assert yue2.output_format == "wav"
+    assert yue2.sample_rate == 48000
+    assert yue2.channels == 2
+    assert yue2.duration_seconds == 30.0
+    assert yue2.recommended_device == "cuda"
+    assert yue2.recommended_offload_to_cpu is True
+    assert yue2.recommended_low_vram is True
+
+    wav_payload = make_wav_bytes(duration_seconds=0.25, sample_rate=48000, channels=2)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/audio/generations":
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["style"] == "indie pop, female vocals, 104 bpm"
+            return httpx.Response(
+                200,
+                content=wav_payload,
+                headers={
+                    "content-type": "audio/wav",
+                    "X-Audio-Device": "cuda",
+                    "X-Audio-Peak-Rss-Bytes": str(5 * 1024**3),
+                    "X-Audio-Peak-Vram-Bytes": str(4 * 1024**3),
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "status": "ok",
+                "engine": "yue2",
+                "active_device": "cuda",
+                "memory_mode": "staged_low_vram_fp8",
+                "weights_cached": True,
+            },
+        )
+
+    backend = ExternalHttpAudioBackend(
+        endpoint_url="http://127.0.0.1:8092/v1/audio",
+        api_style="generic",
+        transport=httpx.MockTransport(handler),
+    )
+    params = AudioParameters(
+        mode="music",
+        prompt="[Verse]\nNeon rain on midnight glass",
+        style="indie pop, female vocals, 104 bpm",
+        duration_seconds=30.0,
+        output_format="wav",
+        sample_rate=48000,
+        channels=2,
+    )
+    work = tmp_path / "yue2_work"
+    work.mkdir()
+    ctx = AudioGenerationContext(job_id="yue2-headers", parameters=params, resolved_seed=11)
+    artifact = asyncio.run(backend.generate(ctx, work))
+    assert artifact.audio_path.is_file()
+    assert artifact.device == "cuda"
+    assert artifact.peak_ram_bytes == 5 * 1024**3
+    assert artifact.peak_vram_bytes == 4 * 1024**3
+
+
+def test_audio_config_scopes_api_key_and_blocks_private_network_override(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from omnicore.app import create_app
+    from omnicore.config import RuntimeConfig
+
+    seen_auth: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append((str(request.url), request.headers.get("authorization")))
+        return httpx.Response(200, json={"status": "ok", "version": "1.0"})
+
+    cfg = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        ollama_enabled=False,
+        audio_external_url="http://127.0.0.1:8091/v1/audio",
+        audio_external_api_key="super-secret-env-key",
+        audio_external_allow_private=False,
+    )
+    app = create_app(cfg)
+    app.state.audio.external_backend._transport = httpx.MockTransport(handler)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        # Original env origin receives Bearer key
+        caps = client.get("/api/v1/audio/capabilities")
+        assert caps.status_code == 200
+        assert any(
+            url.startswith("http://127.0.0.1:8091/") and auth == "Bearer super-secret-env-key"
+            for url, auth in seen_auth
+        )
+
+        # API client cannot enable allow_private_network when disabled on server
+        private_attempt = client.put(
+            "/api/v1/audio/config",
+            json={
+                "external_url": "http://192.168.1.50:8091/v1/audio",
+                "api_style": "generic",
+                "allow_private_network": True,
+            },
+        )
+        assert private_attempt.status_code == 403
+        assert private_attempt.json()["error"]["code"] == "audio_invalid_endpoint"
+
+        # Changing origin via API must NEVER send server env API key to the new origin
+        seen_auth.clear()
+        changed = client.put(
+            "/api/v1/audio/config",
+            json={
+                "external_url": "http://127.0.0.1:9999/v1/audio",
+                "api_style": "generic",
+                "allow_private_network": False,
+            },
+        )
+        assert changed.status_code == 200
+        assert seen_auth
+        assert all(auth is None for _, auth in seen_auth)

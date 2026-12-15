@@ -206,9 +206,15 @@ class VRAMOrchestrator:
 
         self._idle_timer = asyncio.create_task(_wait_and_unload(delay))
 
-    def _publish(self) -> None:
-        snapshot = self.snapshot_sync()
-        self.hub.publish(ServerEvent(type="vram.updated", task=snapshot.model_dump(mode="json")))
+    def _publish(self, snapshot: VRAMStatus | None = None) -> None:
+        payload = snapshot if snapshot is not None else self.snapshot_sync()
+        self.hub.publish(ServerEvent(type="vram.updated", task=payload.model_dump(mode="json")))
+
+    async def _publish_status(self) -> VRAMStatus:
+        """Fetch live GPU readings and broadcast the full VRAMStatus over /api/v1/events."""
+        current = await self.status()
+        self._publish(current)
+        return current
 
     def record_peak_vram(self, vram_bytes: int | None, *, workload: Workload = "image") -> None:
         if vram_bytes is None or vram_bytes <= 0:
@@ -498,16 +504,19 @@ class VRAMOrchestrator:
                     self._publish()
             yield self
         finally:
+            publish_status_after_unlock = False
             try:
                 if workload == "image":
                     if not keep_warm or self.idle_unload_seconds <= 0:
                         self.state = "unloading"
                         self._publish()
-                        await self._unload_image_locked()
-                        self.owner = "none"
-                        self.active_model = None
-                        self.state = "idle"
-                        self._publish()
+                        try:
+                            await asyncio.shield(self._unload_image_locked())
+                        finally:
+                            self.owner = "none"
+                            self.active_model = None
+                            self.state = "idle"
+                            self._publish()
                     else:
                         self.state = "idle"
                         self._schedule_image_idle_unload()
@@ -521,11 +530,13 @@ class VRAMOrchestrator:
                     if not keep_warm or effective_idle <= 0:
                         self.state = "unloading"
                         self._publish()
-                        await self._unload_video_locked()
-                        self.owner = "none"
-                        self.active_model = None
-                        self.state = "idle"
-                        self._publish()
+                        try:
+                            await asyncio.shield(self._unload_video_locked())
+                        finally:
+                            self.owner = "none"
+                            self.active_model = None
+                            self.state = "idle"
+                            self._publish()
                     else:
                         self.state = "idle"
                         self._schedule_video_idle_unload(effective_idle)
@@ -539,11 +550,13 @@ class VRAMOrchestrator:
                     if not keep_warm or effective_idle <= 0:
                         self.state = "unloading"
                         self._publish()
-                        await self._unload_audio_locked()
-                        self.owner = "none"
-                        self.active_model = None
-                        self.state = "idle"
-                        self._publish()
+                        try:
+                            await asyncio.shield(self._unload_audio_locked())
+                        finally:
+                            self.owner = "none"
+                            self.active_model = None
+                            self.state = "idle"
+                            self._publish()
                     else:
                         self.state = "idle"
                         self._schedule_audio_idle_unload(effective_idle)
@@ -553,10 +566,12 @@ class VRAMOrchestrator:
                     self.owner = "text" if text_model else "none"
                     self.active_model = text_model
                     self.state = "idle"
-                    if switched_for_text:
-                        self._publish()
+                    publish_status_after_unlock = True
             finally:
                 self._lock.release()
+            if publish_status_after_unlock:
+                with suppress(Exception):
+                    await self._publish_status()
 
     async def unload_audio_if_idle(self) -> bool:
         """Unload warm audio engine if idle timeout elapsed and GPU is not busy."""
@@ -612,8 +627,30 @@ class VRAMOrchestrator:
             self._publish()
             return True
 
+    async def notify_text_unloaded(self, unloaded_pids: list[int] | None = None) -> VRAMStatus:
+        """Clear active text model state after direct model unload and broadcast fresh VRAM."""
+        async with self._lock:
+            before_used, _ = await self._primary_vram_used()
+            pids = list(dict.fromkeys(unloaded_pids or ()))
+            after_used, freed, verified = await self._verify_vram_released(pids, before_used)
+            self.vram_before_unload_bytes = before_used
+            self.vram_after_unload_bytes = after_used
+            self.vram_freed_bytes = freed
+            self.vram_verified_released = verified
+            text_model = self._text_model_fn() if self._text_model_fn else None
+            if text_model:
+                self.owner = "text"
+                self.active_model = text_model
+            elif self.owner == "text" or self.active_model is not None:
+                self.owner = "none"
+                self.active_model = None
+            self.switching_from = None
+            self.switching_to = None
+            self.state = "idle"
+            return await self._publish_status()
+
     async def unload_all(self) -> VRAMStatus:
-        """Explicitly unload both LLM and Image engines and verify GPU VRAM recovery."""
+        """Explicitly unload all active inference engines and verify GPU VRAM recovery."""
         async with self._lock:
             self._cancel_idle_timer()
             self.state = "unloading"
@@ -628,7 +665,9 @@ class VRAMOrchestrator:
                 pids.extend(await self._image_unloader())
             if self._text_unloader is not None:
                 pids.extend(await self._text_unloader())
-            after_used, freed, verified = await self._verify_vram_released(pids, before_used)
+            after_used, freed, verified = await self._verify_vram_released(
+                list(dict.fromkeys(pids)), before_used
+            )
             self.vram_before_unload_bytes = before_used
             self.vram_after_unload_bytes = after_used
             self.vram_freed_bytes = freed
@@ -638,8 +677,7 @@ class VRAMOrchestrator:
             self.switching_from = None
             self.switching_to = None
             self.state = "idle"
-            self._publish()
-        return await self.status()
+            return await self._publish_status()
 
     async def update_config(self, update: VRAMConfigUpdate) -> VRAMStatus:
         async with self._lock:

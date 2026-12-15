@@ -21,6 +21,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import httpx
 
 from omnicore.schemas import BackendInfo, Capability, ResourceUsage
+from omnicore.security import validate_external_http_url
 from omnicore.text import nvidia
 from omnicore.text.files import FilePolicy
 from omnicore.text.native import native_environment
@@ -186,7 +187,23 @@ def parse_video_progress_line(
     cleaned = _ANSI_ESCAPE_RE.sub("", line)
     lowered = cleaned.casefold()
     phase: VideoJobPhase | None = None
-    if "loading" in lowered and any(k in lowered for k in ("model", "tensors", "weights", "vae")):
+    is_loading_bar = any(
+        k in lowered
+        for k in (
+            "loading pipeline",
+            "loading weights",
+            "loading checkpoint",
+            "loading shards",
+            "fetching ",
+            "downloading ",
+        )
+    )
+    if is_loading_bar or (
+        "loading" in lowered
+        and any(
+            k in lowered for k in ("model", "tensors", "weights", "vae", "components", "shards")
+        )
+    ):
         phase = "loading_model"
     elif "decoding" in lowered or "saving" in lowered or "encoding" in lowered:
         phase = "rendering"
@@ -197,7 +214,7 @@ def parse_video_progress_line(
     frame_tot: int | None = None
     step_source = cleaned
     frame_match = _FRAME_RE.search(cleaned)
-    if frame_match:
+    if frame_match and not is_loading_bar:
         cur, tot = int(frame_match.group(1)), int(frame_match.group(2))
         if tot > 0 and 0 <= cur <= tot:
             frame_cur, frame_tot = cur, tot
@@ -207,13 +224,20 @@ def parse_video_progress_line(
 
     step_cur: int | None = None
     step_tot: int | None = None
-    step_match = _STEP_RE.search(step_source) or _BAR_FRAC_RE.search(step_source)
-    if step_match:
-        cur, tot = int(step_match.group(1)), int(step_match.group(2))
-        if tot > 0 and 0 <= cur <= tot:
-            if fallback_steps <= 0 or tot == fallback_steps or tot <= 500:
-                step_cur, step_tot = cur, tot
-                phase = phase or "rendering"
+    if not is_loading_bar and phase != "loading_model":
+        explicit_step = _STEP_RE.search(step_source)
+        bar_step = None if explicit_step else _BAR_FRAC_RE.search(step_source)
+        step_match = explicit_step or bar_step
+        if step_match:
+            cur, tot = int(step_match.group(1)), int(step_match.group(2))
+            if tot > 0 and 0 <= cur <= tot:
+                if explicit_step is not None:
+                    if fallback_steps <= 0 or tot == fallback_steps or tot <= 500:
+                        step_cur, step_tot = cur, tot
+                        phase = phase or "rendering"
+                elif fallback_steps <= 0 or tot == fallback_steps:
+                    step_cur, step_tot = cur, tot
+                    phase = phase or "rendering"
 
     if frame_cur is not None and frame_tot is None and fallback_frames > 0:
         frame_tot = fallback_frames
@@ -742,7 +766,7 @@ class LocalSubprocessVideoBackend:
                     if execution_device.startswith("CUDA"):
                         proc_mem = None
                         with suppress(Exception):
-                            for pid in _proc_tree_pids(process.pid):
+                            for pid in await asyncio.to_thread(_proc_tree_pids, process.pid):
                                 mem = await self._vram_process_fn(pid)
                                 if isinstance(mem, int) and mem > 0:
                                     proc_mem = (proc_mem or 0) + mem
@@ -927,7 +951,7 @@ class LocalSubprocessVideoBackend:
             if self.cuda_supported:
                 with suppress(Exception):
                     total_vram = 0
-                    for pid in _proc_tree_pids(proc.pid):
+                    for pid in await asyncio.to_thread(_proc_tree_pids, proc.pid):
                         mem = await self._vram_process_fn(pid)
                         if isinstance(mem, int) and mem > 0:
                             total_vram += mem
@@ -937,6 +961,25 @@ class LocalSubprocessVideoBackend:
 
     async def stop(self) -> None:
         await self.unload()
+
+
+def validate_external_video_url(
+    raw_url: str,
+    *,
+    allow_private_network: bool = False,
+    resolve_dns: bool = False,
+) -> str:
+    """Validate an external video endpoint URL and block SSRF targets (metadata/link-local/etc.)."""
+    cleaned, err_kind, status = validate_external_http_url(
+        raw_url,
+        allow_private_network=allow_private_network,
+        resolve_dns=resolve_dns,
+    )
+    if err_kind == "dns":
+        raise VideoError("video_engine_unavailable", status)
+    if err_kind is not None or cleaned is None:
+        raise VideoError("video_invalid_endpoint", status)
+    return cleaned
 
 
 class ExternalHttpVideoBackend:
@@ -956,12 +999,22 @@ class ExternalHttpVideoBackend:
         *,
         api_key: str | None = None,
         backend_id: str = "external-http",
+        allow_private_network: bool = False,
         poll_interval: float = 1.0,
         request_timeout: float = 1800.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.id = backend_id
-        self.endpoint_url = endpoint_url.rstrip("/") if endpoint_url else None
+        self.allow_private_network = allow_private_network
+        self.endpoint_url = (
+            validate_external_video_url(
+                endpoint_url,
+                allow_private_network=allow_private_network,
+                resolve_dns=False,
+            )
+            if endpoint_url
+            else None
+        )
         self._api_key = api_key
         self.poll_interval = max(0.05, float(poll_interval))
         self.request_timeout = request_timeout
@@ -975,10 +1028,11 @@ class ExternalHttpVideoBackend:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
 
-    def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
+    def _client(self, timeout: float | httpx.Timeout = 30.0) -> httpx.AsyncClient:
         kwargs: dict[str, object] = {
             "timeout": timeout,
             "follow_redirects": False,
+            "trust_env": False,
         }
         if self._transport is not None:
             kwargs["transport"] = self._transport
@@ -999,6 +1053,12 @@ class ExternalHttpVideoBackend:
         available = False
         error_code: str | None = None
         try:
+            await asyncio.to_thread(
+                validate_external_video_url,
+                self.endpoint_url,
+                allow_private_network=self.allow_private_network,
+                resolve_dns=self._transport is None,
+            )
             async with self._client(timeout=5.0) as client:
                 resp = await client.get(f"{self.endpoint_url}/health", headers=self._headers())
             if 200 <= resp.status_code < 300:
@@ -1009,6 +1069,8 @@ class ExternalHttpVideoBackend:
                         version = body["version"][:128]
             else:
                 error_code = "video_engine_unavailable"
+        except VideoError as exc:
+            error_code = exc.code
         except httpx.HTTPError:
             error_code = "video_engine_unavailable"
 
@@ -1108,6 +1170,12 @@ class ExternalHttpVideoBackend:
     ) -> VideoArtifact:
         if not self.endpoint_url:
             raise VideoError("video_engine_unavailable", 503)
+        await asyncio.to_thread(
+            validate_external_video_url,
+            self.endpoint_url,
+            allow_private_network=self.allow_private_network,
+            resolve_dns=self._transport is None,
+        )
 
         started = time.monotonic()
         params = ctx.parameters
@@ -1126,8 +1194,14 @@ class ExternalHttpVideoBackend:
         }
 
         remote_job_id: str | None = None
+        http_timeout = httpx.Timeout(
+            connect=15.0,
+            read=self.request_timeout,
+            write=30.0,
+            pool=15.0,
+        )
         try:
-            async with self._client(timeout=60.0) as client:
+            async with self._client(timeout=http_timeout) as client:
                 async with asyncio.timeout(self.request_timeout):
                     resp = await client.post(
                         f"{self.endpoint_url}/generations",

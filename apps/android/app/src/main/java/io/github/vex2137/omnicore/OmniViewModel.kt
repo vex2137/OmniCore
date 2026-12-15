@@ -45,6 +45,11 @@ data class UiState(
     val loadedModelId: String? = null,
     val importProgress: Float? = null,
     val importingModelName: String? = null,
+    val audioConfig: AudioExternalConfigDto? = null,
+    val audioCapabilities: AudioCapabilitiesDto? = null,
+    val audioJobs: List<AudioJobDto> = emptyList(),
+    val audioBusy: Boolean = false,
+    val audioNotice: String? = null,
 ) {
     val connectionStatus: ConnectionStatus
         get() =
@@ -427,6 +432,11 @@ class OmniViewModel(
         val downloads = service.downloads()
         val diagnostics = service.diagnostics()
         val loadedId = (service as? LocalOmniRepository)?.loadedModelId()
+        val audioCfg = if (mutable.value.localMode) null else runCatching { service.audioConfig() }.getOrNull()
+        val audioCaps =
+            if (mutable.value.localMode) null else runCatching { service.audioCapabilities() }.getOrNull()
+        val audioJobs =
+            if (mutable.value.localMode) emptyList() else runCatching { service.listAudioJobs() }.getOrDefault(emptyList())
         mutable.update { previous ->
             previous.copy(
                 conversations = conversations,
@@ -435,6 +445,9 @@ class OmniViewModel(
                 downloads = downloads,
                 diagnostics = diagnostics,
                 loadedModelId = loadedId,
+                audioConfig = audioCfg,
+                audioCapabilities = audioCaps,
+                audioJobs = audioJobs,
                 selectedModel =
                     previous.selectedModel?.takeIf { id -> models.any { it.id == id } }
                         ?: models.firstOrNull()?.id,
@@ -554,9 +567,32 @@ class OmniViewModel(
         pending = request
         pendingConversation = conversation
         action { service ->
+            val currentConv = mutable.value.conversations.firstOrNull { it.id == conversation }
+            val derivedTitle =
+                if (currentConv != null && isDefaultConversationTitle(currentConv.title)) {
+                    deriveConversationTitle(request.content)
+                } else {
+                    ""
+                }
             val record = service.generate(conversation, request)
             pending = null
             pendingConversation = null
+            if (derivedTitle.isNotBlank()) {
+                runCatching { service.rename(conversation, derivedTitle) }
+                mutable.update { prev ->
+                    prev.copy(
+                        conversations =
+                            prev.conversations.map {
+                                if (it.id == conversation)
+                                    it.copy(
+                                        title = derivedTitle,
+                                        lastMessagePreview = deriveConversationTitle(request.content, 64),
+                                    )
+                                else it
+                            }
+                    )
+                }
+            }
             mutable.update { it.copy(draft = "", generation = record) }
             loadMessages(service, conversation)
             settings.generationId = record.id
@@ -790,6 +826,115 @@ class OmniViewModel(
         action { service ->
             service.importModel(path)
             refresh(service)
+        }
+    }
+
+    fun dismissAudioNotice() {
+        mutable.update { it.copy(audioNotice = null) }
+    }
+
+    fun refreshAudioStudio() {
+        val service = api ?: return
+        if (mutable.value.localMode || mutable.value.audioBusy) return
+        mutable.update { it.copy(audioBusy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val cfg = withContext(io) { runCatching { service.audioConfig() }.getOrNull() }
+                val caps = withContext(io) { runCatching { service.audioCapabilities() }.getOrNull() }
+                val jobs =
+                    withContext(io) { runCatching { service.listAudioJobs() }.getOrDefault(emptyList()) }
+                mutable.update {
+                    it.copy(audioConfig = cfg, audioCapabilities = caps, audioJobs = jobs)
+                }
+            } catch (e: Exception) {
+                error(e)
+            } finally {
+                mutable.update { it.copy(audioBusy = false) }
+            }
+        }
+    }
+
+    fun saveAudioExternalConfig(
+        rawUrl: String,
+        apiStyle: String,
+        allowPrivateNetwork: Boolean,
+        resetToEnv: Boolean = false,
+    ) {
+        val service = api ?: run {
+            mutable.update { it.copy(error = "not_connected") }
+            return
+        }
+        if (mutable.value.localMode || mutable.value.audioBusy) return
+        mutable.update { it.copy(audioBusy = true, error = null, audioNotice = null) }
+        viewModelScope.launch {
+            try {
+                val payload =
+                    if (resetToEnv) AudioExternalConfigUpdateDto(resetToEnv = true)
+                    else
+                        AudioExternalConfigUpdateDto(
+                            externalUrl = rawUrl.trim().ifBlank { null },
+                            apiStyle = apiStyle,
+                            allowPrivateNetwork = allowPrivateNetwork,
+                        )
+                val saved = withContext(io) { service.saveAudioConfig(payload) }
+                val caps = withContext(io) { runCatching { service.audioCapabilities() }.getOrNull() }
+                mutable.update {
+                    it.copy(
+                        audioConfig = saved,
+                        audioCapabilities = caps ?: it.audioCapabilities,
+                        audioNotice =
+                            if (saved.status?.available == true) "ready"
+                            else saved.status?.errorDetail ?: "saved",
+                    )
+                }
+            } catch (e: Exception) {
+                error(e)
+            } finally {
+                mutable.update { it.copy(audioBusy = false) }
+            }
+        }
+    }
+
+    fun submitAudioGeneration(mode: String, prompt: String, durationSeconds: Double) {
+        val service = api ?: run {
+            mutable.update { it.copy(error = "not_connected") }
+            return
+        }
+        val clean = prompt.trim()
+        if (mutable.value.localMode || mutable.value.audioBusy || clean.isEmpty()) return
+        mutable.update { it.copy(audioBusy = true, error = null, audioNotice = null) }
+        viewModelScope.launch {
+            try {
+                val defaultDuration =
+                    if (mode == "music") durationSeconds.coerceIn(2.0, 300.0)
+                    else durationSeconds.coerceIn(0.5, 120.0)
+                val job =
+                    withContext(io) {
+                        service.submitAudioJob(
+                            AudioGenerationRequestDto(
+                                mode = mode,
+                                prompt = clean,
+                                durationSeconds = defaultDuration,
+                                outputFormat = "wav",
+                            )
+                        )
+                    }
+                val jobs =
+                    withContext(io) {
+                        runCatching { service.listAudioJobs() }.getOrDefault(listOf(job))
+                    }
+                mutable.update {
+                    it.copy(
+                        audioJobs =
+                            if (jobs.any { j -> j.id == job.id }) jobs else listOf(job) + jobs,
+                        audioNotice = "queued",
+                    )
+                }
+            } catch (e: Exception) {
+                error(e)
+            } finally {
+                mutable.update { it.copy(audioBusy = false) }
+            }
         }
     }
 

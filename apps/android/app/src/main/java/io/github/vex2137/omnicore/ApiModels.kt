@@ -17,6 +17,9 @@ data class Conversation(
     val title: String = "",
     val parameters: Parameters = Parameters(),
     @SerialName("model_id") val modelId: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("last_message_preview") val lastMessagePreview: String? = null,
 )
 
 @Serializable
@@ -243,6 +246,121 @@ data class DiagnosticJob(
 
 @Serializable
 data class Diagnostics(@SerialName("generations") val jobs: List<DiagnosticJob> = emptyList())
+
+@Serializable
+data class AudioBackendStatusDto(
+    val id: String,
+    val kind: String = "external",
+    @SerialName("uses_local_gpu") val usesLocalGpu: Boolean = false,
+    val available: Boolean = false,
+    @SerialName("supported_modes") val supportedModes: List<String> = emptyList(),
+    val version: String? = null,
+    val endpoint: String? = null,
+    @SerialName("api_style") val apiStyle: String? = null,
+    @SerialName("active_device") val activeDevice: String? = null,
+    @SerialName("memory_mode") val memoryMode: String? = null,
+    @SerialName("gpu_name") val gpuName: String? = null,
+    @SerialName("vram_free_gb") val vramFreeGb: Double? = null,
+    @SerialName("process_rss_gb") val processRssGb: Double? = null,
+    @SerialName("error_code") val errorCode: String? = null,
+    @SerialName("error_detail") val errorDetail: String? = null,
+)
+
+@Serializable
+data class AudioCapabilitiesDto(
+    @SerialName("default_backend") val defaultBackend: String? = null,
+    val modes: List<String> = emptyList(),
+    val formats: List<String> = emptyList(),
+    @SerialName("ffmpeg_available") val ffmpegAvailable: Boolean = false,
+    @SerialName("max_duration_seconds") val maxDurationSeconds: Double = 300.0,
+    val backends: List<AudioBackendStatusDto> = emptyList(),
+)
+
+@Serializable
+data class AudioExternalConfigDto(
+    @SerialName("external_url") val externalUrl: String? = null,
+    @SerialName("api_style") val apiStyle: String = "auto",
+    @SerialName("allow_private_network") val allowPrivateNetwork: Boolean = false,
+    val source: String = "none",
+    @SerialName("env_external_url") val envExternalUrl: String? = null,
+    val status: AudioBackendStatusDto? = null,
+)
+
+@Serializable
+data class AudioExternalConfigUpdateDto(
+    @SerialName("external_url") val externalUrl: String? = null,
+    @SerialName("api_style") val apiStyle: String = "auto",
+    @SerialName("allow_private_network") val allowPrivateNetwork: Boolean = false,
+    @SerialName("reset_to_env") val resetToEnv: Boolean = false,
+)
+
+@Serializable
+data class AudioParametersDto(
+    val mode: String = "tts",
+    val prompt: String = "",
+    @SerialName("duration_seconds") val durationSeconds: Double = 30.0,
+    @SerialName("output_format") val outputFormat: String = "wav",
+)
+
+@Serializable
+data class AudioGenerationRequestDto(
+    val mode: String = "music",
+    val prompt: String,
+    @SerialName("duration_seconds") val durationSeconds: Double = 30.0,
+    @SerialName("output_format") val outputFormat: String = "wav",
+    @SerialName("backend_id") val backendId: String? = null,
+)
+
+@Serializable
+data class AudioJobDto(
+    val id: String,
+    val mode: String = "music",
+    @SerialName("backend_id") val backendId: String = "",
+    val state: String = "queued",
+    val phase: String = "queued",
+    @SerialName("phase_detail") val phaseDetail: String? = null,
+    val parameters: AudioParametersDto = AudioParametersDto(),
+    val progress: Double = 0.0,
+    @SerialName("elapsed_seconds") val elapsedSeconds: Double = 0.0,
+    @SerialName("output_format") val outputFormat: String? = null,
+    @SerialName("duration_seconds") val durationSeconds: Double? = null,
+    @SerialName("error_code") val errorCode: String? = null,
+    @SerialName("error_detail") val errorDetail: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+private val DEFAULT_UNTITLED_NAMES =
+    setOf("", "new conversation", "nowa rozmowa", "new chat", "nowy czat")
+
+fun isDefaultConversationTitle(title: String?): Boolean =
+    (title ?: "").trim().lowercase() in DEFAULT_UNTITLED_NAMES
+
+fun deriveConversationTitle(firstPrompt: String, maxChars: Int = 44): String {
+    val clean =
+        firstPrompt
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    if (clean.isEmpty()) return ""
+    return if (clean.length <= maxChars) clean else clean.take(maxChars - 1).trimEnd() + "…"
+}
+
+fun formatEngineBadge(backendId: String): String =
+    when (backendId.lowercase()) {
+        "llama.cpp-android" -> "llama.cpp"
+        "llama-server", "llama.cpp" -> "llama.cpp"
+        "ollama" -> "Ollama"
+        else -> backendId
+    }
+
+fun formatEngineSubtitle(backendId: String): String =
+    when (backendId.lowercase()) {
+        "llama.cpp-android" -> "Android"
+        else -> ""
+    }
 
 private val VALID_KV_CACHE_TYPES = setOf("f16", "q8_0", "q4_0")
 private val VALID_GPU_OFFLOAD_MODES = setOf("auto", "max", "manual", "cpu")

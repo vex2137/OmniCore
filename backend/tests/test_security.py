@@ -152,3 +152,73 @@ def test_explicit_remote_hostname_is_allowed(config):
             client.get("/api/v1/health", headers={"Authorization": f"Bearer {TOKEN}"}).status_code
             == 200
         )
+
+
+def test_loopback_localhost_origin_is_allowed_on_mutations_and_ws(config):
+    with TestClient(create_app(config), base_url=f"http://localhost:{config.port}") as client:
+        ok = client.put(
+            "/api/v1/settings",
+            json={"theme": "dark"},
+            headers={"Origin": f"http://localhost:{config.port}"},
+        )
+        assert ok.status_code == 200
+        wrong_port = client.put(
+            "/api/v1/settings",
+            json={"theme": "light"},
+            headers={"Origin": f"http://localhost:{config.port + 1}"},
+        )
+        assert wrong_port.status_code == 403
+        assert wrong_port.json()["error"]["code"] == "forbidden_origin"
+        with client.websocket_connect(
+            f"ws://localhost:{config.port}/api/v1/events",
+            subprotocols=["omnicore.v1"],
+            headers={"Origin": f"http://localhost:{config.port}"},
+        ) as ws:
+            assert ws.receive_json()["type"] == "hello"
+
+
+def test_large_artifact_and_conversation_import_body_limits(client):
+    conv = client.post("/api/v1/text/conversations", json={"title": "Big Artifact"}).json()
+    cid = conv["id"]
+    large_code = "x = 1\n" * 20_000  # ~120 KiB (> default 64 KiB cap, < 2 MiB artifact cap)
+    created = client.post(
+        f"/api/v1/conversations/{cid}/artifacts",
+        json={"filename": "big.py", "content": large_code},
+    )
+    assert created.status_code == 201
+    assert created.json()["filename"] == "big.py"
+
+    oversized_artifact = client.post(
+        f"/api/v1/conversations/{cid}/artifacts",
+        json={"filename": "huge.py", "content": "a" * (2 * 1024 * 1024 + 1024)},
+    )
+    assert oversized_artifact.status_code == 413
+
+    exported = client.get(f"/api/v1/text/conversations/{cid}/export").json()
+    exported["messages"] = [
+        {
+            "id": "m1",
+            "conversation_id": cid,
+            "role": "user",
+            "content": "hello " * 20_000,  # ~120 KiB
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }
+    ]
+    imported = client.post("/api/v1/text/conversations/import", json=exported)
+    assert imported.status_code == 201
+
+
+def test_pure_python_pdf_extraction_bounds_zlib_decompression():
+    import zlib
+
+    from omnicore.text.attachments import (
+        MAX_PDF_TOTAL_DECOMPRESSED_BYTES,
+        _extract_pdf_pure_python,
+    )
+
+    bomb_plain = b"A" * (MAX_PDF_TOTAL_DECOMPRESSED_BYTES * 2)
+    compressed = zlib.compress(bomb_plain, level=9)
+    fake_pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nstream\n" + compressed + b"\nendstream\n%%EOF"
+    text, _ = _extract_pdf_pure_python(fake_pdf)
+    assert isinstance(text, str)
+    assert len(text) <= MAX_PDF_TOTAL_DECOMPRESSED_BYTES

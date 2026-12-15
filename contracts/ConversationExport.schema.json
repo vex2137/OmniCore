@@ -3,12 +3,30 @@
     "GenerationParameters": {
       "additionalProperties": false,
       "properties": {
+        "batch_size": {
+          "anyOf": [
+            {
+              "maximum": 8192,
+              "minimum": 64,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Batch Size"
+        },
         "cache_type_k": {
           "default": "f16",
           "enum": [
             "f16",
             "q8_0",
-            "q4_0"
+            "q4_0",
+            "q4_1",
+            "q5_0",
+            "q5_1",
+            "iq4_nl"
           ],
           "title": "Cache Type K",
           "type": "string"
@@ -18,7 +36,11 @@
           "enum": [
             "f16",
             "q8_0",
-            "q4_0"
+            "q4_0",
+            "q4_1",
+            "q5_0",
+            "q5_1",
+            "iq4_nl"
           ],
           "title": "Cache Type V",
           "type": "string"
@@ -35,6 +57,59 @@
           "pattern": "^(cpu|auto|[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$",
           "title": "Device",
           "type": "string"
+        },
+        "draft_gpu_layers": {
+          "anyOf": [
+            {
+              "maximum": 999,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Draft Gpu Layers"
+        },
+        "draft_max_tokens": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Draft Max Tokens"
+        },
+        "draft_model_path": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Draft Model Path"
+        },
+        "enable_mmproj": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enable Mmproj"
         },
         "enable_thinking": {
           "anyOf": [
@@ -85,6 +160,18 @@
           "default": null,
           "title": "Gpu Offload Mode"
         },
+        "kv_offload": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kv Offload"
+        },
         "max_tokens": {
           "anyOf": [
             {
@@ -113,6 +200,45 @@
           "default": null,
           "title": "Min P"
         },
+        "mmproj_offload": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mmproj Offload"
+        },
+        "mmproj_path": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mmproj Path"
+        },
+        "n_cpu_moe": {
+          "anyOf": [
+            {
+              "maximum": 512,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Cpu Moe"
+        },
         "repeat_penalty": {
           "default": 1.1,
           "exclusiveMinimum": 0,
@@ -120,12 +246,79 @@
           "title": "Repeat Penalty",
           "type": "number"
         },
+        "rope_freq_base": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rope Freq Base"
+        },
+        "rope_scale": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 32.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rope Scale"
+        },
+        "rope_scaling": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "none",
+                "linear",
+                "yarn"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rope Scaling"
+        },
         "seed": {
           "default": 0,
           "maximum": 2147483647,
           "minimum": 0,
           "title": "Seed",
           "type": "integer"
+        },
+        "spec_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "auto",
+                "draft-mtp",
+                "draft-dflash",
+                "draft-dflash2",
+                "draft-simple",
+                "ngram-simple",
+                "ngram-mod"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spec Type"
         },
         "system_prompt": {
           "default": "",
@@ -159,6 +352,20 @@
           "default": null,
           "title": "Threads"
         },
+        "threads_batch": {
+          "anyOf": [
+            {
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threads Batch"
+        },
         "top_k": {
           "default": 40,
           "maximum": 1000,
@@ -172,6 +379,34 @@
           "maximum": 1,
           "title": "Top P",
           "type": "number"
+        },
+        "ubatch_size": {
+          "anyOf": [
+            {
+              "maximum": 8192,
+              "minimum": 32,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ubatch Size"
+        },
+        "yarn_orig_ctx": {
+          "anyOf": [
+            {
+              "maximum": 1048576,
+              "minimum": 512,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Yarn Orig Ctx"
         }
       },
       "title": "GenerationParameters",
@@ -376,6 +611,32 @@
           "default": null,
           "title": "Input Tokens"
         },
+        "last_turn_input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Turn Input Tokens"
+        },
+        "last_turn_output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Turn Output Tokens"
+        },
         "model_load_seconds": {
           "anyOf": [
             {
@@ -401,6 +662,19 @@
           ],
           "default": null,
           "title": "Output Tokens"
+        },
+        "peak_context_used_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Context Used Tokens"
         },
         "prompt_processing_seconds": {
           "anyOf": [

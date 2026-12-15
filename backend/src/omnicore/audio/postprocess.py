@@ -227,6 +227,7 @@ class AudioPostProcessor:
                 "json",
                 str(output_path),
             ]
+            proc: asyncio.subprocess.Process | None = None
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -265,6 +266,9 @@ class AudioPostProcessor:
                         return result
             except Exception as exc:
                 logger.debug("ffprobe failed for %s: %s", output_path, exc)
+            finally:
+                if proc is not None and proc.returncode is None:
+                    await self._terminate_process(proc)
 
         if detected_format == "wav" or output_path.suffix.lower() == ".wav":
             return await asyncio.to_thread(probe_wav_stdlib, output_path)
@@ -309,12 +313,22 @@ class AudioPostProcessor:
             final_path = media_dir / f"{job_id}.{final_format}"
             temp_path = media_dir / f".tmp-{job_id}.{final_format}"
             try:
+                effective_sample_rate = sample_rate
+                if normalize and effective_sample_rate is None:
+                    # FFmpeg loudnorm internally upsamples to 192 kHz unless -ar is pinned;
+                    # preserve the input sample rate to avoid 4x bloated WAV outputs.
+                    src_probe = await self.probe_audio(
+                        safe_input, ffmpeg=ffmpeg, detected_format=source_fmt
+                    )
+                    src_rate = src_probe.get("sample_rate")
+                    if isinstance(src_rate, int) and src_rate > 0:
+                        effective_sample_rate = src_rate
                 cmd = self.build_transcode_command(
                     ffmpeg,
                     safe_input,
                     temp_path,
                     output_format=final_format,
-                    sample_rate=sample_rate,
+                    sample_rate=effective_sample_rate,
                     channels=channels,
                     normalize=normalize,
                 )
@@ -329,7 +343,7 @@ class AudioPostProcessor:
                             safe_input,
                             temp_path,
                             output_format=final_format,
-                            sample_rate=sample_rate,
+                            sample_rate=effective_sample_rate,
                             channels=channels,
                             normalize=False,
                         )

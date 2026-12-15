@@ -153,56 +153,54 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel, onSaved: (() -> Unit)? = n
         HorizontalDivider(color = palette.border)
 
         val tempFloat = (temperature.toFloatOrNull() ?: 0.7f).coerceIn(0f, 2f)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                stringResource(R.string.temperature),
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.textPrimary,
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    stringResource(R.string.temperature),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textPrimary,
+                )
+                BadgeChip(
+                    text = "%.2f".format(tempFloat),
+                    containerColor = palette.accentSoft,
+                    contentColor = palette.accent,
+                    borderColor = palette.accent.copy(alpha = 0.35f),
+                )
+            }
+            Slider(
+                value = tempFloat,
+                onValueChange = { raw ->
+                    val snapped = (raw * 20f).roundToInt() / 20f
+                    temperature = "%.2f".format(java.util.Locale.US, snapped)
+                },
+                valueRange = 0f..2f,
+                steps = 39,
+                modifier = Modifier.testTag("parameter_${R.string.temperature}"),
             )
-            BadgeChip(
-                text = "%.2f".format(tempFloat),
-                containerColor = palette.accentSoft,
-                contentColor = palette.accent,
-                borderColor = palette.accent.copy(alpha = 0.35f),
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("0.20" to "0.2", "0.70" to "0.7", "1.00" to "1.0").forEach { (valStr, label) ->
+                    FilterChip(
+                        selected = kotlin.math.abs(tempFloat - valStr.toFloat()) < 0.025f,
+                        onClick = { temperature = valStr },
+                        label = { Text(label, style = MaterialTheme.typography.labelMedium.tabular()) },
+                    )
+                }
+            }
         }
-        Slider(
-            value = tempFloat,
-            onValueChange = { raw ->
-                val snapped = (raw * 20f).roundToInt() / 20f
-                temperature = "%.2f".format(java.util.Locale.US, snapped)
-            },
-            valueRange = 0f..2f,
-            steps = 39,
-        )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                temperature,
-                { temperature = it.take(16) },
-                label = { Text(stringResource(R.string.temperature)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f).testTag("parameter_${R.string.temperature}"),
-            )
-            OutlinedTextField(
-                topP,
-                { topP = it.take(16) },
-                label = { Text(stringResource(R.string.top_p)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f).testTag("parameter_${R.string.top_p}"),
-            )
-        }
+        OutlinedTextField(
+            topP,
+            { topP = it.take(16) },
+            label = { Text(stringResource(R.string.top_p)) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth().testTag("parameter_${R.string.top_p}"),
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -223,12 +221,11 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel, onSaved: (() -> Unit)? = n
             }
             OutlinedTextField(
                 tokens,
-                { tokens = it.take(16) },
-                label = { Text(stringResource(R.string.max_tokens)) },
+                { tokens = it.filter(Char::isDigit).take(8) },
                 placeholder = { Text(stringResource(R.string.max_tokens_unlimited)) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth().testTag("parameter_${R.string.max_tokens}"),
             )
         }
@@ -256,11 +253,11 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel, onSaved: (() -> Unit)? = n
             }
             OutlinedTextField(
                 context,
-                { context = it.take(16) },
-                label = { Text(stringResource(R.string.context)) },
+                { context = it.filter(Char::isDigit).take(8) },
+                placeholder = { Text(stringResource(R.string.context_custom_hint)) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth().testTag("parameter_${R.string.context}"),
             )
         }

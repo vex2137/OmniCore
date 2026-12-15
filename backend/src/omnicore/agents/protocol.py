@@ -53,9 +53,25 @@ _TRAILING_FINAL_JSON_RE = re.compile(
 _INVALID_JSON_ESCAPE_RE = re.compile(r"\\(?![/\"\\bfnrt]|u[0-9a-fA-F]{4})")
 _UNSAFE_PROSE_CMD_RE = re.compile(r"(?i)(?:^|:\s*|\b)(?:delete|remove|unlink)\s+file\b")
 _FINAL_TOOL_NAMES = {"final_answer", "final", "answer", "respond"}
+_TOOL_NAME_ALIASES = {
+    "write_file": "write_text",
+    "create_file": "write_text",
+    "save_file": "write_text",
+    "overwrite_file": "write_text",
+    "patch_file": "edit_file",
+    "replace_in_file": "edit_file",
+    "modify_file": "edit_file",
+    "update_file": "edit_file",
+    "apply_patch": "edit_file",
+    "str_replace": "edit_file",
+    "read_file": "read_text",
+    "view_file": "read_text",
+    "open_file": "read_text",
+}
 _KNOWN_TOOL_NAMES = {
     "read_text",
     "write_text",
+    "edit_file",
     "list_files",
     "find_files",
     "search_text",
@@ -64,9 +80,13 @@ _KNOWN_TOOL_NAMES = {
     "web_search",
     "fetch_url",
     "web_fetch",
+    "create_artifact",
+    "read_artifact_lines",
+    "patch_artifact",
+    *_TOOL_NAME_ALIASES,
     *_FINAL_TOOL_NAMES,
 }
-_INT_PARAM_NAMES = {"max_results", "max_chars"}
+_INT_PARAM_NAMES = {"max_results", "max_chars", "start_line", "end_line"}
 
 
 def _extract_final_text(mapping: dict) -> str | None:
@@ -357,6 +377,10 @@ def _normalize_single_object(data: dict) -> dict | list[dict]:
         args_dict = data["arguments"]
         if "query" in args_dict and ("grant_id" in args_dict or "path" in args_dict):
             data = {**data, "name": "search_text"}
+        elif any(k in args_dict for k in ("edits", "unified_diff", "old_text", "search")) and (
+            "path" in args_dict or "file_path" in args_dict
+        ):
+            data = {**data, "name": "edit_file"}
         elif "mode" in args_dict and "content" in args_dict:
             data = {**data, "name": "write_text"}
         elif (

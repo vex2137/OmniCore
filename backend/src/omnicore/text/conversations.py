@@ -54,6 +54,13 @@ class ConversationExport(WireModel):
     messages: list[MessageRecord] = Field(max_length=10000)
 
 
+class AllConversationsExport(WireModel):
+    schema_version: Literal[1] = 1
+    exported_at: str
+    count: int = Field(ge=0)
+    conversations: list[ConversationExport] = Field(default_factory=list)
+
+
 class Conversations:
     def __init__(self, store: TextStore):
         self.store = store
@@ -115,18 +122,20 @@ class Conversations:
             connection.execute(
                 "DELETE FROM text_jobs WHERE kind='agent-settings' AND id=?", (conversation_id,)
             )
-            for row in connection.execute(
-                "SELECT id,record FROM text_jobs WHERE kind='agent-run'"
-            ).fetchall():
-                if json.loads(row[1])["conversation_id"] == conversation_id:
-                    connection.execute(
-                        "DELETE FROM text_jobs WHERE kind='agent-run' AND id=?", (row[0],)
-                    )
+            for kind in ("agent-run", "agent-folder-grant"):
+                for row in connection.execute(
+                    "SELECT id,record FROM text_jobs WHERE kind=?", (kind,)
+                ).fetchall():
+                    if json.loads(row[1]).get("conversation_id") == conversation_id:
+                        connection.execute(
+                            "DELETE FROM text_jobs WHERE kind=? AND id=?", (kind, row[0])
+                        )
 
     def delete_all(self) -> int:
         with self.store.db.connect() as connection, connection:
             removed = connection.execute("SELECT COUNT(*) FROM text_conversations").fetchone()[0]
             connection.execute("DELETE FROM text_conversations")
+            connection.execute("DELETE FROM conversation_summaries")
             connection.execute("DELETE FROM text_generation_keys")
             connection.execute(
                 "DELETE FROM text_jobs WHERE kind IN "
@@ -184,6 +193,10 @@ class Conversations:
                     "DELETE FROM text_messages WHERE conversation_id=? AND seq>?",
                     (conversation_id, seq),
                 )
+                connection.execute(
+                    "DELETE FROM conversation_summaries WHERE conversation_id=?",
+                    (conversation_id,),
+                )
         return updated
 
     def delete_message(
@@ -208,6 +221,10 @@ class Conversations:
                     "DELETE FROM text_messages WHERE conversation_id=? AND id=?",
                     (conversation_id, message_id),
                 )
+            connection.execute(
+                "DELETE FROM conversation_summaries WHERE conversation_id=?",
+                (conversation_id,),
+            )
             return int(cur.rowcount or 0)
 
     def clear_messages(self, conversation_id: str) -> int:
@@ -215,6 +232,10 @@ class Conversations:
         with self.store.db.connect() as connection, connection:
             cur = connection.execute(
                 "DELETE FROM text_messages WHERE conversation_id=?",
+                (conversation_id,),
+            )
+            connection.execute(
+                "DELETE FROM conversation_summaries WHERE conversation_id=?",
                 (conversation_id,),
             )
             return int(cur.rowcount or 0)
@@ -285,6 +306,15 @@ class Conversations:
             model_id=record.model_id,
             parameters=record.parameters,
             messages=self.messages(conversation_id),
+        )
+
+    def export_all(self) -> AllConversationsExport:
+        items = self.list()
+        exported = [self.export(conv.id) for conv in items]
+        return AllConversationsExport(
+            exported_at=timestamp(),
+            count=len(exported),
+            conversations=exported,
         )
 
     def import_json(self, document: ConversationExport):

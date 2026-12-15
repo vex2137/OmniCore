@@ -1008,3 +1008,253 @@ def test_qwen_json_protocol_still_executes_calculate(tmp_path):
         await agents.service.generations.close()
 
     asyncio.run(exercise())
+
+
+def test_agent_edit_file_and_aliases_apply_directly_on_disk_in_full_access(tmp_path):
+    import stat
+
+    from omnicore.agents.service import AgentSettings
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    script = workspace / "app.py"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "def greet(name):\n"
+        '    return f"Hello {name}"\n\n'
+        'if __name__ == "__main__":\n'
+        '    print(greet("World"))\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    async def exercise():
+        agents, conv, _ = setup(
+            tmp_path / "run",
+            [
+                # 1) Model reads file via alias read_file
+                tool("read_file", path="app.py"),
+                # 2) Model edits file in place via patch_file alias + old_text/new_text aliases
+                tool(
+                    "patch_file",
+                    path="app.py",
+                    old_text='    return f"Hello {name}"',
+                    new_text='    return f"Hi {name}!"',
+                    encoding="utf-8",
+                ),
+                # 3) Model writes a new helper via write_file alias + text alias + benign extra
+                tool(
+                    "write_file",
+                    path="helper.py",
+                    text="VALUE = 42\n",
+                    encoding="utf-8",
+                ),
+                FINAL,
+            ],
+        )
+        agents.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent", access_mode="full_access").model_dump(),
+        )
+        agents.files.grant(conv.id, workspace, allow_write=True)
+
+        rec = await agents.submit(conv.id, AgentRequest(content="Edytuj plik app.py"))
+        await agents.tasks[rec["id"]]
+        saved = agents.record(rec["id"])
+        assert saved["state"] == "completed"
+        assert [s["tool"] for s in saved["steps"]] == ["read_text", "edit_file", "write_text"]
+        assert all(s["state"] == "completed" for s in saved["steps"])
+        assert saved["steps"][1]["result_summary"]["written"] is True
+        assert saved["steps"][1]["result_summary"]["added_lines"] == 1
+        assert saved["steps"][1]["result_summary"]["removed_lines"] == 1
+
+        # Verify actual file content and preserved executable permissions on disk!
+        updated_text = script.read_text(encoding="utf-8")
+        assert 'return f"Hi {name}!"' in updated_text
+        assert 'return f"Hello {name}"' not in updated_text
+        assert stat.S_IMODE(script.stat().st_mode) == 0o755
+        assert (workspace / "helper.py").read_text(encoding="utf-8") == "VALUE = 42\n"
+
+        # Verify pasted file path normalizes requested_folder_path to parent directory!
+        intent, _, req_dir = agents._extract_folder_target(f"Popraw plik {script}")
+        assert intent is True
+        assert req_dir == str(workspace)
+
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_agent_edit_file_requires_approval_in_restricted_and_blocks_in_locked(tmp_path):
+    from omnicore.agents.service import AgentSettings
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "notes.txt"
+    target.write_text("line1\nold\nline3\n", encoding="utf-8")
+
+    async def exercise():
+        agents, conv, _ = setup(
+            tmp_path / "restricted",
+            [
+                tool("edit_file", path="notes.txt", edits=[{"search": "old", "replace": "new"}]),
+                FINAL,
+            ],
+        )
+        agents.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent", access_mode="restricted").model_dump(),
+        )
+        agents.files.grant(conv.id, workspace, allow_write=True)
+        run = await agents.submit(conv.id, AgentRequest(content="Edit file notes.txt"))
+        step = await waiting(agents, run["id"])
+        assert "-old" in step["diff"] and "+new" in step["diff"]
+        agents.approve(run["id"], step["id"], step["proposal_id"], True)
+        await agents.tasks[run["id"]]
+        assert agents.record(run["id"])["state"] == "completed"
+        assert target.read_text(encoding="utf-8") == "line1\nnew\nline3\n"
+
+        # Locked mode rejects edit_file without modifying disk.
+        agents.store.save_job(
+            "agent-settings",
+            conv.id,
+            AgentSettings(mode="agent", access_mode="locked").model_dump(),
+        )
+        agents2, conv2, _ = setup(
+            tmp_path / "locked",
+            [
+                tool("edit_file", path="notes.txt", search="new", replace="blocked"),
+                FINAL,
+            ],
+        )
+        agents2.store.save_job(
+            "agent-settings",
+            conv2.id,
+            AgentSettings(mode="agent", access_mode="locked").model_dump(),
+        )
+        agents2.files.grant(conv2.id, workspace, allow_write=True)
+        run2 = await agents2.submit(conv2.id, AgentRequest(content="Edit file notes.txt"))
+        await agents2.tasks[run2["id"]]
+        saved2 = agents2.record(run2["id"])
+        assert saved2["steps"][0]["error_code"] == "agent_permission_denied"
+        assert target.read_text(encoding="utf-8") == "line1\nnew\nline3\n"
+
+        await agents.close()
+        await agents.service.generations.close()
+        await agents2.close()
+        await agents2.service.generations.close()
+
+    asyncio.run(exercise())
+
+
+def test_multistep_agent_context_occupancy_tracks_single_turn_not_cumulative_sum(tmp_path):
+    """10 steps x 20K prompt tokens must report ~20K KV occupancy, NOT 200K."""
+    from omnicore.text.types import GenerationParameters, TextChunk
+
+    class TenStepEngine:
+        id = "llama.cpp"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def probe(self):
+            from omnicore.schemas import BackendInfo, Capability
+
+            return BackendInfo(
+                id="llama.cpp", version="1.0", available=True, capabilities=[Capability.TEXT]
+            )
+
+        async def capabilities(self, _model):
+            return ["text-generation"]
+
+        async def load(self, _path, _params, file_descriptor=None):
+            pass
+
+        async def stream(self, _model, _messages, _params):
+            self.calls += 1
+            # Each turn sees ~20K prompt tokens (growing slightly per step) + 400 output tokens.
+            prompt_toks = 19_500 + self.calls * 100  # 19600 .. 20500 across 10 turns
+            out_toks = 400
+            if self.calls < 10:
+                reply = json.dumps(
+                    {
+                        "kind": "tool",
+                        "name": "calculate",
+                        "arguments": {"expression": f"{self.calls} + 1"},
+                    }
+                )
+            else:
+                reply = json.dumps({"kind": "final", "text": "All 10 steps done."})
+            yield TextChunk(
+                content=reply,
+                input_tokens=prompt_toks,
+                output_tokens=out_toks,
+                finish_reason="stop",
+            )
+
+        async def unload(self, _model=None):
+            pass
+
+        async def stop(self):
+            pass
+
+        async def resources(self):
+            from omnicore.schemas import ResourceUsage
+
+            return ResourceUsage()
+
+    async def exercise():
+        agents, conv, _ = setup(tmp_path, [])
+        engine = TenStepEngine()
+        agents.service.engines["llama.cpp"] = engine
+        rec = await agents.submit(
+            conv.id,
+            AgentRequest(
+                content="Run 10 calculations",
+                parameters=GenerationParameters(context_size=131_072),
+            ),
+        )
+        await agents.tasks[rec["id"]]
+        saved = agents.record(rec["id"])
+        assert saved["state"] == "completed"
+        assert saved["turns"] == 10
+        assert engine.calls == 10
+
+        stats = saved["statistics"]
+        # Cumulative run totals stay accurately tracked across all 10 steps:
+        expected_cum_in = sum(19_500 + i * 100 for i in range(1, 11))  # 200,500
+        assert stats["input_tokens"] == expected_cum_in
+        assert stats["output_tokens"] == 4_000
+        assert stats["total_tokens"] == expected_cum_in + 4_000
+
+        # Single-turn KV occupancy reflects ONLY the last/peak single turn (~20.9K), NEVER 200K!
+        assert stats["last_turn_input_tokens"] == 20_500
+        assert stats["last_turn_output_tokens"] == 400
+        assert stats["context_used_tokens"] == 20_900
+        assert stats["peak_context_used_tokens"] == 20_900
+        assert stats["context_used_tokens"] < 30_000
+
+        # Live record["context"] also separates single-turn KV from cumulative total_input_tokens.
+        ctx = saved["context"]
+        assert ctx["prompt_tokens"] == 20_500
+        assert ctx["output_tokens"] == 400
+        assert ctx["used_tokens"] == 20_900
+        assert ctx["peak_used_tokens"] == 20_900
+        assert ctx["total_input_tokens"] == expected_cum_in
+        assert ctx["total_output_tokens"] == 4_000
+
+        # Persisted assistant message carries identical single-turn occupancy telemetry.
+        last_msg = agents.service.history.messages(conv.id)[-1]
+        assert last_msg.statistics is not None
+        assert last_msg.statistics.context_used_tokens == 20_900
+        assert last_msg.statistics.last_turn_input_tokens == 20_500
+        assert last_msg.statistics.last_turn_output_tokens == 400
+        assert last_msg.statistics.input_tokens == expected_cum_in
+
+        await agents.close()
+        await agents.service.generations.close()
+
+    asyncio.run(exercise())

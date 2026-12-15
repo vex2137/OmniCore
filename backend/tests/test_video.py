@@ -1597,3 +1597,51 @@ def test_concurrent_queued_video_jobs_complete_serially_and_clean_up(tmp_path):
         assert stats["completed_jobs"] == 2
         assert stats["queue_depth"] == 0
         assert stats["active_job_id"] is None
+
+
+def test_parse_video_progress_line_ignores_diffusers_loading_bars():
+    phase, sc, st, fc, ft = parse_video_progress_line(
+        "Loading pipeline components...:  60%|██████| 3/5 [00:00<00:00, 13.89it/s]",
+        fallback_steps=12,
+        fallback_frames=16,
+    )
+    assert phase == "loading_model"
+    assert (sc, st, fc, ft) == (None, None, None, None)
+
+    phase2, sc2, st2, fc2, ft2 = parse_video_progress_line(
+        "Loading weights: 100%|████████| 372/372 [00:01<00:00, 310.0it/s]",
+        fallback_steps=12,
+        fallback_frames=16,
+    )
+    assert phase2 == "loading_model"
+    assert (sc2, st2, fc2, ft2) == (None, None, None, None)
+
+    phase3, sc3, st3, fc3, ft3 = parse_video_progress_line(
+        "Sampling step 7/12",
+        fallback_steps=12,
+        fallback_frames=16,
+    )
+    assert phase3 == "rendering"
+    assert (sc3, st3) == (7, 12)
+    assert (fc3, ft3) == (None, None)
+
+
+def test_external_http_video_backend_ssrf_and_client_hardening():
+    from omnicore.video.backends import ExternalHttpVideoBackend, validate_external_video_url
+
+    for blocked in (
+        "file:///etc/passwd",
+        "http://169.254.169.254/latest/meta-data",
+        "http://metadata.google.internal/computeMetadata/v1",
+        "http://192.168.1.50:8090",
+    ):
+        with pytest.raises(VideoError) as exc:
+            validate_external_video_url(blocked)
+        assert exc.value.code == "video_invalid_endpoint"
+        assert exc.value.status in {403, 422}
+
+    assert validate_external_video_url("http://127.0.0.1:8090/v1/") == "http://127.0.0.1:8090/v1"
+    backend = ExternalHttpVideoBackend("http://127.0.0.1:8090/v1", request_timeout=900.0)
+    client = backend._client(timeout=backend.request_timeout)
+    assert client._trust_env is False
+    asyncio.run(client.aclose())

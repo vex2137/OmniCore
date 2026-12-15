@@ -595,7 +595,7 @@ def test_context_settings_uses_vram_for_gpu_and_preserves_manual_and_cpu(monkeyp
 
     cpu_auto = ctx_mod.context_settings(deepseek_9b, device="cpu", gpu_offload_mode="cpu")
     assert cpu_auto["memory_kind"] == "ram"
-    assert cpu_auto["effective_tokens"] == 32768
+    assert cpu_auto["effective_tokens"] == 131072
 
     manual = {
         **deepseek_9b,
@@ -882,3 +882,53 @@ def test_clear_conversation_messages_preserves_conversation_and_settings(text_ap
         assert conv_after.status_code == 200
         assert conv_after.json()["title"] == "Keep Settings"
         assert conv_after.json()["parameters"]["temperature"] == 0.42
+
+
+def test_context_api_allows_extended_256k_with_rope_scaling_and_accounts_for_kv_ram(
+    client, app, monkeypatch
+):
+    import omnicore.text.context as ctx_mod
+
+    monkeypatch.setattr(ctx_mod, "_system_vram_total_bytes", lambda: 8188 * 1024**2)
+    monkeypatch.setattr(ctx_mod, "_system_available_memory_bytes", lambda: 26 * 1024**3)
+
+    model = app.state.text.store.add_model(
+        backend="llama.cpp",
+        location="fixture-yarn",
+        name="Dense-8B-32K",
+        size_bytes=int(4.5 * 1024**3),
+        format="GGUF",
+        metadata={
+            "architecture": "llama",
+            "metadata": {
+                "llama.context_length": 32768,
+                "llama.block_count": 32,
+                "llama.attention.head_count_kv": 8,
+                "llama.attention.key_length": 128,
+                "llama.attention.value_length": 128,
+            },
+        },
+    )
+    model.parameters = {"cache_type_k": "q4_0", "cache_type_v": "q4_0"}
+    app.state.text.store.update_model(model)
+    url = f"/api/v1/text/models/{model.id}/context"
+
+    # Without RoPE scaling, exceeding native 32768 still returns 422.
+    assert client.put(url, json={"mode": "manual", "manual_tokens": 131072}).status_code == 422
+
+    # With rope_scaling="yarn", up to 262144 is accepted cleanly.
+    ok = client.put(url, json={"mode": "manual", "manual_tokens": 262144, "rope_scaling": "yarn"})
+    assert ok.status_code == 200
+    info_gpu = client.get(url).json()
+    assert info_gpu["effective_tokens"] == 262144
+    assert info_gpu["extended_maximum"] == 262144
+    est_gpu_vram = info_gpu["gpu"]["model_estimated_vram_bytes"]
+    assert est_gpu_vram is not None
+
+    # Switching KV cache to RAM (kv_offload=False) drops GPU VRAM estimate to weights only.
+    stored = app.state.text.store.model(model.id)
+    stored.parameters = {**stored.parameters, "kv_offload": False}
+    app.state.text.store.update_model(stored)
+    info_ram = client.get(url).json()
+    assert info_ram["memory_kind"] == "ram"
+    assert info_ram["gpu"]["model_estimated_vram_bytes"] < est_gpu_vram

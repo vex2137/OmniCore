@@ -17,10 +17,18 @@ from omnicore.config import RuntimeConfig
 from omnicore.diagnostics import HardwareSnapshot, hardware_snapshot
 from omnicore.events import EventHub
 from omnicore.image.types import ImageStats
-from omnicore.schemas import BackendInfo, WireModel
+from omnicore.schemas import BackendInfo, ServerEvent, WireModel
 from omnicore.text import nvidia
+from omnicore.text.artifacts import (
+    ArtifactCreateRequest,
+    ArtifactDetail,
+    ArtifactPatchRequest,
+    ArtifactStore,
+    ArtifactSummary,
+)
 from omnicore.text.context import context_settings, model_context_limit
 from omnicore.text.conversations import (
+    AllConversationsExport,
     Conversation,
     ConversationExport,
     Conversations,
@@ -41,15 +49,28 @@ from omnicore.text.generation import (
     GenerationRecord,
     GenerationRequest,
 )
-from omnicore.text.llama_server import LlamaServerStatus
+from omnicore.text.gguf import (
+    discover_companion_draft,
+    discover_companion_mmproj,
+    discover_companion_small_draft,
+)
+from omnicore.text.llama_server import LlamaServerStatus, is_moe_model, should_enable_cpu_moe
 from omnicore.text.models import ModelManager
 from omnicore.text.offload import (
     estimate_kv_cache_bytes,
+    estimate_ssm_state_bytes,
     inspect_gguf_layout,
     layout_from_metadata,
 )
 from omnicore.text.store import ModelRecord, TextStore
-from omnicore.text.strata import StrataPresetConfig, list_strata_presets
+from omnicore.text.strata import (
+    StrataPresetConfig,
+    StrataStatus,
+    discover_strata_profiles,
+    list_strata_presets,
+    resolve_strata_binary,
+    validate_strata_profile_path,
+)
 from omnicore.text.types import GenerationParameters, TextError
 from omnicore.vram import VRAMStatus
 
@@ -67,6 +88,12 @@ class ModelDelete(WireModel):
 class ModelContext(WireModel):
     mode: Literal["auto", "manual"]
     manual_tokens: int = Field(default=2048, ge=128, le=1_048_576)
+    rope_scaling: Literal["auto", "none", "linear", "yarn"] | None = None
+
+
+class StrataStartRequest(WireModel):
+    profile_path: str | None = Field(default=None, max_length=4096)
+    max_context: int | None = Field(default=None, ge=512, le=262_144)
 
 
 class ModelGpuSettings(WireModel):
@@ -174,6 +201,8 @@ class TextService:
         self.orchestrator = orchestrator
         self.image_stats_provider = None
         self.store = TextStore(db)
+        self.artifacts = ArtifactStore(db)
+        self.hub = hub
         directory = config.data_dir.absolute() / "models"
         self.models = ModelManager(self.store, FilePolicy((*config.model_roots, directory)))
         self.llama = LlamaEngine(
@@ -189,8 +218,28 @@ class TextService:
             )
         self.strata: StrataEngine | None = None
         if config.strata_enabled:
-            self.strata = StrataEngine(config.strata_url, preset=config.strata_preset)
+            self.strata = StrataEngine(
+                config.strata_url,
+                preset=config.strata_preset,
+                binary=config.strata_binary,
+                profile_path=config.strata_profile,
+            )
             self.engines["strata"] = self.strata
+        else:
+            strata_bin = resolve_strata_binary(config.strata_binary)
+            strata_profiles = discover_strata_profiles() if strata_bin is not None else []
+            default_profile = config.strata_profile or (
+                Path(strata_profiles[0]["path"]) if strata_profiles else None
+            )
+            if strata_bin is not None and default_profile is not None:
+                self.strata = StrataEngine(
+                    f"http://127.0.0.1:{config.strata_port}/v1",
+                    preset=config.strata_preset,
+                    binary=strata_bin,
+                    profile_path=default_profile,
+                    port=config.strata_port,
+                )
+                self.engines["strata"] = self.strata
         self.llama_server_engine: LlamaServerEngine | None = None
         if (
             config.llama_server_enabled
@@ -203,7 +252,12 @@ class TextService:
                 if ls_cfg is not None
                 else f"http://{config.llama_server_host}:{config.llama_server_port}/v1"
             )
-            self.llama_server_engine = LlamaServerEngine(config=ls_cfg, url=ls_url, defaults=config)
+            self.llama_server_engine = LlamaServerEngine(
+                config=ls_cfg,
+                url=ls_url,
+                defaults=config,
+                model_policy=self.models.policy,
+            )
             self.engines["llama-server"] = self.llama_server_engine
         self.downloads = DownloadManager(
             self.store, HuggingFace(config.hf_token), directory, self.models.import_gguf
@@ -216,6 +270,7 @@ class TextService:
             timeout=config.generation_timeout,
             orchestrator=orchestrator,
             gguf_engine_resolver=self.resolve_gguf_engine,
+            artifacts=self.artifacts,
         )
         self.history = Conversations(self.store)
         self.agents = Agents(self)
@@ -235,7 +290,10 @@ class TextService:
                 else f"http://{self.config.llama_server_host}:{self.config.llama_server_port}/v1"
             )
             self.llama_server_engine = LlamaServerEngine(
-                config=ls_cfg, url=ls_url, defaults=self.config
+                config=ls_cfg,
+                url=ls_url,
+                defaults=self.config,
+                model_policy=self.models.policy,
             )
             self.engines["llama-server"] = self.llama_server_engine
         return self.llama_server_engine
@@ -244,6 +302,8 @@ class TextService:
         if self.llama_server_engine is not None:
             return True
         if path is not None and is_multipart_gguf(path.name):
+            return True
+        if path is not None and is_moe_model(path) and should_enable_cpu_moe(path):
             return True
         if record is not None:
             meta = record.metadata if isinstance(record.metadata, dict) else {}
@@ -266,6 +326,8 @@ class TextService:
             await self.llama_server_engine.start()
 
     def _active_text_model_name(self) -> str | None:
+        if self.strata is not None and self.strata.is_running:
+            return self.strata.model or "strata"
         model = getattr(self.llama, "model", None)
         proc = getattr(self.llama, "process", None)
         if model and proc is not None and getattr(proc, "returncode", None) is None:
@@ -280,6 +342,13 @@ class TextService:
 
     async def _unload_all_text_engines(self) -> list[int]:
         pids: list[int] = []
+        if self.strata is not None:
+            s_proc = self.strata.process
+            if s_proc is not None and isinstance(getattr(s_proc, "pid", None), int):
+                pids.append(s_proc.pid)
+            stopped = await self.strata.stop_process()
+            if isinstance(stopped, list):
+                pids.extend(stopped)
         proc = getattr(self.llama, "process", None)
         if proc is not None and getattr(proc, "returncode", None) is None:
             pid = getattr(proc, "pid", None)
@@ -288,11 +357,13 @@ class TextService:
         unload_fn = getattr(self.llama, "unload", None)
         if callable(unload_fn):
             await unload_fn()
-        if self.llama_server_engine is not None and self.llama_server_engine.is_running:
+        if self.llama_server_engine is not None:
             ls_proc = self.llama_server_engine.process
             if ls_proc is not None and isinstance(getattr(ls_proc, "pid", None), int):
                 pids.append(ls_proc.pid)
-            await self.llama_server_engine.stop_process()
+            stopped_ls = await self.llama_server_engine.stop_process()
+            if isinstance(stopped_ls, list):
+                pids.extend(stopped_ls)
         ollama = self.engines.get("ollama")
         if ollama is not None:
             with suppress(Exception):
@@ -303,10 +374,11 @@ class TextService:
                         if name:
                             with suppress(Exception):
                                 await ollama.unload(name)
-        return pids
+        return list(dict.fromkeys(pids))
 
     def initialize(self):
         self.store.initialize()
+        self.artifacts.initialize()
         self.downloads.initialize()
         self.generations.initialize()
         self.agents.initialize()
@@ -388,6 +460,155 @@ def routes(service: TextService):
     def strata_presets():
         return list_strata_presets()
 
+    @router.get("/strata/status", response_model=StrataStatus)
+    async def strata_status():
+        if service.strata is not None:
+            st = await service.strata.status()
+            if st.context_length is not None:
+                synced = await run_in_threadpool(
+                    service.models.sync_strata_profile_metadata,
+                    model_name=st.model_name,
+                    profile_path=st.profile_path,
+                    context_length=st.context_length,
+                    max_context_length=st.max_context_length,
+                )
+                if synced and not st.model_id:
+                    st.model_id = synced[0].id
+                    service.strata.active_model_id = synced[0].id
+            return st
+        executable = resolve_strata_binary(service.config.strata_binary)
+        profiles = discover_strata_profiles() if executable is not None else []
+        first_prof = profiles[0] if profiles else None
+        first_ctx = first_prof.get("context_length") if first_prof else None
+        first_max = first_prof.get("max_context_length") if first_prof else None
+        if first_prof is not None and first_ctx is not None:
+            await run_in_threadpool(
+                service.models.sync_strata_profile_metadata,
+                model_name=str(first_prof["model_name"]),
+                profile_path=str(first_prof["path"]),
+                context_length=int(first_ctx),
+                max_context_length=int(first_max) if first_max else None,
+            )
+        return StrataStatus(
+            installed=executable is not None,
+            configured=first_prof is not None,
+            running=False,
+            available=False,
+            endpoint_url=f"http://127.0.0.1:{service.config.strata_port}/v1",
+            binary_path=str(executable) if executable else None,
+            profile_path=str(first_prof["path"]) if first_prof else None,
+            model_name=str(first_prof["model_name"]) if first_prof else None,
+            context_size=int(first_ctx) if first_ctx is not None else None,
+            context_length=int(first_ctx) if first_ctx is not None else None,
+            max_context_length=int(first_max) if first_max is not None else None,
+            available_profiles=profiles,
+        )
+
+    @router.post("/strata/start", response_model=StrataStatus)
+    async def strata_start(body: StrataStartRequest | None = None):
+        validated_profile: Path | None = None
+        if body is not None and body.profile_path:
+            configured = (
+                service.strata._configured_profile
+                if service.strata is not None
+                else service.config.strata_profile
+            )
+            allowed_dirs = (
+                service.strata._allowed_profile_dirs if service.strata is not None else None
+            )
+            validated_profile = validate_strata_profile_path(
+                body.profile_path,
+                allowed_dirs=allowed_dirs,
+                configured_profile=configured,
+            )
+        if service.strata is None:
+            executable = resolve_strata_binary(service.config.strata_binary)
+            profiles = discover_strata_profiles() if executable is not None else []
+            chosen = (
+                validated_profile
+                if validated_profile is not None
+                else Path(profiles[0]["path"])
+                if profiles
+                else None
+            )
+            if executable is None or chosen is None:
+                raise TextError(
+                    "engine_unavailable",
+                    503,
+                    detail="Strata CLI or launch profile not found on this machine.",
+                )
+            service.strata = StrataEngine(
+                f"http://127.0.0.1:{service.config.strata_port}/v1",
+                preset=service.config.strata_preset,
+                binary=executable,
+                profile_path=chosen,
+                port=service.config.strata_port,
+            )
+            service.engines["strata"] = service.strata
+        service.require_idle()
+        async with service.generations.submission_lock, service.generations.semaphore:
+            service.require_idle()
+            profile_arg = str(validated_profile) if validated_profile is not None else None
+            max_ctx_arg = body.max_context if body is not None else None
+            async with AsyncExitStack() as vram_stack:
+                if service.orchestrator is not None:
+                    await vram_stack.enter_async_context(
+                        service.orchestrator.use(
+                            "text", model_name=service.strata.model or "strata"
+                        )
+                    )
+                # Release llama.cpp / llama-server VRAM cleanly before starting Strata.
+                if service.llama.process is not None and service.llama.process.returncode is None:
+                    await service.llama.unload()
+                if (
+                    service.llama_server_engine is not None
+                    and service.llama_server_engine.is_running
+                ):
+                    await service.llama_server_engine.stop_process()
+                await service.strata.start_process(profile_arg, max_context=max_ctx_arg)
+            synced = await service.models.register_strata(
+                service.strata,
+                profile_path=str(service.strata.profile_path)
+                if service.strata.profile_path
+                else None,
+                context_length=service.strata.context_size,
+            )
+            if synced:
+                service.strata.active_model_id = synced[0].id
+            return await service.strata.status()
+
+    @router.post("/strata/stop", response_model=StrataStatus)
+    async def strata_stop():
+        if service.strata is None:
+            return StrataStatus(
+                installed=resolve_strata_binary(service.config.strata_binary) is not None,
+                endpoint_url=f"http://127.0.0.1:{service.config.strata_port}/v1",
+            )
+        service.require_idle()
+        async with service.generations.submission_lock, service.generations.semaphore:
+            service.require_idle()
+            pids = await service.strata.stop_process()
+            if service.orchestrator is not None:
+                await service.orchestrator.notify_text_unloaded(
+                    pids if isinstance(pids, list) else []
+                )
+            return await service.strata.status()
+
+    @router.post("/models/sync-strata", response_model=list[ModelRecord])
+    async def sync_strata():
+        if service.strata is None:
+            raise TextError("engine_unavailable", 503)
+        st = await service.strata.status()
+        synced = await service.models.register_strata(
+            service.strata,
+            profile_path=st.profile_path,
+            context_length=st.context_length,
+            max_context_length=st.max_context_length,
+        )
+        if synced:
+            service.strata.active_model_id = synced[0].id
+        return synced
+
     @router.get("/llama-server/status", response_model=LlamaServerStatus)
     async def llama_server_status():
         ls = service.llama_server_engine
@@ -459,7 +680,11 @@ def routes(service: TextService):
         service.require_idle()
         async with service.generations.submission_lock, service.generations.semaphore:
             service.require_idle()
-            await service.llama_server_engine.stop_process()
+            pids = await service.llama_server_engine.stop_process()
+            if service.orchestrator is not None:
+                await service.orchestrator.notify_text_unloaded(
+                    pids if isinstance(pids, list) else []
+                )
             return await service.llama_server_engine.status()
 
     @router.get("/status", response_model=dict[str, int])
@@ -472,10 +697,37 @@ def routes(service: TextService):
             "generation_queue_limit": 16,
         }
 
+    def _is_model_loaded(record: ModelRecord) -> bool:
+        if record.backend == "strata":
+            if service.strata is None or not service.strata.is_running:
+                return False
+            return bool(
+                service.strata.active_model_id == record.id
+                or (service.strata.model and service.strata.model in {record.location, record.name})
+            )
+        if record.backend == "llama.cpp":
+            if (
+                service.llama_server_engine is not None
+                and service.llama_server_engine.is_running
+                and service.llama_server_engine.model == record.location
+            ):
+                return True
+            proc = getattr(service.llama, "process", None)
+            if (
+                proc is not None
+                and getattr(proc, "returncode", None) is None
+                and service.llama.model == record.location
+            ):
+                return True
+        return False
+
     def _with_gguf_layout(record: ModelRecord) -> ModelRecord:
-        if record.backend != "llama.cpp" or record.size_bytes <= 0:
-            return record
         meta_dict = record.metadata if isinstance(record.metadata, dict) else {}
+        is_loaded = _is_model_loaded(record)
+        if record.backend != "llama.cpp" or record.size_bytes <= 0:
+            if meta_dict.get("loaded") == is_loaded:
+                return record
+            return record.model_copy(update={"metadata": {**meta_dict, "loaded": is_loaded}})
         raw_inner = meta_dict.get("metadata")
         inner_meta = raw_inner if isinstance(raw_inner, dict) else {}
         arch = meta_dict.get("architecture") or inner_meta.get("general.architecture")
@@ -488,7 +740,31 @@ def routes(service: TextService):
         ctx_limit = model_context_limit(record)
         if ctx_limit:
             layout["context_length"] = ctx_limit
-        return record.model_copy(update={"metadata": {**meta_dict, "layout": layout}})
+        updated_meta = {**meta_dict, "layout": layout, "loaded": is_loaded}
+        updated_caps = list(record.capabilities)
+        if record.location:
+            loc = Path(record.location)
+            if loc.is_file():
+                target_info = {
+                    "name": record.name,
+                    "architecture": arch,
+                    "metadata": inner_meta,
+                }
+                mmproj = discover_companion_mmproj(loc, target_info)
+                if mmproj is not None:
+                    updated_meta["mmproj_path"] = str(mmproj)
+                    if "vision-input" not in updated_caps:
+                        updated_caps.append("vision-input")
+                draft = discover_companion_draft(loc, target_info)
+                if draft is not None:
+                    updated_meta["companion_draft_path"] = str(draft[0])
+                    updated_meta["companion_spec_type"] = draft[1]
+                small_draft = discover_companion_small_draft(loc, target_info)
+                if small_draft is not None:
+                    updated_meta["companion_small_draft_path"] = str(small_draft)
+                if (layout.get("nextn_predict_layers") or 0) > 0:
+                    updated_meta["has_builtin_mtp"] = True
+        return record.model_copy(update={"metadata": updated_meta, "capabilities": updated_caps})
 
     @router.get("/models", response_model=list[ModelRecord])
     def models(
@@ -625,9 +901,20 @@ def routes(service: TextService):
             )
             arch = meta_dict.get("architecture") or inner_meta.get("general.architecture")
             layout = layout_from_metadata(inner_meta, arch, record.size_bytes)
-            model_est_vram = int(record.size_bytes) + estimate_kv_cache_bytes(
-                layout, int(settings.get("effective_tokens") or 4096)
+            cache_k = str((record.parameters or {}).get("cache_type_k") or "f16")
+            cache_v = str((record.parameters or {}).get("cache_type_v") or "f16")
+            kv_offload = (record.parameters or {}).get("kv_offload")
+            kv_vram_est = (
+                estimate_ssm_state_bytes(layout)
+                if kv_offload is False
+                else estimate_kv_cache_bytes(
+                    layout,
+                    int(settings.get("effective_tokens") or 4096),
+                    cache_type_k=cache_k,
+                    cache_type_v=cache_v,
+                )
             )
+            model_est_vram = int(record.size_bytes) + kv_vram_est
         norm_layers = (
             0
             if eff_mode == "cpu"
@@ -673,10 +960,20 @@ def routes(service: TextService):
             eff_mode = (
                 saved_gpu.get("gpu_offload_mode") if isinstance(saved_gpu, dict) else None
             ) or record.parameters.get("gpu_offload_mode")
-            maximum = context_settings(record, device=eff_dev, gpu_offload_mode=eff_mode)["maximum"]
-            if body.mode == "manual" and body.manual_tokens > maximum:
+            ctx_info = context_settings(record, device=eff_dev, gpu_offload_mode=eff_mode)
+            eff_rope = body.rope_scaling or (record.parameters or {}).get("rope_scaling")
+            allowed_max = (
+                ctx_info["extended_maximum"]
+                if eff_rope in {"auto", "linear", "yarn"}
+                else ctx_info["maximum"]
+            )
+            if body.mode == "manual" and body.manual_tokens > allowed_max:
                 raise TextError("context_limit_exceeded", 422)
             record.metadata["desktop_context"] = body.model_dump(mode="json")
+            if body.rope_scaling is not None:
+                merged_params = dict(record.parameters or {})
+                merged_params["rope_scaling"] = body.rope_scaling
+                record.parameters = merged_params
             return await run_in_threadpool(service.store.update_model, record)
 
     @router.put("/models/{model_id}/gpu", response_model=ModelRecord)
@@ -727,6 +1024,46 @@ def routes(service: TextService):
         async with service.generations.submission_lock, service.generations.semaphore:
             service.require_idle()
             record = await run_in_threadpool(service.store.model, model_id)
+            if record.backend == "strata":
+                if service.strata is None:
+                    raise TextError("engine_unavailable", 503)
+                async with AsyncExitStack() as vram_stack:
+                    if service.orchestrator is not None:
+                        await vram_stack.enter_async_context(
+                            service.orchestrator.use("text", model_name=record.name)
+                        )
+                    if (
+                        service.llama.process is not None
+                        and service.llama.process.returncode is None
+                    ):
+                        await service.llama.unload()
+                    if (
+                        service.llama_server_engine is not None
+                        and service.llama_server_engine.is_running
+                    ):
+                        await service.llama_server_engine.stop_process()
+                    profile_override = (
+                        record.metadata.get("strata_profile")
+                        if isinstance(record.metadata, dict)
+                        else None
+                    )
+                    await service.strata.start_process(
+                        profile_override, max_context=body.context_size
+                    )
+                    service.strata.active_model_id = record.id
+                    record.capabilities = await service.strata.capabilities(record.location)
+                    if service.strata.context_size:
+                        st_loaded = await service.strata.status()
+                        record.metadata["context_length"] = service.strata.context_size
+                        if st_loaded.max_context_length:
+                            record.metadata["max_context_length"] = st_loaded.max_context_length
+                if record.compatibility != "tested":
+                    record.compatibility = "load_verified"
+                saved_params = body.model_dump(mode="json")
+                if service.strata.context_size:
+                    saved_params["context_size"] = service.strata.context_size
+                record.parameters = saved_params
+                return await run_in_threadpool(service.store.update_model, record)
             path = await run_in_threadpool(service.models.validated_reference, model_id)
             use_managed = service.should_use_llama_server(path, record)
             async with AsyncExitStack() as vram_stack:
@@ -734,6 +1071,8 @@ def routes(service: TextService):
                     await vram_stack.enter_async_context(
                         service.orchestrator.use("text", model_name=record.name)
                     )
+                if service.strata is not None and service.strata.is_running:
+                    await service.strata.stop_process()
                 if use_managed:
                     if (
                         service.llama.process is not None
@@ -757,7 +1096,8 @@ def routes(service: TextService):
             if record.compatibility != "tested":
                 record.compatibility = "load_verified"
             record.parameters = body.model_dump(mode="json")
-            return await run_in_threadpool(service.store.update_model, record)
+            saved = await run_in_threadpool(service.store.update_model, record)
+            return _with_gguf_layout(saved)
 
     @router.post("/models/{model_id}/unload", response_model=dict[str, str])
     async def unload(model_id: str):
@@ -765,15 +1105,29 @@ def routes(service: TextService):
         async with service.generations.submission_lock, service.generations.semaphore:
             service.require_idle()
             record = await run_in_threadpool(service.store.model, model_id)
-            if (
-                record.backend == "llama.cpp"
-                and service.llama_server_engine is not None
-                and service.llama_server_engine.is_running
-            ):
-                await service.llama_server_engine.stop_process()
-            engine = service.engines.get(record.backend)
-            if engine:
-                await engine.unload(record.location if record.backend == "ollama" else None)
+            unloaded_pids: list[int] = []
+            if record.backend == "strata" and service.strata is not None:
+                stopped = await service.strata.stop_process()
+                if isinstance(stopped, list):
+                    unloaded_pids.extend(stopped)
+            else:
+                if record.backend == "llama.cpp" and service.llama_server_engine is not None:
+                    stopped_ls = await service.llama_server_engine.stop_process()
+                    if isinstance(stopped_ls, list):
+                        unloaded_pids.extend(stopped_ls)
+                proc = getattr(service.llama, "process", None)
+                if (
+                    record.backend == "llama.cpp"
+                    and proc is not None
+                    and getattr(proc, "returncode", None) is None
+                    and isinstance(getattr(proc, "pid", None), int)
+                ):
+                    unloaded_pids.append(proc.pid)
+                engine = service.engines.get(record.backend)
+                if engine:
+                    await engine.unload(record.location if record.backend == "ollama" else None)
+            if service.orchestrator is not None:
+                await service.orchestrator.notify_text_unloaded(unloaded_pids)
             return {"status": "unloaded"}
 
     @router.delete("/models/{model_id}", response_model=dict[str, str])
@@ -867,6 +1221,10 @@ def routes(service: TextService):
     def conversations(query: str = Query(default="", max_length=256)):
         return service.history.list(query)
 
+    @router.get("/conversations/export-all", response_model=AllConversationsExport)
+    def export_all_conversations():
+        return service.history.export_all()
+
     @router.get("/conversations/{conversation_id}", response_model=Conversation)
     def conversation(conversation_id: str):
         return service.history.get(conversation_id)
@@ -886,8 +1244,11 @@ def routes(service: TextService):
         async with service.generations.submission_lock:
             service.require_idle()
             removed = await run_in_threadpool(service.history.delete_all)
+            service.agents.files.close()
             service.agents.files.grants.clear()
             service.agents.live.clear()
+            service.agents.live_turns.clear()
+            service.agents._run_started.clear()
             service.agents.tokens.clear()
             return {"status": "removed", "deleted": removed}
 
@@ -895,10 +1256,10 @@ def routes(service: TextService):
     async def delete_conversation(conversation_id: str):
         async with service.generations.submission_lock:
             service.require_idle(conversation_id=conversation_id)
-            await run_in_threadpool(service.history.delete, conversation_id)
             for grant in list(service.agents.files.grants.values()):
                 if grant.active and grant.conversation_id == conversation_id:
-                    service.agents.files.revoke(grant.id, conversation_id)
+                    service.agents.revoke_folder(grant.id, conversation_id)
+            await run_in_threadpool(service.history.delete, conversation_id)
             return {"status": "removed"}
 
     @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageRecord])
@@ -1026,5 +1387,80 @@ def routes(service: TextService):
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    return router
+
+
+def artifact_routes(service: TextService) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1/conversations/{conversation_id}/artifacts",
+        tags=["Code Artifacts"],
+    )
+
+    def _ensure_conversation(conversation_id: str) -> None:
+        service.history.get(conversation_id)
+
+    def _publish_artifact_event(
+        conversation_id: str,
+        action: str,
+        artifact: ArtifactSummary | None = None,
+        artifact_id: str | None = None,
+    ) -> None:
+        payload: dict = {"conversation_id": conversation_id, "action": action}
+        if artifact is not None:
+            payload["artifact"] = artifact.model_dump(mode="json", exclude={"content"})
+            payload["artifact_id"] = artifact.id
+        elif artifact_id is not None:
+            payload["artifact_id"] = artifact_id
+        service.hub.publish(ServerEvent(type="artifact_updated", task=payload))
+
+    @router.get("", response_model=list[ArtifactSummary])
+    async def list_artifacts(
+        conversation_id: str,
+        include_content: bool = Query(default=False),
+    ):
+        await run_in_threadpool(_ensure_conversation, conversation_id)
+        return await run_in_threadpool(
+            service.artifacts.list, conversation_id, include_content=include_content
+        )
+
+    @router.get("/{artifact_id}", response_model=ArtifactDetail)
+    async def get_artifact(conversation_id: str, artifact_id: str):
+        await run_in_threadpool(_ensure_conversation, conversation_id)
+        return await run_in_threadpool(service.artifacts.get, conversation_id, artifact_id)
+
+    @router.post("", response_model=ArtifactDetail, status_code=201)
+    async def create_artifact(conversation_id: str, body: ArtifactCreateRequest):
+        await run_in_threadpool(_ensure_conversation, conversation_id)
+        detail = await run_in_threadpool(
+            service.artifacts.create_or_update,
+            conversation_id,
+            body.filename,
+            body.content,
+            language=body.language,
+            summary=body.summary,
+        )
+        summary = ArtifactSummary(**detail.model_dump(exclude={"versions", "content"}))
+        _publish_artifact_event(
+            conversation_id, "created" if detail.version == 1 else "patched", summary
+        )
+        return detail
+
+    @router.patch("/{artifact_id}", response_model=ArtifactDetail)
+    async def patch_artifact(conversation_id: str, artifact_id: str, body: ArtifactPatchRequest):
+        await run_in_threadpool(_ensure_conversation, conversation_id)
+        detail = await run_in_threadpool(
+            service.artifacts.patch, conversation_id, artifact_id, body
+        )
+        summary = ArtifactSummary(**detail.model_dump(exclude={"versions", "content"}))
+        _publish_artifact_event(conversation_id, "patched", summary)
+        return detail
+
+    @router.delete("/{artifact_id}", response_model=dict[str, str])
+    async def delete_artifact(conversation_id: str, artifact_id: str):
+        await run_in_threadpool(_ensure_conversation, conversation_id)
+        await run_in_threadpool(service.artifacts.delete, conversation_id, artifact_id)
+        _publish_artifact_event(conversation_id, "deleted", artifact_id=artifact_id)
+        return {"status": "deleted"}
 
     return router

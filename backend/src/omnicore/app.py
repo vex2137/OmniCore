@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import socket
 import sqlite3
 from contextlib import asynccontextmanager, suppress
@@ -39,12 +40,14 @@ from omnicore.schemas import (
     WireModel,
 )
 from omnicore.security import SecurityBoundary, error_response
-from omnicore.text.api import GenerationWatch, TextService, routes
+from omnicore.text.api import GenerationWatch, TextService, artifact_routes, routes
 from omnicore.text.attachments import routes as attachment_routes
 from omnicore.text.types import TextError
 from omnicore.video.api import VideoService, video_routes
 from omnicore.vram import VRAMOrchestrator
 from omnicore.web.routes import web_routes
+
+logger = logging.getLogger(__name__)
 
 
 def _detect_lan_ipv4() -> str | None:
@@ -189,7 +192,8 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
         title="OmniCore",
         version=__version__,
         description=(
-            "Local Text & Image AI backend with llama.cpp, Ollama, and stable-diffusion.cpp."
+            "Local Text, Image, Video, Audio, and Agent AI backend with "
+            "llama.cpp, Strata, Ollama, and stable-diffusion.cpp."
         ),
         lifespan=lifespan,
         responses=errors,
@@ -205,6 +209,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     app.state.video = video
     app.state.audio = audio
     app.include_router(routes(text))
+    app.include_router(artifact_routes(text))
     app.include_router(agent_routes(text))
     app.include_router(attachment_routes())
     app.include_router(image_routes(image))
@@ -273,6 +278,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def internal_error(request: Request, exc: Exception):
+        logger.exception("Unhandled error in %s %s", request.method, request.url.path)
         return error_response("internal_error", 500, request.headers.get("accept-language"))
 
     @app.get("/api/v1/health", response_model=Health, operation_id="getHealth")
@@ -433,7 +439,14 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
                         group.cancel_scope.cancel()
             finally:
                 with anyio.CancelScope(shield=True):
-                    for job_id in watched:
-                        await app.state.text.generations.cancel(job_id)
+                    for job_id in list(watched):
+                        try:
+                            await app.state.text.generations.cancel(job_id)
+                        except Exception as exc:
+                            logger.debug(
+                                "Skipping cancel for watched job %s on disconnect: %s",
+                                job_id,
+                                exc,
+                            )
 
     return app

@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -57,6 +58,8 @@ import io.github.vex2137.omnicore.ui.theme.OmniSectionHeader
 import io.github.vex2137.omnicore.ui.theme.OmniTheme
 import io.github.vex2137.omnicore.ui.theme.StatusPill
 import io.github.vex2137.omnicore.ui.theme.tabular
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.delay
 
 @Composable
@@ -359,6 +362,8 @@ private fun errorMessageRes(code: String): Int =
         "model_load_failed",
         "model_load_timeout" -> R.string.error_model_load
         "stream_disconnected" -> R.string.error_stream
+        "audio_invalid_endpoint" -> R.string.error_audio_invalid_endpoint
+        "audio_engine_unavailable" -> R.string.error_audio_unavailable
         else -> R.string.error_generic
     }
 
@@ -406,6 +411,17 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
     val palette = LocalOmniPalette.current
     val title = stringResource(R.string.new_chat)
     val activeEngine = s.engines.firstOrNull { it.info.available } ?: s.engines.firstOrNull()
+    var showAudioSheet by remember { mutableStateOf(false) }
+    var activeStudioSheet by remember { mutableStateOf<String?>(null) }
+
+    val engineDisplayValue = activeEngine?.info?.id?.let(::formatEngineBadge) ?: "—"
+    val engineSubPrefix = activeEngine?.info?.id?.let(::formatEngineSubtitle).orEmpty()
+    val engineAvailText =
+        stringResource(
+            if (activeEngine?.info?.available == true) R.string.available else R.string.unavailable
+        )
+    val engineCaption =
+        if (engineSubPrefix.isNotEmpty()) "$engineSubPrefix · $engineAvailText" else engineAvailText
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -536,7 +552,7 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     DashboardMetricCard(
@@ -546,26 +562,22 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
                         caption = stringResource(R.string.models_count, s.models.size),
                         accent = palette.accent,
                         onClick = { navigate(2) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     DashboardMetricCard(
                         icon = Icons.Default.DeveloperBoard,
                         label = stringResource(R.string.metric_engine),
-                        value = activeEngine?.info?.id ?: "—",
-                        caption =
-                            stringResource(
-                                if (activeEngine?.info?.available == true) R.string.available
-                                else R.string.unavailable
-                            ),
+                        value = engineDisplayValue,
+                        caption = engineCaption,
                         accent =
                             if (activeEngine?.info?.available == true) palette.success
                             else palette.textMuted,
                         onClick = { navigate(4) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     DashboardMetricCard(
@@ -575,7 +587,7 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
                         caption = stringResource(R.string.recent),
                         accent = palette.accentIndigo,
                         onClick = { navigate(1) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     DashboardMetricCard(
                         icon = if (s.localMode) Icons.Default.PhoneAndroid else Icons.Default.Dns,
@@ -587,7 +599,67 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
                                 ?: stringResource(if (s.localMode) R.string.mode_cpu else R.string.mode_remote),
                         accent = palette.success,
                         onClick = { navigate(3) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+            }
+        }
+
+        // Multi-Studio Quick Access (Audio, Images, Video, Agents)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OmniSectionHeader(
+                    title = stringResource(R.string.studios_section),
+                    icon = Icons.Default.AutoAwesome,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioQuickCard(
+                        icon = Icons.Default.GraphicEq,
+                        title = stringResource(R.string.studio_audio),
+                        subtitle = stringResource(R.string.studio_audio_sub),
+                        accent = palette.accentIndigo,
+                        online = !s.localMode && s.connected,
+                        onClick = {
+                            if (!s.localMode && s.connected) vm.refreshAudioStudio()
+                            showAudioSheet = true
+                        },
+                        modifier = Modifier.weight(1f).fillMaxHeight().testTag("studio_audio_card"),
+                    )
+                    StudioQuickCard(
+                        icon = Icons.Default.Image,
+                        title = stringResource(R.string.studio_images),
+                        subtitle = stringResource(R.string.studio_images_sub),
+                        accent = palette.accent,
+                        online = !s.localMode && s.connected,
+                        onClick = { activeStudioSheet = "images" },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioQuickCard(
+                        icon = Icons.Default.Videocam,
+                        title = stringResource(R.string.studio_video),
+                        subtitle = stringResource(R.string.studio_video_sub),
+                        accent = palette.warning,
+                        online = !s.localMode && s.connected,
+                        onClick = { activeStudioSheet = "videos" },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    StudioQuickCard(
+                        icon = Icons.Default.SmartToy,
+                        title = stringResource(R.string.studio_agents),
+                        subtitle = stringResource(R.string.studio_agents_sub),
+                        accent = palette.success,
+                        online = !s.localMode && s.connected,
+                        onClick = { activeStudioSheet = "agents" },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
             }
@@ -655,6 +727,12 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
         } else {
             items(s.conversations.take(8), key = { it.id }) { conv ->
                 val modelLabel = s.models.firstOrNull { it.id == conv.modelId }?.name
+                val relTime = formatRelativeTime(conv.updatedAt ?: conv.createdAt)
+                val displayTitle =
+                    conv.title
+                        .takeUnless(::isDefaultConversationTitle)
+                        ?: conv.lastMessagePreview?.takeIf { it.isNotBlank() }
+                        ?: conv.title.ifBlank { title }
                 Surface(
                     onClick = {
                         vm.openConversation(conv.id)
@@ -666,7 +744,7 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -689,14 +767,27 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                conv.title.ifBlank { title },
+                                displayTitle,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = palette.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (!modelLabel.isNullOrBlank()) {
-                                BadgeChip(text = modelLabel)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (!modelLabel.isNullOrBlank()) {
+                                    BadgeChip(text = modelLabel)
+                                }
+                                if (!relTime.isNullOrBlank()) {
+                                    Text(
+                                        relTime,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textMuted,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                         Icon(
@@ -707,6 +798,87 @@ private fun HomeScreen(s: UiState, vm: OmniViewModel, navigate: (Int) -> Unit) {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    if (showAudioSheet) {
+        AudioStudioBottomSheet(
+            s = s,
+            vm = vm,
+            onDismiss = { showAudioSheet = false },
+            onOpenSettings = {
+                showAudioSheet = false
+                navigate(3)
+            },
+        )
+    }
+
+    activeStudioSheet?.let { studioKey ->
+        RemoteStudioInfoSheet(
+            studioKey = studioKey,
+            s = s,
+            onDismiss = { activeStudioSheet = null },
+            onOpenSettings = {
+                activeStudioSheet = null
+                navigate(3)
+            },
+        )
+    }
+}
+
+@Composable
+private fun StudioQuickCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    online: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOmniPalette.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surfaceElevated,
+        border = BorderStroke(1.dp, palette.border),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = accent.copy(alpha = if (online) 0.16f else 0.08f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = if (online) accent else palette.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -732,7 +904,7 @@ private fun DashboardMetricCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -748,16 +920,19 @@ private fun DashboardMetricCard(
             }
             Text(
                 value,
-                style = MaterialTheme.typography.titleLarge.tabular(),
+                style =
+                    (if (value.length > 10) MaterialTheme.typography.titleMedium
+                        else MaterialTheme.typography.titleLarge)
+                        .tabular(),
                 color = palette.textPrimary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 caption,
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textMuted,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -772,121 +947,107 @@ private fun ChatScreen(s: UiState, vm: OmniViewModel) {
     var remove by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf("") }
     var showParams by remember { mutableStateOf(false) }
+    var showThreadsSheet by remember { mutableStateOf(false) }
+
+    val activeConv = s.conversations.firstOrNull { it.id == s.selectedConversation }
+    val activeConvLabel =
+        if (activeConv == null) stringResource(R.string.choose_conversation)
+        else
+            activeConv.title
+                .takeUnless(::isDefaultConversationTitle)
+                ?: activeConv.lastMessagePreview?.takeIf { it.isNotBlank() }
+                ?: activeConv.title.ifBlank { title }
+    val activeModelObj = s.models.firstOrNull { it.id == s.selectedModel }
+    val activeModelSubtitle =
+        if (activeModelObj != null) {
+            "${activeModelObj.name} · ${formatEngineBadge(activeModelObj.backend)}"
+        } else {
+            stringResource(R.string.choose_model)
+        }
 
     Column(Modifier.fillMaxSize()) {
-        // Compact Sticky Chat Header
+        // Consolidated Single-Row Compact Chat Toolbar
         Surface(
             color = palette.surface,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                Surface(
+                    onClick = { showThreadsSheet = true },
+                    enabled = !s.generating,
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surfaceInput,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.weight(1f).testTag("chat_selector"),
                 ) {
-                    Choice(
-                        items = s.conversations.map { it.id to it.title.ifBlank { title } },
-                        selected = s.selectedConversation,
-                        hint = stringResource(R.string.choose_conversation),
-                        select = vm::openConversation,
-                        modifier = Modifier.weight(1f),
-                        enabled = !s.generating && !s.busy,
-                        compact = true,
-                    )
-                    IconButton(
-                        onClick = { vm.createConversation(title) },
-                        enabled = s.connected && !s.busy && !s.generating,
-                        modifier = Modifier.size(36.dp).testTag("new_chat"),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Default.Add, title, tint = palette.accent, modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(
-                        onClick = { showParams = true },
-                        enabled = !s.generating,
-                        modifier = Modifier.size(36.dp).testTag("chat_params"),
-                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = activeConvLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color =
+                                    if (activeConv != null) palette.textPrimary
+                                    else palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = activeModelSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Icon(
-                            Icons.Default.Tune,
-                            stringResource(R.string.quick_params),
-                            tint = palette.textSecondary,
+                            Icons.Default.UnfoldMore,
+                            contentDescription = stringResource(R.string.chat_threads_sheet),
+                            tint = palette.textMuted,
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            edit =
-                                s.conversations.find { it.id == s.selectedConversation }?.title.orEmpty()
-                            rename = true
-                        },
-                        enabled = s.selectedConversation != null && !s.generating && !s.busy,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.Edit,
-                            stringResource(R.string.rename),
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = { remove = true },
-                        enabled = s.selectedConversation != null && !s.generating && !s.busy,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.Delete,
-                            stringResource(R.string.delete),
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                IconButton(
+                    onClick = { vm.createConversation(title) },
+                    enabled = s.connected && !s.busy && !s.generating,
+                    modifier = Modifier.size(36.dp).testTag("new_chat"),
                 ) {
-                    Choice(
-                        items = s.models.map { it.id to "${it.name} · ${it.backend}" },
-                        selected = s.selectedModel,
-                        hint = stringResource(R.string.choose_model),
-                        select = vm::selectModel,
-                        modifier = Modifier.weight(1f),
-                        enabled = !s.generating,
-                        compact = true,
+                    Icon(Icons.Default.Add, title, tint = palette.accent, modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = { showParams = true },
+                    enabled = !s.generating,
+                    modifier = Modifier.size(36.dp).testTag("chat_params"),
+                ) {
+                    Icon(
+                        Icons.Default.Tune,
+                        stringResource(R.string.quick_params),
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
                     )
-                    IconButton(
-                        onClick = vm::refresh,
-                        enabled = !s.busy,
-                        modifier = Modifier.size(36.dp).testTag("refresh_chat"),
-                    ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            stringResource(R.string.refresh),
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
-                    if (
-                        !s.generating &&
-                            (s.messages.any { it.role == "user" } ||
-                                (s.error != null && s.draft.isNotBlank()))
-                    ) {
-                        IconButton(
-                            onClick = vm::retryMessage,
-                            enabled = s.connected && !s.busy,
-                            modifier = Modifier.size(36.dp).testTag("retry_message"),
-                        ) {
-                            Icon(
-                                Icons.Default.Replay,
-                                stringResource(R.string.retry_message),
-                                tint = palette.accent,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                    }
+                }
+                IconButton(
+                    onClick = { remove = true },
+                    enabled = s.selectedConversation != null && !s.generating && !s.busy,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        stringResource(R.string.delete),
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -975,11 +1136,18 @@ private fun ChatScreen(s: UiState, vm: OmniViewModel) {
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 FilledTonalButton(
-                                    onClick = vm::retryMessage,
-                                    enabled = s.connected && !s.busy,
+                                    onClick = { remove = true },
+                                    enabled = s.selectedConversation != null && !s.busy,
                                     shape = RoundedCornerShape(10.dp),
+                                    colors =
+                                        ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = palette.dangerSoft,
+                                            contentColor = palette.danger,
+                                        ),
                                 ) {
-                                    Text(stringResource(R.string.retry_message))
+                                    Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.delete))
                                 }
                             }
                         }
@@ -1045,30 +1213,25 @@ private fun ChatScreen(s: UiState, vm: OmniViewModel) {
             }
         }
 
-        // Live Generation Status Pill
-        s.generation?.let { job ->
+        // Active Generation Progress Indicator (only shown while actively running/loading;
+        // completed metrics live directly underneath the assistant message bubble).
+        s.generation?.takeIf { !it.terminal }?.let { job ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!job.terminal) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(13.dp),
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                    )
-                }
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.accent,
+                )
                 Text(
                     stringResource(
                         when (job.state) {
                             "queued" -> R.string.queued
                             "loading" -> R.string.loading_model
-                            "running" -> R.string.running
-                            "completed" -> R.string.completed
-                            "cancelled" -> R.string.cancelled
-                            "interrupted" -> R.string.interrupted
-                            else -> R.string.failed
+                            else -> R.string.running
                         }
                     ) + (job.tokensPerSecond?.let { " · %.1f tok/s".format(it) } ?: ""),
                     style = MaterialTheme.typography.labelSmall.tabular(),
@@ -1158,6 +1321,243 @@ private fun ChatScreen(s: UiState, vm: OmniViewModel) {
         }
     }
 
+    if (showThreadsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showThreadsSheet = false },
+            containerColor = palette.surface,
+        ) {
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OmniSectionHeader(
+                    title = stringResource(R.string.chat_threads_sheet),
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                )
+
+                // Quick actions for active conversation
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            edit = activeConv?.title.orEmpty()
+                            showThreadsSheet = false
+                            rename = true
+                        },
+                        enabled = s.selectedConversation != null && !s.generating && !s.busy,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1.15f),
+                    ) {
+                        Icon(Icons.Default.Edit, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            stringResource(R.string.rename),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            vm.refresh()
+                            showThreadsSheet = false
+                        },
+                        enabled = !s.busy,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(0.95f).testTag("refresh_chat"),
+                    ) {
+                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            stringResource(R.string.refresh),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showThreadsSheet = false
+                            remove = true
+                        },
+                        enabled = s.selectedConversation != null && !s.generating && !s.busy,
+                        shape = RoundedCornerShape(10.dp),
+                        border =
+                            BorderStroke(
+                                1.dp,
+                                if (s.selectedConversation != null && !s.generating && !s.busy)
+                                    palette.danger.copy(alpha = 0.45f)
+                                else palette.border,
+                            ),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.danger),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(0.9f).testTag("sheet_delete_conversation"),
+                    ) {
+                        Icon(Icons.Default.Delete, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            stringResource(R.string.delete),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // Model picker with clean non-truncated badges
+                Text(
+                    stringResource(R.string.chat_model_section),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textSecondary,
+                )
+                if (s.models.isEmpty()) {
+                    Text(
+                        stringResource(R.string.no_models),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        s.models.forEach { m ->
+                            val selected = m.id == s.selectedModel
+                            Surface(
+                                onClick = {
+                                    vm.selectModel(m.id)
+                                    showThreadsSheet = false
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) palette.accentSoft else palette.surfaceInput,
+                                border =
+                                    BorderStroke(
+                                        1.dp,
+                                        if (selected) palette.accent else palette.border,
+                                    ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            m.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = palette.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            BadgeChip(text = formatEngineBadge(m.backend))
+                                            m.quantization?.takeIf { it.isNotBlank() }?.let { q ->
+                                                BadgeChip(text = q)
+                                            }
+                                        }
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = palette.border)
+
+                // Conversation list with auto-derived titles & metadata
+                Text(
+                    stringResource(R.string.chat_threads_section),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textSecondary,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    s.conversations.forEach { conv ->
+                        val selected = conv.id == s.selectedConversation
+                        val mName = s.models.firstOrNull { it.id == conv.modelId }?.name
+                        val relTime = formatRelativeTime(conv.updatedAt ?: conv.createdAt)
+                        val rowTitle =
+                            conv.title
+                                .takeUnless(::isDefaultConversationTitle)
+                                ?: conv.lastMessagePreview?.takeIf { it.isNotBlank() }
+                                ?: conv.title.ifBlank { title }
+                        Surface(
+                            onClick = {
+                                vm.openConversation(conv.id)
+                                showThreadsSheet = false
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) palette.accentSoft else palette.surfaceInput,
+                            border =
+                                BorderStroke(
+                                    1.dp,
+                                    if (selected) palette.accent else palette.border,
+                                ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        rowTitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (!mName.isNullOrBlank()) {
+                                            BadgeChip(text = mName)
+                                        }
+                                        if (!relTime.isNullOrBlank()) {
+                                            Text(
+                                                relTime,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textMuted,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+
     if (showParams) {
         ModalBottomSheet(
             onDismissRequest = { showParams = false },
@@ -1240,26 +1640,17 @@ internal fun MessageBubble(
             horizontalArrangement = Arrangement.End,
         ) {
             Surface(
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
                 color = palette.userBubble,
                 border = BorderStroke(1.dp, palette.userBubbleBorder),
-                modifier = Modifier.widthIn(max = 320.dp),
+                modifier = Modifier.widthIn(max = 310.dp),
             ) {
-                Column(
+                Text(
+                    text = content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = palette.textPrimary,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.you),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent,
-                    )
-                    Text(
-                        text = content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.textPrimary,
-                    )
-                }
+                )
             }
         }
     } else {
@@ -1270,32 +1661,33 @@ internal fun MessageBubble(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
                         shape = CircleShape,
                         color = palette.accentSoft,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(20.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Default.AutoAwesome,
                                 contentDescription = null,
                                 tint = palette.accent,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(12.dp),
                             )
                         }
                     }
                     Text(
                         modelName ?: stringResource(R.string.assistant),
                         modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1305,13 +1697,13 @@ internal fun MessageBubble(
                                 clipboard.setText(AnnotatedString(content))
                                 copied = true
                             },
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(28.dp),
                         ) {
                             Icon(
                                 imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
                                 contentDescription = stringResource(R.string.copy),
                                 tint = if (copied) palette.success else palette.textMuted,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                         }
                     }
@@ -1952,6 +2344,9 @@ private fun SettingsScreen(s: UiState, vm: OmniViewModel, onLanguage: (String) -
             }
         }
 
+        // 2b. External Audio HTTP API Card (Web UI Parity)
+        AudioExternalConfigCard(s = s, vm = vm)
+
         // 3. Appearance & Language Card
         OmniCard {
             OmniSectionHeader(
@@ -2141,13 +2536,19 @@ private fun DiagnosticsScreen(s: UiState, vm: OmniViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,
                 )
-                if (!s.localMode && s.url.isNotBlank()) {
-                    BadgeChip(text = s.url)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BadgeChip(text = stringResource(R.string.app_version_label, BuildConfig.VERSION_NAME))
+                    if (!s.localMode && s.url.isNotBlank()) {
+                        BadgeChip(text = s.url)
+                    }
                 }
                 Text(
                     stringResource(
                         R.string.api_version,
-                        s.health?.version.orEmpty().ifBlank { "—" },
+                        s.health?.version.orEmpty().ifBlank { BuildConfig.VERSION_NAME },
                         s.health?.databaseVersion ?: 0,
                     ),
                     style = MaterialTheme.typography.labelMedium.tabular(),
@@ -2271,10 +2672,15 @@ private fun EngineCard(record: EngineDiagnostic) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val engineTitle =
+                    if (record.info.id == "llama.cpp-android") "llama.cpp (Android)"
+                    else record.info.id
                 Text(
-                    record.info.id,
+                    engineTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     record.info.version ?: stringResource(R.string.unknown),
@@ -2296,13 +2702,13 @@ private fun EngineCard(record: EngineDiagnostic) {
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             TelemetryTile(
                 label = stringResource(R.string.ram),
                 value = record.info.resources.ram?.let(::size) ?: "—",
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             TelemetryTile(
                 label = stringResource(R.string.vram),
@@ -2311,7 +2717,7 @@ private fun EngineCard(record: EngineDiagnostic) {
                         ?: if (record.vulkan?.unifiedMemory == true)
                             stringResource(R.string.unified_memory_not_vram)
                         else "—",
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
 
@@ -2362,6 +2768,7 @@ private fun EngineCard(record: EngineDiagnostic) {
 @Composable
 private fun TelemetryTile(label: String, value: String, modifier: Modifier = Modifier) {
     val palette = LocalOmniPalette.current
+    val isDescriptive = value.length > 16
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = palette.surfaceInput,
@@ -2375,12 +2782,420 @@ private fun TelemetryTile(label: String, value: String, modifier: Modifier = Mod
             Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
             Text(
                 value,
-                style = MaterialTheme.typography.titleSmall.tabular(),
+                style =
+                    if (isDescriptive) MaterialTheme.typography.bodySmall
+                    else MaterialTheme.typography.titleSmall.tabular(),
                 color = palette.textPrimary,
-                maxLines = 2,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun AudioExternalConfigCard(s: UiState, vm: OmniViewModel) {
+    val palette = LocalOmniPalette.current
+    val cfg = s.audioConfig
+    var extUrl by remember(cfg?.externalUrl) { mutableStateOf(cfg?.externalUrl.orEmpty()) }
+    var apiStyle by remember(cfg?.apiStyle) { mutableStateOf(cfg?.apiStyle ?: "auto") }
+    var allowPrivate by remember(cfg?.allowPrivateNetwork) {
+        mutableStateOf(cfg?.allowPrivateNetwork ?: false)
+    }
+
+    OmniCard {
+        OmniSectionHeader(
+            title = stringResource(R.string.audio_api_section),
+            icon = Icons.Default.GraphicEq,
+        )
+        Text(
+            stringResource(R.string.audio_api_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textSecondary,
+        )
+
+        if (s.localMode || !s.connected) {
+            Text(
+                stringResource(R.string.audio_remote_only_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textMuted,
+            )
+        } else {
+            val st = cfg?.status
+            val runtimeSuffix =
+                listOfNotNull(
+                        st?.activeDevice?.uppercase(),
+                        st?.memoryMode,
+                    )
+                    .joinToString(" · ")
+            val statusText =
+                when {
+                    cfg?.externalUrl.isNullOrBlank() -> stringResource(R.string.audio_status_unset)
+                    st?.available == true ->
+                        stringResource(
+                            R.string.audio_status_ready,
+                            runtimeSuffix.ifBlank { cfg.externalUrl.orEmpty() },
+                        )
+                    else ->
+                        stringResource(
+                            R.string.audio_status_offline,
+                            st?.errorDetail ?: st?.errorCode ?: "offline",
+                        )
+                }
+            val (dotColor, bgColor) =
+                when {
+                    cfg?.externalUrl.isNullOrBlank() -> palette.textMuted to palette.surfaceInput
+                    st?.available == true -> palette.success to palette.successSoft
+                    else -> palette.danger to palette.dangerSoft
+                }
+            StatusPill(label = statusText, dotColor = dotColor, backgroundColor = bgColor)
+
+            OutlinedTextField(
+                value = extUrl,
+                onValueChange = { extUrl = it },
+                label = { Text(stringResource(R.string.audio_api_url)) },
+                placeholder = { Text(stringResource(R.string.audio_api_url_placeholder)) },
+                leadingIcon = { Icon(Icons.Default.Link, null, Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth().testTag("audio_ext_url"),
+            )
+
+            Text(
+                stringResource(R.string.audio_api_style),
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.textPrimary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                        "auto" to R.string.audio_style_auto,
+                        "generic" to R.string.audio_style_generic,
+                        "openai" to R.string.audio_style_openai,
+                    )
+                    .forEach { (key, labelRes) ->
+                        FilterChip(
+                            selected = apiStyle == key,
+                            onClick = { apiStyle = key },
+                            label = { Text(stringResource(labelRes)) },
+                        )
+                    }
+            }
+
+            SettingsSwitchRow(
+                title = stringResource(R.string.audio_allow_private),
+                subtitle = stringResource(R.string.audio_allow_private_sub),
+                checked = allowPrivate,
+                onCheckedChange = { allowPrivate = it },
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (cfg?.source == "saved" && !cfg.envExternalUrl.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = { vm.saveAudioExternalConfig("", apiStyle, allowPrivate, resetToEnv = true) },
+                        enabled = !s.audioBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.audio_reset_env), maxLines = 1)
+                    }
+                }
+                Button(
+                    onClick = { vm.saveAudioExternalConfig(extUrl, apiStyle, allowPrivate) },
+                    enabled = !s.audioBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).testTag("audio_ext_save"),
+                ) {
+                    Text(stringResource(R.string.audio_save_test), maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioStudioBottomSheet(
+    s: UiState,
+    vm: OmniViewModel,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val palette = LocalOmniPalette.current
+    var mode by remember { mutableStateOf("music") }
+    var prompt by remember { mutableStateOf("") }
+    var duration by remember { mutableFloatStateOf(30f) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+    ) {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OmniSectionHeader(
+                title = stringResource(R.string.studio_audio),
+                icon = Icons.Default.GraphicEq,
+                trailing = {
+                    if (!s.localMode && s.connected) {
+                        IconButton(
+                            onClick = vm::refreshAudioStudio,
+                            enabled = !s.audioBusy,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Default.Refresh, stringResource(R.string.refresh), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+            )
+
+            if (s.localMode || !s.connected) {
+                Text(
+                    stringResource(R.string.studio_remote_required),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Button(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(stringResource(R.string.configure))
+                }
+            } else {
+                val readyBackend = s.audioCapabilities?.backends?.firstOrNull { it.available }
+                if (readyBackend != null) {
+                    val info =
+                        listOfNotNull(
+                                readyBackend.id,
+                                readyBackend.activeDevice?.uppercase(),
+                                readyBackend.memoryMode,
+                            )
+                            .joinToString(" · ")
+                    StatusPill(
+                        label = stringResource(R.string.audio_status_ready, info),
+                        dotColor = palette.success,
+                        backgroundColor = palette.successSoft,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.error_audio_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onOpenSettings) {
+                            Text(stringResource(R.string.configure))
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                            "tts" to R.string.audio_mode_tts,
+                            "sfx" to R.string.audio_mode_sfx,
+                            "music" to R.string.audio_mode_music,
+                        )
+                        .forEach { (key, res) ->
+                            FilterChip(
+                                selected = mode == key,
+                                onClick = {
+                                    mode = key
+                                    duration = if (key == "music") 30f else 5f
+                                },
+                                label = { Text(stringResource(res)) },
+                            )
+                        }
+                }
+
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = { prompt = it.take(4000) },
+                    placeholder = { Text(stringResource(R.string.audio_prompt_hint)) },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (mode != "tts") {
+                    Column {
+                        Text(
+                            stringResource(R.string.audio_duration_label, duration.toInt()),
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            color = palette.textSecondary,
+                        )
+                        Slider(
+                            value = duration,
+                            onValueChange = { duration = it },
+                            valueRange = if (mode == "music") 5f..180f else 1f..30f,
+                        )
+                    }
+                }
+
+                if (s.audioNotice == "queued") {
+                    StatusPill(
+                        label = stringResource(R.string.audio_job_queued_notice),
+                        dotColor = palette.accent,
+                        backgroundColor = palette.accentSoft,
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        vm.submitAudioGeneration(mode, prompt, duration.toDouble())
+                        prompt = ""
+                    },
+                    enabled = !s.audioBusy && prompt.isNotBlank() && readyBackend != null,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(stringResource(R.string.audio_generate))
+                }
+
+                HorizontalDivider(color = palette.border)
+                Text(
+                    stringResource(R.string.audio_recent_jobs),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textSecondary,
+                )
+                if (s.audioJobs.isEmpty()) {
+                    Text(
+                        stringResource(R.string.audio_no_jobs),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                } else {
+                    s.audioJobs.take(5).forEach { job ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.surfaceInput,
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    job.parameters.prompt.ifBlank { job.id },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val statusLine =
+                                    when {
+                                        job.state == "failed" ->
+                                            "${job.errorCode ?: "failed"}${job.errorDetail?.let { " · $it" } ?: ""}"
+                                        job.state == "running" && job.progress <= 0.0 ->
+                                            job.phaseDetail ?: stringResource(R.string.loading_model)
+                                        job.state == "running" ->
+                                            "${(job.progress * 100).toInt()}% · ${"%.0f".format(job.elapsedSeconds)}s"
+                                        else -> job.state
+                                    }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    BadgeChip(text = job.mode.uppercase())
+                                    BadgeChip(text = statusLine)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun RemoteStudioInfoSheet(
+    studioKey: String,
+    s: UiState,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val palette = LocalOmniPalette.current
+    val uriHandler = LocalUriHandler.current
+    val titleRes =
+        when (studioKey) {
+            "images" -> R.string.studio_images
+            "videos" -> R.string.studio_video
+            else -> R.string.studio_agents
+        }
+    val subRes =
+        when (studioKey) {
+            "images" -> R.string.studio_images_sub
+            "videos" -> R.string.studio_video_sub
+            else -> R.string.studio_agents_sub
+        }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = palette.surface) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OmniSectionHeader(title = stringResource(titleRes), icon = Icons.Default.AutoAwesome)
+            Text(
+                stringResource(subRes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary,
+            )
+            if (s.localMode || !s.connected || s.url.isBlank()) {
+                Text(
+                    stringResource(R.string.studio_remote_required),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textMuted,
+                )
+                Button(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(stringResource(R.string.configure))
+                }
+            } else {
+                BadgeChip(text = s.url)
+                Button(
+                    onClick = {
+                        runCatching { uriHandler.openUri(s.url) }
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(stringResource(R.string.studio_open_web))
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun formatRelativeTime(isoTimestamp: String?): String? {
+    if (isoTimestamp.isNullOrBlank()) return null
+    val parsed = runCatching { Instant.parse(isoTimestamp) }.getOrNull() ?: return null
+    val minutes = Duration.between(parsed, Instant.now()).toMinutes().coerceAtLeast(0)
+    return when {
+        minutes < 1 -> stringResource(R.string.time_just_now)
+        minutes < 60 -> stringResource(R.string.time_minutes_ago, minutes.toInt())
+        minutes < 60 * 24 -> stringResource(R.string.time_hours_ago, (minutes / 60).toInt())
+        else -> stringResource(R.string.time_days_ago, (minutes / (60 * 24)).toInt())
     }
 }
 

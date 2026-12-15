@@ -33,6 +33,7 @@ from omnicore.schemas import BackendInfo, Capability, ResourceUsage
 from omnicore.text import nvidia
 from omnicore.text.native import native_environment
 from omnicore.text.offload import is_cuda_oom_log
+from omnicore.video.backends import _proc_tree_pids, sample_process_tree_ram_bytes
 
 # Regexes to parse stable-diffusion.cpp progress output (e.g. `|====> | 5/20 - 1.2s/it`).
 _STEP_RE = re.compile(r"(?:\|\s*|step\s+)(\d+)\s*/\s*(\d+)", re.IGNORECASE)
@@ -492,15 +493,16 @@ class StableDiffusionEngine:
     async def resources(self) -> ResourceUsage:
         proc = self.process
         if proc and proc.returncode is None:
-            ram = None
-            with suppress(OSError, ValueError):
-                for line in Path(f"/proc/{proc.pid}/status").read_text().splitlines():
-                    if line.startswith("VmRSS:"):
-                        ram = int(line.split()[1]) * 1024
+            ram = await asyncio.to_thread(sample_process_tree_ram_bytes, proc.pid)
             vram = None
             if self.cuda_supported:
                 with suppress(Exception):
-                    vram = await self._vram_process_fn(proc.pid)
+                    total_vram = 0
+                    for pid in await asyncio.to_thread(_proc_tree_pids, proc.pid):
+                        mem = await self._vram_process_fn(pid)
+                        if isinstance(mem, int) and mem > 0:
+                            total_vram += mem
+                    vram = total_vram if total_vram > 0 else None
             return ResourceUsage(ram_bytes=ram, vram_bytes=vram)
         return ResourceUsage()
 

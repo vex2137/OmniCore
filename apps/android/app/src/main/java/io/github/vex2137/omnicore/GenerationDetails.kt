@@ -1,9 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package io.github.vex2137.omnicore
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,8 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,20 +43,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.vex2137.omnicore.ui.theme.LocalOmniPalette
 import io.github.vex2137.omnicore.ui.theme.tabular
+import kotlin.math.abs
+
+internal enum class CompactMetricKind {
+    CANCELLED,
+    TTFT,
+    TOKENS,
+    SPEED,
+    DURATION,
+    DEVICE,
+}
+
+internal data class CompactMetric(val kind: CompactMetricKind, val text: String)
 
 internal data class StatEntry(val label: String, val value: String)
 
 internal data class StatLabels(
-    val speed: String,
-    val inputTokens: String,
-    val outputTokens: String,
-    val ttft: String,
     val firstAnswer: String,
-    val generationTime: String,
     val modelLoadTime: String,
     val context: String,
     val finishReason: String,
@@ -58,50 +73,92 @@ internal data class StatLabels(
     val offloadedLayers: String,
     val device: String,
     val cpuFallback: String,
+    val gpuUnavailable: String = "GPU unavailable",
+    val gpuError: String = "GPU error",
 )
+
+private fun formatShortSeconds(seconds: Double): String =
+    if (seconds >= 10.0) "%.1fs".format(seconds) else "%.2fs".format(seconds)
+
+internal fun buildCompactMetrics(
+    s: GenerationStatistics,
+    cancelledLabel: String,
+): List<CompactMetric> {
+    val items = mutableListOf<CompactMetric>()
+    if (s.finishReason == "cancelled") {
+        items.add(CompactMetric(CompactMetricKind.CANCELLED, cancelledLabel))
+    }
+    val ttft = s.ttftSeconds ?: s.firstAnswerSeconds
+    if (ttft != null) {
+        items.add(CompactMetric(CompactMetricKind.TTFT, formatShortSeconds(ttft)))
+    }
+    when {
+        s.inputTokens != null && s.outputTokens != null ->
+            items.add(CompactMetric(CompactMetricKind.TOKENS, "${s.inputTokens}→${s.outputTokens}"))
+        s.outputTokens != null ->
+            items.add(CompactMetric(CompactMetricKind.TOKENS, "${s.outputTokens} tok"))
+        s.inputTokens != null ->
+            items.add(CompactMetric(CompactMetricKind.TOKENS, "${s.inputTokens} in"))
+    }
+    s.tokensPerSecond?.let {
+        items.add(CompactMetric(CompactMetricKind.SPEED, "%.1f tok/s".format(it)))
+    }
+    s.generationSeconds?.let {
+        items.add(CompactMetric(CompactMetricKind.DURATION, formatShortSeconds(it)))
+    }
+    if (items.isEmpty()) {
+        s.executionDevice?.let { items.add(CompactMetric(CompactMetricKind.DEVICE, it)) }
+    }
+    return items
+}
 
 internal fun formatCompactMetrics(
     s: GenerationStatistics,
     cancelledLabel: String,
-): List<String> {
-    val parts = mutableListOf<String>()
-    if (s.finishReason == "cancelled") parts.add(cancelledLabel)
-    s.tokensPerSecond?.let { parts.add("%.1f tok/s".format(it)) }
-    s.generationSeconds?.let { parts.add("%.2f s".format(it)) }
-    val hasPerfMetric = s.tokensPerSecond != null || s.generationSeconds != null
-    if (!hasPerfMetric) {
-        s.ttftSeconds?.let { parts.add("TTFT %.2f s".format(it)) }
-            ?: s.outputTokens?.let { parts.add("$it tok") }
-            ?: s.executionDevice?.let { parts.add(it) }
+): List<String> = buildCompactMetrics(s, cancelledLabel).map { it.text }
+
+private fun formatFallbackDetail(reason: String, labels: StatLabels): String {
+    val norm = reason.trim().lowercase()
+    return when {
+        norm.isEmpty() -> labels.gpuUnavailable
+        "gpu-inference-failed" in norm || "error" in norm || "failed" in norm -> labels.gpuError
+        "no-compatible-gpu" in norm ||
+            "vulkan" in norm ||
+            "unavailable" in norm ||
+            "unsupported" in norm ||
+            "no-gpu" in norm -> labels.gpuUnavailable
+        else -> reason.trim()
     }
-    return parts
 }
 
 internal fun buildStatEntries(s: GenerationStatistics, labels: StatLabels): List<StatEntry> {
     val rows = mutableListOf<StatEntry>()
-    fun addNum(label: String, value: Number?, unit: String = "") {
-        if (value != null) {
-            val number = if (value is Double) "%.2f".format(value) else value.toString()
-            rows.add(StatEntry(label, "$number $unit".trim()))
-        }
+
+    // Only show First answer separately if reasoning/thinking delayed it noticeably past TTFT.
+    if (
+        s.firstAnswerSeconds != null &&
+            s.ttftSeconds != null &&
+            abs(s.firstAnswerSeconds - s.ttftSeconds) >= 0.05
+    ) {
+        rows.add(StatEntry(labels.firstAnswer, "%.2f s".format(s.firstAnswerSeconds)))
     }
-    addNum(labels.speed, s.tokensPerSecond, "tok/s")
-    addNum(labels.inputTokens, s.inputTokens)
-    addNum(labels.outputTokens, s.outputTokens)
-    addNum(labels.ttft, s.ttftSeconds, "s")
-    addNum(labels.firstAnswer, s.firstAnswerSeconds, "s")
-    addNum(labels.generationTime, s.generationSeconds, "s")
-    addNum(labels.modelLoadTime, s.modelLoadSeconds, "s")
+
+    if (s.modelLoadSeconds != null && s.modelLoadSeconds > 0.0) {
+        rows.add(StatEntry(labels.modelLoadTime, "%.2f s".format(s.modelLoadSeconds)))
+    }
+
     if (s.contextUsedTokens != null && s.contextLimitTokens != null) {
         val ctxText =
             if (s.contextLimitTokens > 0) {
-                val pct = ((s.contextUsedTokens * 100.0) / s.contextLimitTokens).toInt().coerceIn(0, 100)
+                val pct =
+                    ((s.contextUsedTokens * 100.0) / s.contextLimitTokens).toInt().coerceIn(0, 100)
                 "${s.contextUsedTokens}/${s.contextLimitTokens} ($pct%)"
             } else {
                 "${s.contextUsedTokens}/${s.contextLimitTokens}"
             }
         rows.add(StatEntry(labels.context, ctxText))
     }
+
     s.finishReason?.let { reason ->
         val display =
             when (reason) {
@@ -113,11 +170,24 @@ internal fun buildStatEntries(s: GenerationStatistics, labels: StatLabels): List
             }
         rows.add(StatEntry(labels.finishReason, display))
     }
-    addNum(labels.offloadedLayers, s.gpuOffloadedLayers)
-    s.executionDevice?.let { rows.add(StatEntry(labels.device, it)) }
-    if (s.fallbackReason != null) {
-        rows.add(StatEntry(labels.device, labels.cpuFallback))
+
+    if (s.gpuOffloadedLayers != null && s.gpuOffloadedLayers > 0) {
+        rows.add(StatEntry(labels.offloadedLayers, s.gpuOffloadedLayers.toString()))
     }
+
+    // Merge executionDevice + fallbackReason into a single clear Device row (never duplicate).
+    val deviceText =
+        when {
+            s.executionDevice != null && !s.fallbackReason.isNullOrBlank() ->
+                "${s.executionDevice} (fallback: ${formatFallbackDetail(s.fallbackReason, labels)})"
+            s.executionDevice != null -> s.executionDevice
+            !s.fallbackReason.isNullOrBlank() -> labels.cpuFallback
+            else -> null
+        }
+    if (deviceText != null) {
+        rows.add(StatEntry(labels.device, deviceText))
+    }
+
     return rows
 }
 
@@ -128,12 +198,7 @@ fun GenerationDetails(s: GenerationStatistics, isStreaming: Boolean = false) {
     val cancelledLabel = stringResource(R.string.cancelled)
     val labels =
         StatLabels(
-            speed = stringResource(R.string.speed),
-            inputTokens = stringResource(R.string.input_tokens),
-            outputTokens = stringResource(R.string.max_tokens),
-            ttft = stringResource(R.string.ttft),
             firstAnswer = stringResource(R.string.first_answer),
-            generationTime = stringResource(R.string.generation_time),
             modelLoadTime = stringResource(R.string.model_load_time),
             context = stringResource(R.string.context),
             finishReason = stringResource(R.string.finish_reason),
@@ -144,55 +209,80 @@ fun GenerationDetails(s: GenerationStatistics, isStreaming: Boolean = false) {
             offloadedLayers = stringResource(R.string.offloaded_layers),
             device = stringResource(R.string.device),
             cpuFallback = stringResource(R.string.cpu_fallback),
+            gpuUnavailable = stringResource(R.string.fallback_gpu_unavailable),
+            gpuError = stringResource(R.string.fallback_gpu_error),
         )
-    val compactParts = formatCompactMetrics(s, cancelledLabel)
+    val compactItems = buildCompactMetrics(s, cancelledLabel)
     val entries = buildStatEntries(s, labels)
-    if (compactParts.isEmpty() && entries.isEmpty()) return
+    if (compactItems.isEmpty() && entries.isEmpty()) return
 
     var expanded by rememberSaveable { mutableStateOf(false) }
     val detailsLabel = stringResource(R.string.stats_details)
     val hideLabel = stringResource(R.string.stats_hide_details)
     val palette = LocalOmniPalette.current
 
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        HorizontalDivider(color = palette.border)
-        Spacer(Modifier.height(6.dp))
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        HorizontalDivider(color = palette.border.copy(alpha = 0.55f), thickness = 0.5.dp)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = palette.surfaceInput,
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.weight(1f, fill = false),
+            FlowRow(
+                modifier = Modifier.weight(1f).testTag("stats_compact"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = compactParts.joinToString(" · "),
-                    modifier =
-                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            .testTag("stats_compact"),
-                    style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = palette.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                compactItems.forEach { item ->
+                    val icon =
+                        when (item.kind) {
+                            CompactMetricKind.CANCELLED -> Icons.Default.Cancel
+                            CompactMetricKind.TTFT -> Icons.Default.Bolt
+                            CompactMetricKind.TOKENS -> Icons.Default.Tag
+                            CompactMetricKind.SPEED -> Icons.Default.Speed
+                            CompactMetricKind.DURATION -> Icons.Default.Schedule
+                            CompactMetricKind.DEVICE -> Icons.Default.Memory
+                        }
+                    val tint =
+                        when (item.kind) {
+                            CompactMetricKind.CANCELLED -> palette.warning
+                            CompactMetricKind.SPEED -> palette.accent
+                            else -> palette.textMuted
+                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color =
+                                if (item.kind == CompactMetricKind.CANCELLED) palette.warning
+                                else palette.textMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.weight(1f))
             if (entries.isNotEmpty()) {
                 TextButton(
                     onClick = { expanded = !expanded },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     modifier =
-                        Modifier.height(30.dp).testTag("stats_toggle").semantics {
+                        Modifier.height(26.dp).testTag("stats_toggle").semantics {
                             stateDescription = if (expanded) hideLabel else detailsLabel
                         },
                 ) {
                     Text(
                         text = if (expanded) hideLabel else detailsLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent,
+                        color = palette.textSecondary,
                     )
                     Spacer(Modifier.width(2.dp))
                     Icon(
@@ -200,8 +290,8 @@ fun GenerationDetails(s: GenerationStatistics, isStreaming: Boolean = false) {
                             if (expanded) Icons.Default.KeyboardArrowUp
                             else Icons.Default.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(16.dp),
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }

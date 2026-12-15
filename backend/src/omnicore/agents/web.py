@@ -372,6 +372,130 @@ class WebTools:
             )
         return _budget_search_results(entries, max_results=max_results)
 
+    def _search_public_json_fallback(
+        self, query: str, max_results: int, cancelled
+    ) -> tuple[str, list[dict[str, str]]]:
+        """Fallback to documented public JSON search APIs (Wikipedia + DDG IA + HN Algolia).
+
+        Never attempts to solve or bypass anti-bot interstitials; uses open read-only JSON APIs
+        through ``self._get`` (preserving SSRF/DNS pinning and bounded responses).
+        """
+        entries: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        sources_used: list[str] = []
+
+        def _add(url: str, title: str, snippet: str) -> None:
+            href = (url or "").strip()
+            if not href or href in seen_urls or urlsplit(href).scheme not in {"http", "https"}:
+                return
+            seen_urls.add(href)
+            entries.append(
+                {
+                    "url": href,
+                    "title": _clean(title)[:200] or href,
+                    "snippet": _trim_snippet(_clean(snippet)),
+                }
+            )
+
+        # 1. DuckDuckGo Instant Answer JSON API
+        try:
+            _, _, body = self._get(
+                "https://api.duckduckgo.com/",
+                cancelled,
+                params={"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"},
+            )
+            payload = json.loads(body)
+            if isinstance(payload, dict):
+                abstract = str(payload.get("AbstractText") or payload.get("Abstract") or "").strip()
+                abs_url = str(payload.get("AbstractURL") or "").strip()
+                heading = str(payload.get("Heading") or query).strip()
+                if abstract and abs_url:
+                    _add(abs_url, heading, abstract)
+                    sources_used.append("ddg-instant")
+                for topic in payload.get("RelatedTopics") or []:
+                    if len(entries) >= max_results:
+                        break
+                    if isinstance(topic, dict) and topic.get("FirstURL") and topic.get("Text"):
+                        _add(str(topic["FirstURL"]), str(topic["Text"])[:120], str(topic["Text"]))
+        except (httpx.HTTPError, TextError, ValueError):
+            pass
+
+        # 2. Wikipedia MediaWiki Search API (Polish + English when Polish text detected)
+        has_pl = bool(re.search(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]", query))
+        wiki_langs = ("pl", "en") if has_pl else ("en",)
+        for lang in wiki_langs:
+            if len(entries) >= max_results:
+                break
+            try:
+                _, _, body = self._get(
+                    f"https://{lang}.wikipedia.org/w/api.php",
+                    cancelled,
+                    params={
+                        "action": "query",
+                        "list": "search",
+                        "srsearch": query,
+                        "srlimit": str(max_results),
+                        "format": "json",
+                        "utf8": "1",
+                    },
+                )
+                payload = json.loads(body)
+                hits = (
+                    payload.get("query", {}).get("search", []) if isinstance(payload, dict) else []
+                )
+                added_wiki = False
+                for hit in hits:
+                    if not isinstance(hit, dict) or not hit.get("title"):
+                        continue
+                    title = str(hit["title"])
+                    url = f"https://{lang}.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}"
+                    _add(url, title, str(hit.get("snippet") or ""))
+                    added_wiki = True
+                if added_wiki:
+                    sources_used.append(f"wikipedia-{lang}")
+            except (httpx.HTTPError, TextError, ValueError):
+                pass
+
+        # 3. Hacker News Algolia Search API (useful for recent software/AI/hardware queries)
+        if len(entries) < max_results:
+            try:
+                _, _, body = self._get(
+                    "https://hn.algolia.com/api/v1/search",
+                    cancelled,
+                    params={"query": query, "hitsPerPage": str(max_results)},
+                )
+                payload = json.loads(body)
+                hits = payload.get("hits", []) if isinstance(payload, dict) else []
+                added_hn = False
+                for hit in hits:
+                    if not isinstance(hit, dict):
+                        continue
+                    title = str(hit.get("title") or hit.get("story_title") or "").strip()
+                    url = str(
+                        hit.get("url")
+                        or hit.get("story_url")
+                        or (
+                            f"https://news.ycombinator.com/item?id={hit['objectID']}"
+                            if hit.get("objectID")
+                            else ""
+                        )
+                    ).strip()
+                    snippet = str(
+                        hit.get("story_text")
+                        or hit.get("comment_text")
+                        or f"Hacker News ({hit.get('points', 0)} pts)"
+                    )
+                    if title and url:
+                        _add(url, title, snippet)
+                        added_hn = True
+                if added_hn:
+                    sources_used.append("hn-algolia")
+            except (httpx.HTTPError, TextError, ValueError):
+                pass
+
+        budgeted = _budget_search_results(entries, max_results=max_results)
+        return "+".join(dict.fromkeys(sources_used)) or "public-api", budgeted
+
     def search(self, args, cancelled):
         max_results = max(1, min(getattr(args, "max_results", 5) or 5, 10))
         if self.searxng_url:
@@ -384,36 +508,52 @@ class WebTools:
         if self.ddgs_search is not None:
             results = self._search_ddgs(args.query, max_results)
             return {"query": args.query, "source": "ddgs", "results": results}
+        ddg_error: TextError | None = None
+        body = ""
         try:
             _, _, body = self._get(SEARCH_URL + "?q=" + quote(args.query), cancelled)
         except httpx.HTTPError:
-            raise TextError("agent_web_unreachable", 502) from None
+            ddg_error = TextError("agent_web_unreachable", 502)
+        except TextError as exc:
+            ddg_error = exc
         results = []
-        anchor_re = re.compile(r"<a\b([^>]*\bresult__a\b[^>]*)>(.*?)</a>", re.S | re.I)
-        href_re = re.compile(r'href=["\']([^"\']+)["\']', re.I)
-        snippet_re = re.compile(
-            r'<(?:a|div|span)\b[^>]*class=["\'][^"\']*\bresult__snippet\b[^"\']*["\'][^>]*>(.*?)</(?:a|div|span)>',
-            re.S | re.I,
-        )
-        matches = list(anchor_re.finditer(body))
-        for idx, match in enumerate(matches):
-            attrs, title = match.group(1), match.group(2)
-            href_match = href_re.search(attrs)
-            if not href_match:
-                continue
-            href = unescape(href_match.group(1))
-            if "duckduckgo.com/l/" in href:
-                href = unquote(parse_qs(urlsplit(href).query).get("uddg", [""])[0])
-            if urlsplit(href).scheme not in {"http", "https"}:
-                continue
-            segment_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
-            snippet_match = snippet_re.search(body[match.end() : segment_end])
-            snippet = snippet_match.group(1) if snippet_match else ""
-            results.append(
-                {"url": href, "title": _clean(title)[:200], "snippet": _clean(snippet)[:300]}
+        if body:
+            anchor_re = re.compile(r"<a\b([^>]*\bresult__a\b[^>]*)>(.*?)</a>", re.S | re.I)
+            href_re = re.compile(r'href=["\']([^"\']+)["\']', re.I)
+            snippet_re = re.compile(
+                r'<(?:a|div|span)\b[^>]*class=["\'][^"\']*\bresult__snippet\b[^"\']*["\'][^>]*>(.*?)</(?:a|div|span)>',
+                re.S | re.I,
             )
-            if len(results) >= max_results:
-                break
+            matches = list(anchor_re.finditer(body))
+            for idx, match in enumerate(matches):
+                attrs, title = match.group(1), match.group(2)
+                href_match = href_re.search(attrs)
+                if not href_match:
+                    continue
+                href = unescape(href_match.group(1))
+                if "duckduckgo.com/l/" in href:
+                    href = unquote(parse_qs(urlsplit(href).query).get("uddg", [""])[0])
+                if urlsplit(href).scheme not in {"http", "https"}:
+                    continue
+                segment_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
+                snippet_match = snippet_re.search(body[match.end() : segment_end])
+                snippet = snippet_match.group(1) if snippet_match else ""
+                results.append(
+                    {"url": href, "title": _clean(title)[:200], "snippet": _clean(snippet)[:300]}
+                )
+                if len(results) >= max_results:
+                    break
+        if results:
+            return {"query": args.query, "results": results}
+        # In production (unmocked transport), fall back to open public JSON search APIs.
+        if self.transport is None:
+            source, fallback_results = self._search_public_json_fallback(
+                args.query, max_results, cancelled
+            )
+            if fallback_results:
+                return {"query": args.query, "source": source, "results": fallback_results}
+        if ddg_error is not None:
+            raise ddg_error
         if not results and "result__a" not in body:
             # Includes anti-bot interstitials: report, never attempt to bypass them.
             raise TextError("agent_web_search_unavailable", 502)

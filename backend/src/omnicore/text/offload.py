@@ -3,14 +3,146 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from contextlib import suppress
 from pathlib import Path
 
-from omnicore.text.gguf import read_gguf, total_gguf_size_bytes
+from omnicore.text.gguf import _safe_read_gguf_info, total_gguf_size_bytes
 
 OFFLOAD_MODES = ("auto", "max", "manual", "cpu")
 MAX_OOM_RETRIES = 3
+
+_KV_BYTES_PER_ELEM: dict[str, float] = {
+    "f32": 4.0,
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 1.0625,
+    "q5_1": 0.75,
+    "q5_0": 0.6875,
+    "q4_1": 0.625,
+    "q4_0": 0.5625,
+    "iq4_nl": 0.5625,
+}
+
+
+def recommended_batch_sizes(context_size: int, *, is_moe: bool = False) -> tuple[int, int]:
+    """Return bounded ``(batch_size, ubatch_size)`` for chunked long-context prefill."""
+    if context_size > 131_072:
+        return 512, 128
+    if context_size >= 65_536:
+        return 1024, (128 if is_moe else 256)
+    return 2048, (256 if is_moe else 512)
+
+
+def resolve_rope_yarn_params(
+    context_size: int,
+    native_ctx: int | None,
+    *,
+    rope_scaling: str | None = None,
+    rope_scale: float | None = None,
+    rope_freq_base: float | None = None,
+    yarn_orig_ctx: int | None = None,
+) -> tuple[str | None, float | None, float | None, int | None]:
+    """Resolve ``(rope_scaling, rope_scale, rope_freq_base, yarn_orig_ctx)`` for llama-server.
+
+    Automatically activates YaRN when ``context_size > native_ctx`` and ``rope_scaling`` is
+    ``None`` or ``"auto"``, preventing attention degradation past a model's training window.
+    """
+    mode = (rope_scaling or "").strip().lower() or None
+    if mode == "none":
+        return None, None, rope_freq_base, None
+
+    valid_native = native_ctx if (isinstance(native_ctx, int) and native_ctx >= 512) else None
+    if mode in (None, "auto"):
+        if valid_native is not None and context_size > valid_native:
+            orig = yarn_orig_ctx or valid_native
+            scale = rope_scale if rope_scale is not None else round(context_size / orig, 4)
+            return "yarn", scale, rope_freq_base, orig
+        if rope_scale is not None and rope_scale > 1.0:
+            orig = yarn_orig_ctx or valid_native
+            return "yarn", rope_scale, rope_freq_base, orig
+        return None, None, rope_freq_base, None
+
+    if mode == "yarn":
+        orig = yarn_orig_ctx or valid_native
+        scale = rope_scale
+        if scale is None and orig is not None and context_size > orig:
+            scale = round(context_size / orig, 4)
+        return "yarn", scale, rope_freq_base, orig
+
+    if mode == "linear":
+        scale = rope_scale
+        if scale is None and valid_native is not None and context_size > valid_native:
+            scale = round(context_size / valid_native, 4)
+        return "linear", scale, rope_freq_base, None
+
+    return None, None, rope_freq_base, None
+
+
+def _parse_cpu_id_list(spec: str) -> list[int]:
+    ids: list[int] = []
+    for part in spec.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if hi >= lo >= 0:
+                ids.extend(range(lo, hi + 1))
+        else:
+            ids.append(int(part))
+    return sorted(set(ids))
+
+
+def detect_p_core_topology() -> tuple[int, int, list[int] | None]:
+    """Detect hybrid CPU P-core topology: ``(physical_p_cores, logical_p_cores, p_core_cpu_ids)``.
+
+    On Intel hybrid CPUs (e.g. i5-14400F: ``cpu_core/cpus = 0-11``, ``cpu_atom/cpus = 12-15``):
+    - ``physical_p_cores = 6`` (ideal for decode ``-t 6``)
+    - ``logical_p_cores = 12`` (ideal for prefill/batch ``-tb 12``)
+    - ``p_core_cpu_ids = [0..11]`` (for ``os.sched_setaffinity`` pinning off E-cores)
+
+    On non-hybrid CPUs returns ``(physical_cores, physical_cores, None)``.
+    """
+    with suppress(OSError, ValueError):
+        pcore_file = Path("/sys/devices/cpu_core/cpus")
+        if pcore_file.is_file():
+            cpu_ids = _parse_cpu_id_list(pcore_file.read_text(encoding="utf-8"))
+            if cpu_ids:
+                siblings_file = Path(
+                    f"/sys/devices/system/cpu/cpu{cpu_ids[0]}/topology/thread_siblings_list"
+                )
+                smt = 1
+                if siblings_file.is_file():
+                    smt = max(1, len(_parse_cpu_id_list(siblings_file.read_text(encoding="utf-8"))))
+                physical = max(1, len(cpu_ids) // smt)
+                logical = len(cpu_ids)
+                atom_file = Path("/sys/devices/cpu_atom/cpus")
+                has_ecores = atom_file.is_file() and bool(
+                    _parse_cpu_id_list(atom_file.read_text(encoding="utf-8"))
+                )
+                return physical, logical, (cpu_ids if has_ecores else None)
+    # Non-hybrid Linux: count unique physical core IDs.
+    with suppress(OSError, ValueError):
+        pairs: set[tuple[str, str]] = set()
+        for cpu_dir in Path("/sys/devices/system/cpu").glob("cpu[0-9]*"):
+            phys = cpu_dir / "topology/physical_package_id"
+            core = cpu_dir / "topology/core_id"
+            if phys.is_file() and core.is_file():
+                pairs.add((phys.read_text().strip(), core.read_text().strip()))
+        if pairs:
+            physical = max(1, min(len(pairs), 16))
+            return physical, physical, None
+    fallback = max(1, min((os.cpu_count() or 4) // 2, 16))
+    return fallback, fallback, None
+
+
+def detect_p_core_count() -> int:
+    """Return physical performance core (P-core) count for CPU-offloaded MoE execution."""
+    return detect_p_core_topology()[0]
+
 
 _OOM_PATTERNS = (
     "out of memory",
@@ -128,17 +260,25 @@ def _kv_layer_counts(layout: dict) -> tuple[int, int]:
     return kv_layers, ssm_layers
 
 
-def estimate_kv_bytes_per_token(layout: dict) -> int:
-    """Estimate FP16 KV cache bytes per context token across attention layers."""
+def estimate_kv_bytes_per_token(
+    layout: dict,
+    *,
+    cache_type_k: str = "f16",
+    cache_type_v: str = "f16",
+) -> int:
+    """Estimate KV cache bytes per context token across attention layers."""
+    bpe_k = _KV_BYTES_PER_ELEM.get(cache_type_k, 2.0)
+    bpe_v = _KV_BYTES_PER_ELEM.get(cache_type_v, 2.0)
     head_kv = layout.get("head_count_kv")
     if head_kv:
         kv_layers, _ = _kv_layer_counts(layout)
         key_len = layout.get("key_length") or 128
         val_len = layout.get("value_length") or key_len
-        bytes_per_token_per_layer = head_kv * (key_len + val_len) * 2
-        return max(1024, kv_layers * bytes_per_token_per_layer)
+        bytes_per_token_per_layer = head_kv * (key_len * bpe_k + val_len * bpe_v)
+        return max(1024, int(math.ceil(kv_layers * bytes_per_token_per_layer)))
     size_bytes = layout.get("file_size_bytes") or 0
-    return max(64 * 1024, int(size_bytes / 16384))
+    scale = (bpe_k + bpe_v) / 4.0
+    return max(32 * 1024, int(size_bytes / 16384 * scale))
 
 
 def estimate_ssm_state_bytes(layout: dict) -> int:
@@ -166,6 +306,7 @@ def layout_from_metadata(meta: dict, arch: str | None, size_bytes: int) -> dict:
     return {
         "file_size_bytes": size_bytes,
         "architecture": arch,
+        "context_length": _meta_int(meta, arch, "context_length"),
         "block_count": _meta_int(meta, arch, "block_count"),
         "full_attention_interval": _meta_int(meta, arch, "full_attention_interval"),
         "kv_attention_layers": kv_attention_layers,
@@ -177,6 +318,12 @@ def layout_from_metadata(meta: dict, arch: str | None, size_bytes: int) -> dict:
         "sliding_window": _meta_int(meta, arch, "attention.sliding_window"),
         "shortconv_l_cache": _meta_int(meta, arch, "shortconv.l_cache"),
         "embedding_length": _meta_int(meta, arch, "embedding_length"),
+        "embedding_length_per_layer_input": _meta_int(
+            meta, arch, "embedding_length_per_layer_input"
+        ),
+        "expert_count": _meta_int(meta, arch, "expert_count"),
+        "expert_used_count": _meta_int(meta, arch, "expert_used_count"),
+        "nextn_predict_layers": _meta_int(meta, arch, "nextn_predict_layers"),
     }
 
 
@@ -186,24 +333,108 @@ def inspect_gguf_layout(path: Path) -> dict | None:
         if not path.is_file():
             return None
         size_bytes = total_gguf_size_bytes(path)
-        if path.stat().st_size < 64:
+        shard1_size = path.stat().st_size
+        if shard1_size < 64:
             return None
-        with path.open("rb") as stream:
-            info = read_gguf(stream)
+        info = _safe_read_gguf_info(path)
+        if not info:
+            return None
     except Exception:
         return None
     meta = info.get("metadata", {}) if isinstance(info, dict) else {}
     if not isinstance(meta, dict):
         meta = {}
     arch = info.get("architecture") if isinstance(info, dict) else None
-    return layout_from_metadata(meta, arch, size_bytes)
+    layout = layout_from_metadata(meta, arch, size_bytes)
+    layout["shard1_size_bytes"] = shard1_size
+    return layout
 
 
-def estimate_kv_cache_bytes(layout: dict, context_size: int) -> int:
-    """Estimate FP16 KV cache VRAM footprint for the configured context size."""
-    return max(1, context_size * estimate_kv_bytes_per_token(layout)) + estimate_ssm_state_bytes(
-        layout
+def estimate_kv_cache_bytes(
+    layout: dict,
+    context_size: int,
+    *,
+    cache_type_k: str = "f16",
+    cache_type_v: str = "f16",
+) -> int:
+    """Estimate KV cache VRAM footprint for the configured context size and KV quant."""
+    return max(
+        1,
+        context_size
+        * estimate_kv_bytes_per_token(layout, cache_type_k=cache_type_k, cache_type_v=cache_type_v),
+    ) + estimate_ssm_state_bytes(layout)
+
+
+def estimate_moe_cpu_layers(
+    layout: dict | None,
+    *,
+    free_vram_bytes: int | None,
+    context_size: int = 8192,
+    cache_type_k: str = "q8_0",
+    cache_type_v: str = "q8_0",
+    kv_offload: bool = True,
+    mmproj_size_bytes: int = 0,
+    draft_size_bytes: int = 0,
+    spec_type: str | None = None,
+) -> tuple[int | None, str]:
+    """Estimate ``--n-cpu-moe N`` for a MoE model on VRAM-constrained GPUs.
+
+    Returns ``(n_cpu_moe, reason)``:
+    - ``(0, "fits_in_vram")`` when all MoE layers fit in VRAM.
+    - ``(N, "moe_partial_gpu_offload")`` with ``1 <= N < block_count`` to keep
+      attention, shared experts, KV cache, mmproj, draft model, and the top
+      ``block_count - N`` MoE layers on CUDA while leaving safe VRAM headroom.
+    - ``(None, "cpu_moe_all")`` when VRAM only fits non-expert tensors (use ``--cpu-moe``).
+    """
+    if not layout or not layout.get("block_count"):
+        return None, "cpu_moe_all"
+    block_count = int(layout["block_count"])
+    if block_count <= 1:
+        return None, "cpu_moe_all"
+    if free_vram_bytes is None or free_vram_bytes <= 0:
+        return None, "cpu_moe_all"
+
+    # Qwen4 Engram stores per-layer token embeddings in shard 2 (~10.7 GiB, mmap'd on CPU/SSD).
+    # Use shard 1 size as the active model weight footprint when Engram is present.
+    total_size = int(layout.get("file_size_bytes") or 0)
+    shard1_size = int(layout.get("shard1_size_bytes") or total_size)
+    has_engram = bool(layout.get("embedding_length_per_layer_input"))
+    active_weights = shard1_size if (has_engram and 0 < shard1_size < total_size) else total_size
+    if active_weights < 64 * 1024**2:
+        return None, "cpu_moe_all"
+
+    # Calibrated CUDA/activation safety buffer (~480 MiB) — free_vram already excludes desktop apps.
+    vram_reserve = 480 * 1024**2
+    kv_bytes = (
+        estimate_kv_cache_bytes(
+            layout, context_size, cache_type_k=cache_type_k, cache_type_v=cache_type_v
+        )
+        if kv_offload
+        else estimate_ssm_state_bytes(layout)
     )
+    # Non-expert resident tensors (token_embd, output, norms, attention/SSM, shared experts)
+    # represent ~8.5% of active MoE GGUF weights (measured on RTX 4060 with Qwen4-35B-A3B IQ3_S:
+    # ~1.58 GiB total non-expert + 16k q8_0 KV + compute, ~410 MiB per MoE layer -> n_cpu_moe=28).
+    non_expert_bytes = int(active_weights * 0.085)
+    expert_total_bytes = max(1, active_weights - non_expert_bytes)
+    per_layer_moe = max(1, int(expert_total_bytes / block_count))
+
+    mmproj_vram = int(mmproj_size_bytes * 1.12) if mmproj_size_bytes > 0 else 0
+    draft_vram = int(draft_size_bytes * 1.45) if draft_size_bytes > 0 else 0
+    # Built-in MTP activates extra CUDA graph/KV/compute buffers (~650 MiB).
+    mtp_overhead = 650 * 1024**2 if spec_type == "draft-mtp" and draft_size_bytes == 0 else 0
+
+    base_vram = non_expert_bytes + kv_bytes + mmproj_vram + draft_vram + mtp_overhead + vram_reserve
+    remaining = free_vram_bytes - base_vram
+    if remaining <= 0:
+        return None, "cpu_moe_all"
+
+    gpu_moe_layers = min(block_count, int(remaining // per_layer_moe))
+    if gpu_moe_layers >= block_count:
+        return 0, "fits_in_vram"
+    if gpu_moe_layers <= 0:
+        return None, "cpu_moe_all"
+    return max(0, block_count - gpu_moe_layers), "moe_partial_gpu_offload"
 
 
 def estimate_auto_gpu_layers(
@@ -212,6 +443,10 @@ def estimate_auto_gpu_layers(
     fallback_layers: int,
     free_vram_bytes: int | None,
     layout: dict | None = None,
+    *,
+    cache_type_k: str = "f16",
+    cache_type_v: str = "f16",
+    kv_offload: bool = True,
 ) -> tuple[int, int | None, str]:
     """Estimate safe GPU layer count from VRAM budget, weights, KV cache, and overhead."""
     info = layout if layout is not None else inspect_gguf_layout(path)
@@ -230,7 +465,13 @@ def estimate_auto_gpu_layers(
     overhead = max(512 * 1024**2, int(free_vram_bytes * 0.10))
     compute_buffer = 256 * 1024**2
     vram_budget = max(0, free_vram_bytes - overhead - compute_buffer)
-    kv_total = estimate_kv_cache_bytes(info, context_size)
+    kv_total = (
+        estimate_kv_cache_bytes(
+            info, context_size, cache_type_k=cache_type_k, cache_type_v=cache_type_v
+        )
+        if kv_offload
+        else estimate_ssm_state_bytes(info)
+    )
     weights_bytes = info["file_size_bytes"]
 
     if not total_layers:

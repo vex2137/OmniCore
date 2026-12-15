@@ -1554,3 +1554,50 @@ def test_web_tools_blocked_when_internet_disabled_and_enabled_when_opt_in(tmp_pa
         await agents.service.generations.close()
 
     asyncio.run(exercise())
+
+
+def test_conversation_delete_closes_folder_grant_fds_and_clears_persistent_rows(tmp_path, config):
+    import errno
+    import os
+
+    from fastapi.testclient import TestClient
+
+    from omnicore.app import create_app
+
+    folder1 = tmp_path / "f1"
+    folder2 = tmp_path / "f2"
+    folder1.mkdir()
+    folder2.mkdir()
+
+    app = create_app(config)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        c1 = client.post("/api/v1/text/conversations", json={"title": "C1"}).json()["id"]
+        c2 = client.post("/api/v1/text/conversations", json={"title": "C2"}).json()["id"]
+        g1 = client.post(
+            f"/api/v1/agents/conversations/{c1}/folders",
+            json={"path": str(folder1), "confirmed": True, "persistent": True},
+        ).json()["id"]
+        g2 = client.post(
+            f"/api/v1/agents/conversations/{c2}/folders",
+            json={"path": str(folder2), "confirmed": True, "persistent": True},
+        ).json()["id"]
+
+        fd1 = app.state.text.agents.files.grants[g1].fd
+        fd2 = app.state.text.agents.files.grants[g2].fd
+        assert os.fstat(fd1).st_ino > 0
+        assert os.fstat(fd2).st_ino > 0
+
+        # Deleting a single conversation closes its FD and purges persistent SQLite grant row
+        assert client.delete(f"/api/v1/text/conversations/{c1}").status_code == 200
+        with pytest.raises(OSError) as exc1:
+            os.fstat(fd1)
+        assert exc1.value.errno == errno.EBADF
+        remaining_grants = app.state.text.store.jobs("agent-folder-grant")
+        assert all(row.get("conversation_id") != c1 for row in remaining_grants)
+
+        # Deleting all conversations closes all remaining FDs instead of leaking them
+        assert client.delete("/api/v1/text/conversations").status_code == 200
+        with pytest.raises(OSError) as exc2:
+            os.fstat(fd2)
+        assert exc2.value.errno == errno.EBADF
+        assert app.state.text.agents.files.grants == {}

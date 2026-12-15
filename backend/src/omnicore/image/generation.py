@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import secrets
 import time
 import uuid
@@ -27,6 +29,7 @@ from omnicore.schemas import ServerEvent
 from omnicore.text.store import timestamp
 from omnicore.vram import VRAMOrchestrator
 
+logger = logging.getLogger(__name__)
 QUEUE_LIMIT = 16
 
 
@@ -118,6 +121,8 @@ class ImageGenerationManager:
         acquired = False
         started: float | None = None
         output_path: Path | None = None
+        sidecar_path: Path | None = None
+        saved_image_id: str | None = None
 
         try:
             await self.semaphore.acquire()
@@ -205,14 +210,24 @@ class ImageGenerationManager:
                     file_size_bytes=file_size,
                     created_at=timestamp(),
                 )
-                await asyncio.to_thread(self.store.save_image, image_record)
-                # Write JSON sidecar metadata cleanly alongside PNG
-                sidecar = self.gallery_dir / f"{image_id}.json"
-                await asyncio.to_thread(
-                    sidecar.write_text,
-                    json.dumps(image_record.model_dump(mode="json"), indent=2, ensure_ascii=False),
-                    "utf-8",
+                # Write JSON sidecar metadata atomically alongside PNG
+                sidecar_path = self.gallery_dir / f"{image_id}.json"
+                tmp_sidecar = self.gallery_dir / f".tmp-{image_id}.json"
+                sidecar_payload = json.dumps(
+                    image_record.model_dump(mode="json"), indent=2, ensure_ascii=False
                 )
+
+                def _write_sidecar() -> None:
+                    tmp_sidecar.write_text(sidecar_payload, encoding="utf-8")
+                    os.replace(tmp_sidecar, sidecar_path)
+
+                try:
+                    await asyncio.to_thread(_write_sidecar)
+                except BaseException:
+                    tmp_sidecar.unlink(missing_ok=True)
+                    raise
+                await asyncio.to_thread(self.store.save_image, image_record)
+                saved_image_id = image_id
 
                 record.state = "completed"
                 record.current_step = record.parameters.steps
@@ -235,6 +250,11 @@ class ImageGenerationManager:
             await self.engine.unload()
             if output_path:
                 output_path.unlink(missing_ok=True)
+            if sidecar_path:
+                sidecar_path.unlink(missing_ok=True)
+            if saved_image_id:
+                with suppress(Exception):
+                    await asyncio.to_thread(self.store.delete_image, saved_image_id)
             await self._persist(record)
             raise
         except ImageError as exc:
@@ -244,14 +264,25 @@ class ImageGenerationManager:
                 record.elapsed_seconds = round(time.monotonic() - started, 3)
             if output_path:
                 output_path.unlink(missing_ok=True)
+            if sidecar_path:
+                sidecar_path.unlink(missing_ok=True)
+            if saved_image_id:
+                with suppress(Exception):
+                    await asyncio.to_thread(self.store.delete_image, saved_image_id)
             await self._persist(record)
         except Exception:
+            logger.exception("Unexpected error in image generation job %s", job_id)
             record.state = "failed"
             record.error_code = "image_generation_failed"
             if started is not None:
                 record.elapsed_seconds = round(time.monotonic() - started, 3)
             if output_path:
                 output_path.unlink(missing_ok=True)
+            if sidecar_path:
+                sidecar_path.unlink(missing_ok=True)
+            if saved_image_id:
+                with suppress(Exception):
+                    await asyncio.to_thread(self.store.delete_image, saved_image_id)
             await self._persist(record)
         finally:
             if self._active_job_id == job_id:
@@ -294,8 +325,16 @@ class ImageGenerationManager:
 
     def image_file_path(self, image_id: str) -> tuple[ImageRecord, Path]:
         record = self.store.image(image_id)
-        path = (self.gallery_dir / record.filename).resolve()
-        if not path.is_relative_to(self.gallery_dir.resolve()) or not path.is_file():
+        if not record.filename or "/" in record.filename or "\\" in record.filename:
+            raise ImageError("invalid_path", 403)
+        if self.gallery_dir.is_symlink():
+            raise ImageError("invalid_path", 403)
+        root = self.gallery_dir.resolve()
+        candidate = root / record.filename
+        if candidate.is_symlink():
+            raise ImageError("invalid_path", 403)
+        path = candidate.resolve()
+        if not path.is_relative_to(root) or not path.is_file():
             raise ImageError("not_found", 404)
         return record, path
 

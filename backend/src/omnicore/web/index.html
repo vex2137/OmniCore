@@ -28,15 +28,20 @@
           </span>
           <div class="brand-text">
             <span class="brand-name">OmniCore</span>
-            <span id="app-version" class="brand-version">v1.3.0</span>
+            <span id="app-version" class="brand-version">v1.4.0</span>
           </div>
         </div>
-        <button id="btn-collapse-sidebar" class="icon-btn desktop-only" type="button" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
-        </button>
-        <button id="btn-close-drawer" class="icon-btn mobile-only" type="button" aria-label="Close menu">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-        </button>
+        <div class="sidebar-header-actions">
+          <button id="btn-minimal-mode" class="icon-btn" type="button" aria-pressed="false" data-i18n-title="sidebar.minimal_mode_off" title="Minimal Mode (show only Chat, Models, Settings)" aria-label="Minimal Mode">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          </button>
+          <button id="btn-collapse-sidebar" class="icon-btn desktop-only" type="button" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button id="btn-close-drawer" class="icon-btn mobile-only" type="button" aria-label="Close menu">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
       </div>
 
       <nav class="nav-list" role="tablist" aria-label="Workspace sections">
@@ -96,7 +101,7 @@
 
     <!-- Main Content Column -->
     <div class="main-column">
-      <!-- Single Compact Top Bar -->
+      <!-- Minimalist & Mobile-First Top Bar -->
       <header class="topbar">
         <div class="topbar-left">
           <button id="btn-open-drawer" class="icon-btn mobile-only" type="button" aria-label="Open navigation">
@@ -116,32 +121,70 @@
             <!-- Hidden backing select kept for programmatic compatibility -->
             <select id="chat-model-select" class="sr-only" tabindex="-1" aria-hidden="true"></select>
             <button id="btn-model-drawer" class="model-pill-btn model-pill-compact" type="button" aria-expanded="false" aria-controls="chat-model-drawer">
-              <svg class="pill-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+              <svg class="pill-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
               <span id="model-pill-name" class="model-pill-name" data-i18n="chat.select_model_pill">Select Model</span>
               <span id="model-pill-quant" class="badge badge-quant" hidden></span>
-              <span id="model-pill-meta" class="mono-tag model-pill-meta"></span>
-              <svg class="pill-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+              <svg class="pill-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
-            <div class="topbar-chat-actions">
-              <button id="btn-chat-clear" class="btn btn-xs btn-ghost" type="button" title="Wyczyść wszystkie wiadomości">Wyczyść</button>
-              <button id="btn-chat-export" class="btn btn-xs btn-ghost" type="button" data-i18n="chat.export">Export</button>
-              <button id="btn-chat-delete" class="btn btn-xs btn-ghost btn-danger-text" type="button" data-i18n="chat.delete">Delete</button>
-            </div>
           </div>
         </div>
         <div class="topbar-right">
-          <button id="btn-notify-toggle" class="notify-toggle-btn" type="button" aria-pressed="true" title="Powiadomienia dźwiękowe i systemowe" aria-label="Powiadomienia">
-            <svg class="notify-icon-on" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            <svg class="notify-icon-off" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-            <span class="notify-toggle-label" data-i18n="notifications.toggle_label">Powiadomienia</span>
+          <button
+            id="btn-artifacts-drawer"
+            class="composer-pill topbar-artifacts-pill"
+            type="button"
+            aria-expanded="false"
+            aria-controls="artifacts-drawer"
+            data-i18n-title="artifacts.open_drawer_title"
+            title="Open Code Artifacts drawer"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span class="topbar-artifacts-label" data-i18n="artifacts.button_label">Artifacts</span>
+            <span id="artifacts-count-badge" class="badge artifact-count-badge" hidden>0</span>
+          </button>
+          <button id="btn-notify-toggle" class="icon-btn topbar-icon-btn notify-toggle-btn" type="button" aria-pressed="true" data-i18n-title="notifications.toggle_label" title="Notifications" aria-label="Notifications">
+            <svg class="notify-icon-on" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <svg class="notify-icon-off" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
           </button>
           <button id="vram-pill" class="vram-pill vram-pill-compact" type="button" title="GPU VRAM Orchestrator status">
             <span id="vram-owner-dot" class="dot dot-idle"></span>
-            <span id="vram-pill-text" data-i18n="vram.gpu_idle">GPU: Idle</span>
+            <span id="vram-pill-text" data-i18n="vram.gpu_idle">Idle</span>
           </button>
-          <button id="btn-quick-unload" class="btn btn-xs btn-ghost" type="button" data-i18n-title="vram.free">
-            <span data-i18n="vram.free">Free VRAM</span>
+          <button id="btn-quick-unload" class="icon-btn topbar-icon-btn topbar-unload-btn" type="button" data-i18n-title="vram.free" title="Free VRAM" aria-label="Free VRAM">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
           </button>
+          <div id="chat-overflow-wrap" class="topbar-overflow-wrap">
+            <button id="btn-chat-overflow" class="icon-btn topbar-icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-overflow-menu" data-i18n-title="chat.overflow_menu" title="Chat actions" aria-label="Chat actions">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+            </button>
+            <div id="chat-overflow-menu" class="topbar-overflow-menu" role="menu" hidden>
+              <button id="btn-overflow-toggle-mode" class="overflow-menu-item mobile-only-menu-item" type="button" role="menuitem">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+                <span id="overflow-mode-label" data-i18n="chat.switch_to_agent">Switch to Agent</span>
+              </button>
+              <button id="btn-overflow-artifacts" class="overflow-menu-item mobile-only-menu-item" type="button" role="menuitem">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                <span data-i18n="artifacts.button_label">Artifacts</span>
+              </button>
+              <button id="btn-overflow-unload" class="overflow-menu-item mobile-only-menu-item" type="button" role="menuitem">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                <span data-i18n="vram.free">Free VRAM</span>
+              </button>
+              <div class="overflow-menu-divider mobile-only-menu-item" role="separator"></div>
+              <button id="btn-chat-export" class="overflow-menu-item" type="button" role="menuitem">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span data-i18n="chat.export_chat">Export chat</span>
+              </button>
+              <button id="btn-chat-clear" class="overflow-menu-item" type="button" role="menuitem">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+                <span data-i18n="chat.clear_chat">Clear chat</span>
+              </button>
+              <button id="btn-chat-delete" class="overflow-menu-item overflow-menu-danger" type="button" role="menuitem">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+                <span data-i18n="chat.delete_chat">Delete chat</span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -191,6 +234,33 @@
                     <span class="section-kicker" data-i18n="chat.drawer_runtime_title">Runtime & KV Cache</span>
                     <span id="rt-vram-estimate" class="badge vram-est-badge vram-est-ok" title="">~0.0 / 8.0 GB VRAM</span>
                   </div>
+                  <div class="drawer-runtime-meta-bar">
+                    <span id="model-pill-meta" class="mono-tag drawer-model-meta"></span>
+                    <div class="drawer-engine-pills">
+                      <button
+                        id="btn-topbar-vision"
+                        class="composer-pill topbar-vision-pill"
+                        type="button"
+                        hidden
+                        aria-pressed="false"
+                        title="Toggle Vision (mmproj) — Off saves ~1.3 GB VRAM for faster generation"
+                      >
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                        <span id="topbar-vision-label">Vision: Off (Fast)</span>
+                      </button>
+                      <button
+                        id="btn-topbar-strata"
+                        class="composer-pill topbar-strata-pill"
+                        type="button"
+                        hidden
+                        aria-pressed="false"
+                        title="Switch between llama.cpp and Strata engine (auto-releases VRAM)"
+                      >
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        <span id="topbar-strata-label">Strata: Off</span>
+                      </button>
+                    </div>
+                  </div>
                   <form id="chat-runtime-form" class="drawer-runtime-form">
                     <!-- GPU Layers & Offload Mode -->
                     <div class="runtime-slider-group">
@@ -234,6 +304,9 @@
                         <button type="button" class="pill-preset" data-ctx-preset="8192">8192</button>
                         <button type="button" class="pill-preset" data-ctx-preset="16384">16384</button>
                         <button type="button" class="pill-preset" data-ctx-preset="32768">32768</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="65536" title="65536">64k</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="131072" title="131072">128k</button>
+                        <button type="button" class="pill-preset" data-ctx-preset="262144" title="262144">256k</button>
                         <button type="button" id="btn-ctx-model-max" class="pill-preset" data-ctx-preset="max" data-i18n="chat.runtime_auto_badge">Model Max</button>
                       </div>
                     </div>
@@ -245,7 +318,11 @@
                         <select id="rt-kv-k" class="select input-sm">
                           <option value="f16">f16</option>
                           <option value="q8_0">q8_0</option>
+                          <option value="q5_1">q5_1</option>
+                          <option value="q5_0">q5_0</option>
+                          <option value="q4_1">q4_1</option>
                           <option value="q4_0">q4_0</option>
+                          <option value="iq4_nl">iq4_nl</option>
                         </select>
                       </div>
                       <div class="field">
@@ -253,9 +330,33 @@
                         <select id="rt-kv-v" class="select input-sm">
                           <option value="f16">f16</option>
                           <option value="q8_0">q8_0</option>
+                          <option value="q5_1">q5_1</option>
+                          <option value="q5_0">q5_0</option>
+                          <option value="q4_1">q4_1</option>
                           <option value="q4_0">q4_0</option>
+                          <option value="iq4_nl">iq4_nl</option>
                         </select>
                       </div>
+                    </div>
+
+                    <!-- KV Cache RAM Offload Toggle -->
+                    <div class="field-row-between runtime-toggle-row">
+                      <label class="checkbox-label checkbox-compact" for="rt-kv-ram-offload">
+                        <input id="rt-kv-ram-offload" type="checkbox" />
+                        <span data-i18n="chat.runtime_kv_ram_label">Offload KV cache to RAM (<code>--no-kv-offload</code>)</span>
+                      </label>
+                      <span class="muted-text" style="font-size:11px" data-i18n="chat.runtime_kv_ram_hint">Saves VRAM for 128k–256k context</span>
+                    </div>
+
+                    <!-- RoPE / YaRN Context Scaling -->
+                    <div class="field">
+                      <label for="rt-rope-scaling" data-i18n="chat.runtime_rope_label">RoPE / YaRN Scaling</label>
+                      <select id="rt-rope-scaling" class="select input-sm">
+                        <option value="auto" selected data-i18n="chat.runtime_rope_auto">Auto (YaRN above native)</option>
+                        <option value="yarn" data-i18n="chat.runtime_rope_yarn">YaRN</option>
+                        <option value="linear" data-i18n="chat.runtime_rope_linear">Linear</option>
+                        <option value="none" data-i18n="chat.runtime_rope_none">Off (Native)</option>
+                      </select>
                     </div>
 
                     <!-- Flash Attention Toggle -->
@@ -265,6 +366,28 @@
                         <span>Flash Attention (<code>-fa on</code>)</span>
                       </label>
                       <span class="muted-text" style="font-size:11px">Disable if CUDA FA kernel crashes</span>
+                    </div>
+
+                    <!-- Optional Vision (mmproj) Toggle -->
+                    <div id="rt-vision-row" class="field-row-between runtime-toggle-row" hidden>
+                      <label class="checkbox-label checkbox-compact" for="rt-enable-mmproj">
+                        <input id="rt-enable-mmproj" type="checkbox" />
+                        <span data-i18n="chat.vision_toggle_label">Vision (mmproj)</span>
+                      </label>
+                      <span id="rt-vision-state" class="mono-pill" data-i18n="chat.vision_mode_fast">Off / Fast</span>
+                    </div>
+
+                    <!-- Speculative Decoding Mode -->
+                    <div class="field">
+                      <label for="rt-spec-type" data-i18n="chat.runtime_spec_label">Speculative Decoding</label>
+                      <select id="rt-spec-type" class="select input-sm">
+                        <option value="auto" selected data-i18n="chat.runtime_spec_auto">Auto (N-gram Code)</option>
+                        <option value="ngram-mod" data-i18n="chat.runtime_spec_ngram">N-gram (Code · 0 MB VRAM)</option>
+                        <option value="draft-dflash2" data-i18n="chat.runtime_spec_dflash2">DFlash-2</option>
+                        <option value="draft-mtp" data-i18n="chat.runtime_spec_mtp">Built-in MTP</option>
+                        <option value="draft-simple-0.8b" data-i18n="chat.runtime_spec_draft08b">Draft 0.8B</option>
+                        <option value="none" data-i18n="chat.runtime_spec_off">Off</option>
+                      </select>
                     </div>
 
                     <!-- Temperature Slider + Quick Presets -->
@@ -385,6 +508,8 @@
                       <div class="ctx-pop-row"><span>Prompt</span><span id="ctx-pop-prompt" class="mono-tag">0 tok</span></div>
                       <div class="ctx-pop-row"><span>Generated</span><span id="ctx-pop-gen" class="mono-tag">0 tok</span></div>
                       <div class="ctx-pop-row ctx-pop-row-total"><span>KV cache total</span><span id="ctx-pop-total" class="mono-tag">0 tok</span></div>
+                      <div id="ctx-pop-peak-row" class="ctx-pop-row" hidden><span>Peak window</span><span id="ctx-pop-peak" class="mono-tag">0 tok</span></div>
+                      <div id="ctx-pop-processed-row" class="ctx-pop-row" hidden><span>Total processed</span><span id="ctx-pop-processed" class="mono-tag">0 tok</span></div>
                     </div>
                   </div>
                 </div>
@@ -746,42 +871,19 @@
                   </div>
 
                   <div class="field">
-                    <label id="audio-prompt-label" for="audio-prompt" data-i18n="audio.prompt_tts_label">Text to Speak</label>
-                    <textarea id="audio-prompt" class="textarea textarea-prompt" rows="3" data-i18n-placeholder="audio.prompt_tts_placeholder" placeholder="Enter text to synthesize into speech… (Ctrl+Enter to generate)" required></textarea>
+                    <div class="field-row-between">
+                      <label id="audio-prompt-label" for="audio-prompt" data-i18n="audio.prompt_tts_label">Text to Speak</label>
+                      <span id="audio-spec-readout" class="res-badge">TTS · WAV · 1.00x</span>
+                    </div>
+                    <textarea id="audio-prompt" class="textarea textarea-prompt textarea-audio-prompt" rows="4" data-i18n-placeholder="audio.prompt_tts_placeholder" placeholder="Enter text to synthesize into speech… (Ctrl+Enter to generate)" required></textarea>
                   </div>
 
                   <div class="field">
-                    <div class="field-row-between">
-                      <label id="audio-presets-label" data-i18n="audio.presets_label">Hardware Presets</label>
-                      <span id="audio-spec-readout" class="res-badge">TTS · WAV · 1.0x</span>
-                    </div>
-                    <div id="audio-presets" class="preset-grid"></div>
+                    <label for="audio-style" data-i18n="audio.style_label">Style</label>
+                    <textarea id="audio-style" class="textarea textarea-audio-style" rows="1" data-i18n-placeholder="audio.style_placeholder" placeholder="Describe style, mood, instruments, or vocal tone…"></textarea>
                   </div>
 
                   <div id="audio-tts-fields" class="form-grid-2">
-                    <div class="field">
-                      <label for="audio-voice" data-i18n="audio.voice">Voice / Speaker</label>
-                      <input id="audio-voice" class="input" type="text" value="alloy" list="audio-voice-options" />
-                      <datalist id="audio-voice-options">
-                        <option value="alloy"></option>
-                        <option value="echo"></option>
-                        <option value="fable"></option>
-                        <option value="onyx"></option>
-                        <option value="nova"></option>
-                        <option value="shimmer"></option>
-                      </datalist>
-                    </div>
-                    <div class="field">
-                      <label for="audio-language" data-i18n="audio.language">Language</label>
-                      <select id="audio-language" class="select">
-                        <option value="en">English (en)</option>
-                        <option value="pl">Polski (pl)</option>
-                        <option value="de">Deutsch (de)</option>
-                        <option value="es">Español (es)</option>
-                        <option value="fr">Français (fr)</option>
-                        <option value="ja">日本語 (ja)</option>
-                      </select>
-                    </div>
                     <div class="field">
                       <label for="audio-speed"><span data-i18n="audio.speed">Speed</span> (<span id="audio-speed-val">1.00</span>x)</label>
                       <input id="audio-speed" class="range" type="range" min="0.25" max="4.0" step="0.05" value="1.0" />
@@ -802,10 +904,6 @@
                         <label for="audio-bpm" data-i18n="audio.bpm">BPM (optional)</label>
                         <input id="audio-bpm" class="input" type="number" min="30" max="260" step="1" placeholder="110" />
                       </div>
-                    </div>
-                    <div id="audio-style-field" class="field">
-                      <label for="audio-style-tags" data-i18n="audio.style_tags">Style / Instruments</label>
-                      <input id="audio-style-tags" class="input" type="text" data-i18n-placeholder="audio.style_placeholder" placeholder="ambient, cinematic, warm synth, lo-fi…" />
                     </div>
                     <div class="field">
                       <label for="audio-negative" data-i18n="audio.negative_label">Negative Prompt</label>
@@ -863,6 +961,7 @@
                             <option value="cuda" data-i18n="images.device_cuda">CUDA Only</option>
                             <option value="cpu" data-i18n="images.device_cpu">CPU</option>
                           </select>
+                          <span id="audio-device-runner-note" class="muted-text" style="font-size:11.5px;" hidden></span>
                         </div>
                         <div class="field">
                           <label for="audio-guidance"><span data-i18n="audio.guidance">Guidance</span> (<span id="audio-guidance-val">3.5</span>)</label>
@@ -886,7 +985,7 @@
                   <div id="audio-progress-card" class="progress-card" hidden>
                     <div class="progress-header">
                       <span id="audio-progress-status" class="progress-status" data-i18n="audio.state_queued">Queued…</span>
-                      <span id="audio-progress-metrics" class="mono-tag">0% · 0.0s</span>
+                      <span id="audio-progress-metrics" class="mono-tag" data-i18n="audio.phase_short_queued">Queued</span>
                     </div>
                     <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="audio-progress-aria">
                       <div id="audio-progress-bar" class="progress-fill"></div>
@@ -918,7 +1017,7 @@
                     <option value="sfx" data-i18n="audio.mode_sfx">SFX</option>
                     <option value="music" data-i18n="audio.mode_music">Music</option>
                   </select>
-                  <input id="audio-history-search" class="input input-sm gallery-search" type="search" data-i18n-placeholder="audio.history_search" placeholder="Search prompts, voice or backend…" aria-label="Search audio library" />
+                  <input id="audio-history-search" class="input input-sm gallery-search" type="search" data-i18n-placeholder="audio.history_search" placeholder="Search prompts or backend…" aria-label="Search audio library" />
                 </div>
               </div>
 
@@ -1302,7 +1401,27 @@
               </form>
             </div>
 
-            <!-- 6d. Keyboard Shortcuts -->
+            <!-- 6d. Data Management / Conversations -->
+            <div id="settings-data-card" class="card settings-card">
+              <div class="card-header">
+                <div>
+                  <h2 data-i18n="settings.data_title">Data Management / Conversations</h2>
+                  <p class="muted-text" data-i18n="settings.data_desc">Export a full JSON backup of all stored conversations and messages, or clear your entire chat history.</p>
+                </div>
+              </div>
+              <div class="settings-data-actions">
+                <button id="btn-settings-export-all-chats" class="btn btn-secondary" type="button">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span data-i18n="settings.export_all_chats">Export all conversations (JSON)</span>
+                </button>
+                <button id="btn-settings-delete-all-chats" class="btn btn-danger" type="button">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                  <span data-i18n="settings.delete_all_chats">Clear all conversations</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 6e. Keyboard Shortcuts -->
             <div class="card settings-card">
               <div class="card-header">
                 <div>
@@ -1521,6 +1640,59 @@
         </button>
       </div>
       <div id="shortcuts-modal-list" class="shortcuts-list"></div>
+    </div>
+  </div>
+
+  <!-- Code Artifacts Side Drawer -->
+  <div id="artifacts-drawer" class="artifacts-drawer-overlay" hidden role="dialog" aria-modal="false" aria-label="Code Artifacts">
+    <aside class="artifacts-drawer-panel card">
+      <div class="artifacts-drawer-header">
+        <div class="artifacts-drawer-title-wrap">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <h2 data-i18n="artifacts.drawer_title">Code Artifacts</h2>
+        </div>
+        <button id="btn-close-artifacts" class="icon-btn" type="button" aria-label="Close artifacts">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="artifacts-tab-list" class="artifacts-tab-list" role="tablist"></div>
+      <div id="artifacts-empty-state" class="artifacts-empty-state" hidden>
+        <p class="muted-text" data-i18n="artifacts.empty_state">No code artifacts in this conversation yet. Ask the assistant to create or edit a file, and it will appear here with version history.</p>
+      </div>
+      <div id="artifacts-viewer-body" class="artifacts-viewer-body" hidden>
+        <div class="artifacts-toolbar">
+          <div class="artifacts-toolbar-left">
+            <select id="artifact-version-select" class="select input-sm" aria-label="Artifact version"></select>
+            <span id="artifact-meta-badge" class="mono-tag artifact-meta-badge"></span>
+          </div>
+          <div class="artifacts-toolbar-actions">
+            <button id="btn-artifact-insert-ref" class="btn btn-xs btn-primary" type="button" data-i18n="artifacts.insert_ref">Insert @artifact:ref</button>
+            <button id="btn-artifact-copy" class="btn btn-xs btn-ghost" type="button" data-i18n="artifacts.copy">Copy</button>
+            <button id="btn-artifact-download" class="btn btn-xs btn-ghost" type="button" data-i18n="artifacts.download">Download</button>
+            <button id="btn-artifact-delete" class="btn btn-xs btn-ghost btn-danger-text" type="button" data-i18n="artifacts.delete">Delete</button>
+          </div>
+        </div>
+        <div class="artifacts-code-scroll">
+          <pre id="artifact-code-view" class="artifact-code-pre"><code></code></pre>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Confirm Delete All Conversations Modal -->
+  <div id="confirm-delete-chats-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-delete-chats-title">
+    <div class="card confirm-modal-dialog">
+      <div class="card-header">
+        <h2 id="confirm-delete-chats-title" data-i18n="settings.delete_all_confirm_title">Clear all conversations?</h2>
+        <button id="btn-close-confirm-delete-chats" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <p id="confirm-delete-chats-desc" class="muted-text" data-i18n="settings.delete_all_confirm_desc">This permanently deletes all saved conversations and messages from this OmniCore instance. Export a JSON backup first if you want to keep a copy.</p>
+      <div class="confirm-modal-actions">
+        <button id="btn-cancel-delete-all-chats" class="btn btn-ghost" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="btn-confirm-delete-all-chats" class="btn btn-danger" type="button" data-i18n="settings.delete_all_confirm_btn">Delete all conversations</button>
+      </div>
     </div>
   </div>
 

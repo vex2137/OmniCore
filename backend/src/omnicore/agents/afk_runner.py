@@ -29,6 +29,7 @@ MAX_FIX_ATTEMPTS = 5
 MAX_TASK_TOKENS = 15_000
 PROTECTED_BRANCHES = frozenset({"main", "master"})
 DEFAULT_VERIFY_COMMAND = "uv run pytest"
+DEFAULT_VERIFY_TIMEOUT_SECONDS = 300.0
 DEFAULT_REPORT_FILENAME = "afk_report.md"
 
 
@@ -44,6 +45,7 @@ class AfkRunnerConfig(WireModel):
     tasks_file: Path
     report_file: Path | None = None
     verify_command: str = Field(default=DEFAULT_VERIFY_COMMAND, min_length=1, max_length=512)
+    verify_timeout: float = Field(default=DEFAULT_VERIFY_TIMEOUT_SECONDS, ge=1.0, le=3600.0)
     max_attempts: int = Field(default=MAX_FIX_ATTEMPTS, ge=1, le=MAX_FIX_ATTEMPTS)
     max_tokens_per_task: int = Field(default=MAX_TASK_TOKENS, ge=1, le=MAX_TASK_TOKENS)
     branch_prefix: str = Field(default="afk-agent", min_length=1, max_length=48)
@@ -246,17 +248,35 @@ def _untracked_files(repo_path: Path) -> set[str]:
     return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
 
 
-def _run_verification_command(repo_path: Path, command: str) -> tuple[int, str]:
-    """Run the verification command and return (exit_code, concise_output_tail)."""
+def _run_verification_command(
+    repo_path: Path, command: str, *, timeout: float = DEFAULT_VERIFY_TIMEOUT_SECONDS
+) -> tuple[int, str]:
+    """Run verification with a wall-clock timeout and return (exit_code, output_tail)."""
     needs_shell = any(tok in command for tok in ("&&", "||", "|", ";", ">", "<", "$(", "`"))
     argv = ["/bin/sh", "-c", command] if needs_shell else shlex.split(command)
-    proc = subprocess.run(  # noqa: S603
-        argv,
-        cwd=str(repo_path),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603
+            argv,
+            cwd=str(repo_path),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        out_raw = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, bytes)
+            else (exc.stdout or "")
+        )
+        err_raw = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, bytes)
+            else (exc.stderr or "")
+        )
+        tail = (out_raw + "\n" + err_raw).strip()[-500:]
+        msg = f"Verification command timed out after {int(timeout)}s"
+        return 124, f"{msg}: {tail}" if tail else msg
     combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     snippet = combined[-800:] if len(combined) > 800 else combined
     return proc.returncode, snippet
@@ -384,13 +404,29 @@ def _apply_safe_edits(repo_path: Path, edits: list[dict]) -> int:
 
 def _extract_json_object(text: str) -> dict | None:
     cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.DOTALL).strip()
-    fence = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", cleaned)
-    candidate = fence.group(1) if fence else cleaned
-    try:
-        parsed = json.loads(candidate)
-        return parsed if isinstance(parsed, dict) else None
-    except ValueError:
-        return None
+    candidates: list[str] = [cleaned]
+    for fence in re.finditer(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned):
+        candidates.insert(0, fence.group(1).strip())
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+        start = candidate.find("{")
+        while start != -1:
+            try:
+                parsed, _ = decoder.raw_decode(candidate, start)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                pass
+            start = candidate.find("{", start + 1)
+    return None
 
 
 def build_default_executor(config: AfkRunnerConfig) -> TaskExecutor:
@@ -493,7 +529,11 @@ class AfkRunner:
         self.report_file = config.resolved_report_file().resolve()
         self.tasks_file = config.tasks_file.resolve()
         self.executor = executor or build_default_executor(config)
-        self.verifier = verifier or _run_verification_command
+        self.verifier = verifier or (
+            lambda repo, cmd: _run_verification_command(
+                repo, cmd, timeout=self.config.verify_timeout
+            )
+        )
 
     def ensure_isolated_branch(self, timestamp_slug: str | None = None) -> str:
         """Create and switch to a dedicated ``afk-agent/<timestamp>`` branch."""

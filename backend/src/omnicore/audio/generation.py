@@ -127,11 +127,10 @@ class AudioGenerationManager:
                 raw["voice"] = preset.voice
             if "speed" not in fields_set and preset.speed is not None:
                 raw["speed"] = preset.speed
-            if "language" not in fields_set and preset.language is not None:
-                raw["language"] = preset.language
             if "bpm" not in fields_set and preset.bpm is not None:
                 raw["bpm"] = preset.bpm
-            if "style_tags" not in fields_set and preset.style_tags:
+            if "style" not in fields_set and "style_tags" not in fields_set and preset.style_tags:
+                raw["style"] = preset.style_tags
                 raw["style_tags"] = preset.style_tags
             if "device" not in fields_set:
                 raw["device"] = preset.recommended_device
@@ -227,6 +226,8 @@ class AudioGenerationManager:
 
             async def on_progress(update: AudioProgressUpdate) -> None:
                 record.phase = update.phase
+                if update.phase_detail is not None:
+                    record.phase_detail = update.phase_detail
                 if update.progress is not None:
                     frac = max(0.0, min(1.0, float(update.progress)))
                     record.progress = max(record.progress, round(min(0.85, frac * 0.85), 4))
@@ -294,6 +295,7 @@ class AudioGenerationManager:
                 record.peak_ram_bytes = max(record.peak_ram_bytes or 0, artifact.peak_ram_bytes)
 
             record.phase = "post_processing"
+            record.phase_detail = None
             record.progress = max(record.progress, 0.88)
             record.elapsed_seconds = round(time.monotonic() - started, 3)
             await self._persist(record)
@@ -317,6 +319,7 @@ class AudioGenerationManager:
 
             record.state = "completed"
             record.phase = "completed"
+            record.phase_detail = None
             record.progress = 1.0
             record.postprocess_seconds = post.postprocess_seconds
             record.total_seconds = total_seconds

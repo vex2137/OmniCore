@@ -304,6 +304,8 @@ class AgentModel:
             used_ctx = (
                 reported_input + reported_output
                 if isinstance(reported_input, int) and isinstance(reported_output, int)
+                else reported_input
+                if isinstance(reported_input, int)
                 else None
             )
             self.turn_metrics.set(
@@ -401,11 +403,15 @@ class AgentModel:
         prompt_count = result.get("prompt_eval_count")
         if type(count) is int and count >= 0:
             self.output_tokens.set(count)
+        turn_in = prompt_count if type(prompt_count) is int else None
+        turn_out = count if type(count) is int else None
+        used_ctx = turn_in + turn_out if turn_in is not None and turn_out is not None else turn_in
         self.turn_metrics.set(
             {
-                "input_tokens": prompt_count if type(prompt_count) is int else None,
-                "output_tokens": count if type(count) is int else None,
+                "input_tokens": turn_in,
+                "output_tokens": turn_out,
                 "context_limit_tokens": parameters.context_size,
+                "context_used_tokens": used_ctx,
                 "execution_device": "cpu",
                 "gpu_offloaded_layers": None,
                 "gpu_total_layers": None,

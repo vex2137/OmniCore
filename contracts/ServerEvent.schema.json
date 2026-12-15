@@ -136,7 +136,9 @@
         "image.updated",
         "video.updated",
         "audio.updated",
-        "vram.updated"
+        "vram.updated",
+        "artifact_updated",
+        "context_compacted"
       ],
       "title": "Type",
       "type": "string"

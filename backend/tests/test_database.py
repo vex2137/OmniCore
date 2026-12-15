@@ -95,3 +95,14 @@ def test_missing_preferences_is_not_silently_saved(config):
     for operation in [db.preferences, db.version, lambda: db.save_preferences(Preferences())]:
         with pytest.raises(sqlite3.DatabaseError):
             operation()
+
+
+def test_startup_backups_are_bounded_by_retention_limit(tmp_path):
+    from omnicore.database import MAX_STARTUP_BACKUPS
+
+    db = Database(tmp_path / "data")
+    db.initialize()
+    for _ in range(MAX_STARTUP_BACKUPS + 4):
+        db.initialize()
+    backups = list((tmp_path / "data").glob("omnicore-backup-*.sqlite3"))
+    assert len(backups) == MAX_STARTUP_BACKUPS

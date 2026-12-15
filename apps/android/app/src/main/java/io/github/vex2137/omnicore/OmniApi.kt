@@ -243,6 +243,27 @@ class OmniApi(private val base: String, private val token: String) : OmniReposit
     override suspend fun diagnostics(): Diagnostics =
         WireJson.decodeFromString(exchange("GET", "/api/v1/text/diagnostics"))
 
+    override suspend fun audioConfig(): AudioExternalConfigDto =
+        WireJson.decodeFromString(exchange("GET", "/api/v1/audio/config"))
+
+    override suspend fun saveAudioConfig(
+        update: AudioExternalConfigUpdateDto
+    ): AudioExternalConfigDto =
+        WireJson.decodeFromString(
+            exchange("PUT", "/api/v1/audio/config", WireJson.encodeToString(update))
+        )
+
+    override suspend fun audioCapabilities(): AudioCapabilitiesDto =
+        WireJson.decodeFromString(exchange("GET", "/api/v1/audio/capabilities"))
+
+    override suspend fun listAudioJobs(): List<AudioJobDto> =
+        WireJson.decodeFromString(exchange("GET", "/api/v1/audio/jobs?limit=20"))
+
+    override suspend fun submitAudioJob(request: AudioGenerationRequestDto): AudioJobDto =
+        WireJson.decodeFromString(
+            exchange("POST", "/api/v1/audio/jobs", WireJson.encodeToString(request))
+        )
+
     override fun watch(
         id: String,
         snapshot: (Generation) -> Unit,

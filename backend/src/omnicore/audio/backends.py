@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import ipaddress
+import json
 import logging
 import os
 import re
 import shlex
 import shutil
 import signal
-import socket
 import string
 import sys
 import time
@@ -37,12 +37,13 @@ from omnicore.audio.types import (
     AudioRunnerKind,
 )
 from omnicore.schemas import BackendInfo, Capability, ResourceUsage
+from omnicore.security import is_blocked_external_ip, validate_external_http_url
 from omnicore.text import nvidia
 from omnicore.text.files import FilePolicy
 from omnicore.text.native import native_environment
 from omnicore.text.offload import is_cuda_oom_log
 from omnicore.text.types import TextError
-from omnicore.video.backends import sample_process_tree_ram_bytes
+from omnicore.video.backends import _proc_tree_pids, sample_process_tree_ram_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,7 @@ _MIME_TO_FORMAT: dict[str, AudioFormat] = {
 class AudioProgressUpdate:
     phase: AudioJobPhase
     progress: float | None = None
+    phase_detail: str | None = None
     peak_vram_bytes: int | None = None
     peak_ram_bytes: int | None = None
 
@@ -154,17 +156,7 @@ def _is_blocked_ip(
     *,
     allow_private_network: bool,
 ) -> bool:
-    if address.version == 6 and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    if address.is_loopback:
-        return False
-    if address.is_link_local or address.is_multicast or address.is_unspecified:
-        return True
-    if address.is_reserved:
-        return True
-    if address.is_private and not allow_private_network:
-        return True
-    return False
+    return is_blocked_external_ip(address, allow_private_network=allow_private_network)
 
 
 def validate_external_audio_url(
@@ -174,43 +166,15 @@ def validate_external_audio_url(
     resolve_dns: bool = False,
 ) -> str:
     """Validate an external audio endpoint URL and block SSRF targets (metadata/link-local/etc.)."""
-    cleaned = raw_url.strip().rstrip("/")
-    parsed = urlsplit(cleaned)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise AudioError("audio_invalid_endpoint", 422)
-
-    host = parsed.hostname.strip().lower()
-    if host in {"metadata.google.internal", "metadata.goog"}:
-        raise AudioError("audio_invalid_endpoint", 403)
-
-    ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
-    with suppress(ValueError):
-        ip_literal = ipaddress.ip_address(host)
-
-    if ip_literal is not None:
-        if _is_blocked_ip(ip_literal, allow_private_network=allow_private_network):
-            raise AudioError("audio_invalid_endpoint", 403)
-    elif resolve_dns and host != "localhost":
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        try:
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        except (socket.gaierror, UnicodeError):
-            raise AudioError("audio_engine_unavailable", 502) from None
-        if not infos:
-            raise AudioError("audio_engine_unavailable", 502)
-        for info in infos:
-            addr = ipaddress.ip_address(info[4][0])
-            if _is_blocked_ip(addr, allow_private_network=allow_private_network):
-                raise AudioError("audio_invalid_endpoint", 403)
-
+    cleaned, err_kind, status = validate_external_http_url(
+        raw_url,
+        allow_private_network=allow_private_network,
+        resolve_dns=resolve_dns,
+    )
+    if err_kind == "dns":
+        raise AudioError("audio_engine_unavailable", status)
+    if err_kind is not None or cleaned is None:
+        raise AudioError("audio_invalid_endpoint", status)
     return cleaned
 
 
@@ -459,6 +423,7 @@ class LocalSubprocessAudioBackend:
         return candidates[0] if candidates else None
 
     async def _run_help(self, executable: Path) -> str:
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self._guarded_command(executable, "--help"),
@@ -469,9 +434,14 @@ class LocalSubprocessAudioBackend:
             )
             async with asyncio.timeout(5.0):
                 stdout, _ = await proc.communicate()
-            return (stdout or b"").decode("utf-8", errors="replace")
+            return (stdout or b"").decode("utf-8", errors="replace")[:65536]
         except Exception:
+            if proc is not None and proc.returncode is None:
+                await self._terminate_process(proc)
             return ""
+        finally:
+            if proc is not None and proc.returncode is None:
+                await self._terminate_process(proc)
 
     async def probe(self) -> AudioBackendStatus:
         exe: Path | None = None
@@ -814,14 +784,19 @@ class LocalSubprocessAudioBackend:
         async def _sample_resources() -> None:
             nonlocal peak_ram, peak_vram
             while process.returncode is None:
-                rss = sample_process_tree_ram_bytes(process.pid)
+                rss = await asyncio.to_thread(sample_process_tree_ram_bytes, process.pid)
                 if rss is not None:
                     peak_ram = max(peak_ram or 0, rss)
                 if self.uses_local_gpu and ctx.parameters.device != "cpu":
                     with suppress(Exception):
-                        mem = await nvidia.process_memory(process.pid)
-                        if mem is not None and mem > 0:
-                            peak_vram = max(peak_vram or 0, mem)
+                        pids = await asyncio.to_thread(_proc_tree_pids, process.pid)
+                        total_vram = 0
+                        for pid in pids:
+                            mem = await nvidia.process_memory(pid)
+                            if mem is not None and mem > 0:
+                                total_vram += mem
+                        if total_vram > 0:
+                            peak_vram = max(peak_vram or 0, total_vram)
                 await asyncio.sleep(0.25)
 
         sampler = asyncio.create_task(_sample_resources())
@@ -977,6 +952,13 @@ class ExternalHttpAudioBackend:
             if endpoint_url
             else None
         )
+        # Pin server-configured API key strictly to the initially configured origin so runtime
+        # URL updates via API can never exfiltrate OMNICORE_AUDIO_EXTERNAL_API_KEY elsewhere.
+        if self.endpoint_url and self.api_key:
+            parsed_init = urlsplit(self.endpoint_url)
+            self._api_key_origin: tuple[str, str] | None = (parsed_init.scheme, parsed_init.netloc)
+        else:
+            self._api_key_origin = None
 
     def configure(
         self,
@@ -1006,8 +988,10 @@ class ExternalHttpAudioBackend:
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json, audio/*", **self._custom_headers}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        if self.api_key and self.endpoint_url and self._api_key_origin is not None:
+            parsed = urlsplit(self.endpoint_url)
+            if (parsed.scheme, parsed.netloc) == self._api_key_origin:
+                headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
     def _client(self, *, timeout: float | httpx.Timeout) -> httpx.AsyncClient:
@@ -1115,11 +1099,19 @@ class ExternalHttpAudioBackend:
 
         available = False
         version: str | None = None
+        active_device: str | None = None
+        memory_mode: str | None = None
+        gpu_name: str | None = None
+        vram_free_gb: float | None = None
+        process_rss_gb: float | None = None
+        system_ram_used_pct: float | None = None
+        weights_cached: bool | None = None
         error_code: str | None = None
         error_detail: str | None = None
         last_status: int | None = None
         try:
-            validate_external_audio_url(
+            await asyncio.to_thread(
+                validate_external_audio_url,
                 self.endpoint_url,
                 allow_private_network=self.allow_private_network,
                 resolve_dns=self._transport is None,
@@ -1132,8 +1124,30 @@ class ExternalHttpAudioBackend:
                         available = True
                         with suppress(ValueError):
                             payload = resp.json()
-                            if isinstance(payload, dict) and payload.get("version"):
-                                version = str(payload["version"])
+                            if isinstance(payload, dict):
+                                if payload.get("version"):
+                                    version = str(payload["version"])
+                                dev = payload.get("active_device") or payload.get("device")
+                                if isinstance(dev, str) and dev.strip():
+                                    active_device = dev.strip()
+                                mm = payload.get("memory_mode")
+                                if isinstance(mm, str) and mm.strip():
+                                    memory_mode = mm.strip()
+                                gn = payload.get("gpu_name")
+                                if isinstance(gn, str) and gn.strip():
+                                    gpu_name = gn.strip()
+                                vf = payload.get("vram_free_gb")
+                                if isinstance(vf, (int, float)):
+                                    vram_free_gb = round(float(vf), 2)
+                                rss = payload.get("process_rss_gb")
+                                if isinstance(rss, (int, float)):
+                                    process_rss_gb = round(float(rss), 2)
+                                ram_pct = payload.get("system_ram_used_pct")
+                                if isinstance(ram_pct, (int, float)):
+                                    system_ram_used_pct = round(float(ram_pct), 1)
+                                wc = payload.get("weights_cached")
+                                if isinstance(wc, bool):
+                                    weights_cached = wc
                         break
                     if resp.status_code in {401, 403}:
                         error_code = "unauthorized"
@@ -1179,7 +1193,14 @@ class ExternalHttpAudioBackend:
             version=version,
             endpoint=self.endpoint_url,
             api_style=self.api_style,
-            cuda_supported=False,
+            cuda_supported=bool(active_device and active_device.startswith("cuda")),
+            active_device=active_device,
+            memory_mode=memory_mode,
+            gpu_name=gpu_name,
+            vram_free_gb=vram_free_gb,
+            process_rss_gb=process_rss_gb,
+            system_ram_used_pct=system_ram_used_pct,
+            weights_cached=weights_cached,
             error_code=error_code,
             error_detail=error_detail,
             info=info,
@@ -1238,7 +1259,8 @@ class ExternalHttpAudioBackend:
     ) -> AudioArtifact:
         if not self.endpoint_url:
             raise AudioError("audio_engine_unavailable", 503)
-        validate_external_audio_url(
+        await asyncio.to_thread(
+            validate_external_audio_url,
             self.endpoint_url,
             allow_private_network=self.allow_private_network,
             resolve_dns=self._transport is None,
@@ -1248,6 +1270,7 @@ class ExternalHttpAudioBackend:
         params = ctx.parameters
         openai_mode = self._use_openai_style(params.mode)
 
+        effective_style = params.style or params.style_tags
         if openai_mode:
             target_url = self._speech_url()
             body: dict[str, object] = {
@@ -1257,6 +1280,8 @@ class ExternalHttpAudioBackend:
                 "response_format": params.output_format,
                 "speed": params.speed,
             }
+            if effective_style:
+                body["instructions"] = effective_style
         else:
             target_url = self._generations_url()
             body = {
@@ -1270,7 +1295,8 @@ class ExternalHttpAudioBackend:
                 "pitch": params.pitch,
                 "duration_seconds": params.duration_seconds,
                 "bpm": params.bpm,
-                "style_tags": params.style_tags,
+                "style": effective_style,
+                "style_tags": effective_style,
                 "guidance_scale": params.guidance_scale,
                 "seed": ctx.resolved_seed,
                 "output_format": params.output_format,
@@ -1286,49 +1312,142 @@ class ExternalHttpAudioBackend:
             write=30.0,
             pool=15.0,
         )
+        poller_task: asyncio.Task[None] | None = None
+
+        async def _poll_runner_status(client: httpx.AsyncClient) -> None:
+            if on_progress is None:
+                return
+            status_url = self._probe_urls()[0]
+            valid_phases = {"loading_model", "generating", "post_processing"}
+            while True:
+                await asyncio.sleep(1.2)
+                with suppress(Exception):
+                    probe_resp = await client.get(status_url, headers=self._headers(), timeout=3.0)
+                    if probe_resp.status_code != 200:
+                        continue
+                    info = probe_resp.json()
+                    if not isinstance(info, dict):
+                        continue
+                    raw_phase = str(info.get("phase") or "").strip().lower()
+                    phase: AudioJobPhase = (
+                        raw_phase if raw_phase in valid_phases else "generating"  # type: ignore[assignment]
+                    )
+                    prog = info.get("progress")
+                    detail = info.get("phase_detail")
+                    rss = info.get("process_rss_bytes")
+                    vram = info.get("vram_used_bytes")
+                    await on_progress(
+                        AudioProgressUpdate(
+                            phase=phase,
+                            progress=float(prog)
+                            if isinstance(prog, (int, float)) and prog > 0
+                            else None,
+                            phase_detail=str(detail).strip()[:200]
+                            if isinstance(detail, str) and detail.strip()
+                            else None,
+                            peak_ram_bytes=int(rss) if isinstance(rss, int) and rss > 0 else None,
+                            peak_vram_bytes=int(vram)
+                            if isinstance(vram, int) and vram > 0
+                            else None,
+                        )
+                    )
+
         try:
             async with self._client(timeout=http_timeout) as client:
+                if on_progress is not None and self._transport is None:
+                    poller_task = asyncio.create_task(_poll_runner_status(client))
                 async with asyncio.timeout(self.request_timeout):
-                    resp = await client.post(target_url, json=body, headers=self._headers())
-                    if resp.status_code in {401, 403}:
-                        _, err_detail = self._extract_http_error(resp)
-                        raise AudioError("unauthorized", resp.status_code, detail=err_detail)
-                    if resp.status_code >= 400:
-                        err_code, err_detail = self._extract_http_error(resp)
-                        logger.warning(
-                            "External audio backend POST %s failed with HTTP %d: %s",
-                            target_url,
-                            resp.status_code,
-                            err_detail,
-                        )
-                        if err_code == "out_of_memory":
-                            raise AudioError("out_of_memory", 503, detail=err_detail)
-                        raise AudioError(
-                            "audio_generation_failed",
-                            502,
-                            detail=f"HTTP {resp.status_code} from {target_url}: {err_detail}",
-                        )
+                    async with client.stream(
+                        "POST", target_url, json=body, headers=self._headers()
+                    ) as resp:
+                        if poller_task is not None:
+                            poller_task.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await poller_task
+                            poller_task = None
+                        if resp.status_code in {401, 403}:
+                            await resp.aread()
+                            _, err_detail = self._extract_http_error(resp)
+                            raise AudioError("unauthorized", resp.status_code, detail=err_detail)
+                        if resp.status_code >= 400:
+                            await resp.aread()
+                            err_code, err_detail = self._extract_http_error(resp)
+                            logger.warning(
+                                "External audio backend POST %s failed with HTTP %d: %s",
+                                target_url,
+                                resp.status_code,
+                                err_detail,
+                            )
+                            if err_code == "out_of_memory":
+                                raise AudioError("out_of_memory", 503, detail=err_detail)
+                            raise AudioError(
+                                "audio_generation_failed",
+                                502,
+                                detail=f"HTTP {resp.status_code} from {target_url}: {err_detail}",
+                            )
 
-                    ctype = (
-                        (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-                    )
-                    if ctype != "application/json":
-                        raw_bytes = resp.content
-                        if not raw_bytes or len(raw_bytes) > _MAX_EXTERNAL_AUDIO_BYTES:
-                            raise AudioError("audio_generation_failed", 502)
-                        hint = _MIME_TO_FORMAT.get(ctype, params.output_format)
-                        out_path = work_dir / f"remote_audio.{hint}"
-                        await asyncio.to_thread(out_path.write_bytes, raw_bytes)
-                        elapsed = round(time.monotonic() - started, 3)
-                        return AudioArtifact(
-                            audio_path=out_path,
-                            source_format=detect_audio_format(out_path, hint=hint),
-                            device="external",
-                            model_name=str(ctx.model_id or ("tts-1" if openai_mode else self.id)),
-                            generation_seconds=elapsed,
+                        ctype = (
+                            (resp.headers.get("content-type") or "")
+                            .split(";", 1)[0]
+                            .strip()
+                            .lower()
                         )
+                        if ctype != "application/json":
+                            hint = _MIME_TO_FORMAT.get(ctype, params.output_format)
+                            out_path = work_dir / f"remote_audio.{hint}"
+                            total_bytes = 0
+                            try:
+                                with out_path.open("wb") as handle:
+                                    async for chunk in resp.aiter_bytes(65_536):
+                                        total_bytes += len(chunk)
+                                        if total_bytes > _MAX_EXTERNAL_AUDIO_BYTES:
+                                            raise AudioError("audio_generation_failed", 502)
+                                        handle.write(chunk)
+                            except BaseException:
+                                out_path.unlink(missing_ok=True)
+                                raise
+                            if total_bytes <= 0:
+                                out_path.unlink(missing_ok=True)
+                                raise AudioError("audio_generation_failed", 502)
+                            elapsed = round(time.monotonic() - started, 3)
+                            hdr_dev = (
+                                resp.headers.get("x-audio-device")
+                                or resp.headers.get("x-yue-device")
+                                or resp.headers.get("x-minimax-device")
+                                or ""
+                            ).strip() or "external"
+                            hdr_rss = (
+                                resp.headers.get("x-audio-peak-rss-bytes")
+                                or resp.headers.get("x-yue-peak-rss-bytes")
+                                or resp.headers.get("x-minimax-peak-rss-bytes")
+                            )
+                            hdr_vram = (
+                                resp.headers.get("x-audio-peak-vram-bytes")
+                                or resp.headers.get("x-yue-peak-vram-bytes")
+                                or resp.headers.get("x-minimax-peak-vram-bytes")
+                            )
+                            return AudioArtifact(
+                                audio_path=out_path,
+                                source_format=detect_audio_format(out_path, hint=hint),
+                                device=hdr_dev,
+                                model_name=str(
+                                    ctx.model_id or ("tts-1" if openai_mode else self.id)
+                                ),
+                                generation_seconds=elapsed,
+                                peak_ram_bytes=int(hdr_rss)
+                                if hdr_rss and hdr_rss.isdigit()
+                                else None,
+                                peak_vram_bytes=int(hdr_vram)
+                                if hdr_vram and hdr_vram.isdigit()
+                                else None,
+                            )
 
-                    data = resp.json()
+                        json_buf = bytearray()
+                        async for chunk in resp.aiter_bytes(65_536):
+                            json_buf.extend(chunk)
+                            if len(json_buf) > _MAX_EXTERNAL_AUDIO_BYTES:
+                                raise AudioError("audio_generation_failed", 502)
+                        data = json.loads(json_buf.decode("utf-8"))
                     if not isinstance(data, dict):
                         raise AudioError("audio_generation_failed", 502)
 
@@ -1402,6 +1521,10 @@ class ExternalHttpAudioBackend:
                 detail=f"{exc.__class__.__name__} contacting {target_url}",
             ) from None
         finally:
+            if poller_task is not None:
+                poller_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await poller_task
             self._remote_jobs.pop(ctx.job_id, None)
 
     async def cancel(self, job_id: str) -> None:

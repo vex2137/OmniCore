@@ -62,11 +62,12 @@ def test_malformed_json_is_structured_error(client):
     assert response.json()["error"]["code"] == "validation_error"
 
 
-def test_no_inference_is_advertised(client, monkeypatch):
+def test_no_inference_is_advertised(client, app, monkeypatch):
     monkeypatch.setattr("omnicore.text.engines.engine_candidates", lambda *args: [])
     monkeypatch.setattr("omnicore.image.engine.image_engine_candidates", lambda *args: [])
     monkeypatch.setattr("omnicore.video.backends.video_engine_candidates", lambda *args: [])
     monkeypatch.setattr("omnicore.audio.backends.audio_engine_candidates", lambda *args: [])
+    app.state.text.engines.pop("strata", None)
     assert client.get("/api/v1/backends").json() == []
     assert client.post("/api/v1/generate", json={}).status_code == 404
 
