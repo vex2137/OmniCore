@@ -4,11 +4,11 @@
 
 - Nazwa: **OmniCore**.
 - Typ: **open-source local AI platform** — platforma lokalnej sztucznej inteligencji.
-- Aktualna wersja rozwojowa: **0.2.0-beta.3** (feature/0.2.0-beta3, baza Agents Beta 2). Stable v0.1.0 wymaga potwierdzenia testów sprzętowych właściciela; patrz docs/RELEASE_GATE.md.
+- Wersja rozwojowa na `main`: **1.4.0** (`backend/src/omnicore/distribution.json`, Android versionCode 16). Ostatnie publiczne wydanie: **v1.3.0** (versionCode 15). Sprawdzaj GitHub Releases przed aktualizacją. Sam tag nie potwierdza publikacji.
 - Platformy: Linux, Web, Android. Przyszła platforma: Windows.
 - Języki interfejsu: polski i angielski (PL/EN).
 - Interfejs: jasny i ciemny motyw oraz automatyczne wykrywanie motywu systemowego.
-- Pierwsza wersja obejmuje modele tekstowe i obrazowe. Dalszy zakres opisuje roadmapa.
+- Zakres obejmuje czat, agentów, obrazy, wideo i audio. Dostępność zależy od klienta, modeli i silników.
 
 ## Początek każdej sesji i nowego zadania
 
@@ -118,15 +118,12 @@ zdalny sprawdzaj poleceniami Git; nie próbuj wpisać hasha commita do niego sam
 
 ## Bieżąca granica prac
 
-Bieżące zadanie przesuwa natywne GUI Linux przed Image AI: klient PySide6/Qt6,
-istniejący backend, AppImage, testy, integracja main po weryfikacji i szkic wydania.
+Wersja 1.4.0 obejmuje klienta Linux (PySide6/Qt6), Web UI i Android (Kotlin/Compose).
 Nie publikuj publicznego release bez osobnego potwierdzenia. Nie omijaj ochrony gałęzi.
-Bieżące rozszerzenie zadania obejmuje natywnego Androida Kotlin/Compose jako klienta API.
-Nie implementuj teraz Image AI, Web GUI ani lokalnej inferencji Android. Rust wymaga pomiarów
+Rust wymaga pomiarów
 i mierzalnej potrzeby; bez pustych crate'ów lub przepisywania backendu.
 Nie deklaruj działania inferencji, klientów ani zgodności modeli na podstawie
 samych interfejsów adapterów lub testów bez rzeczywistego silnika.
 
-Bieżący cel: Release Candidate z automatycznym CUDA i gotowymi artefaktami GitHub.
-Właściciel zezwolił na Stable po testach, ale wymaga osobnego potwierdzenia sprzętu.
-Nie twórz v0.1.0 ani finalnego release przed tą bramką. Nie usuwaj danych Alpha.
+Przed publikacją wymagane są wyniki testów i osobne potwierdzenie sprzętu przez właściciela.
+Zachowaj dane użytkowników starszych wersji, w tym Alpha.
