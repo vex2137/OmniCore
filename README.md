@@ -156,20 +156,6 @@ Android includes compact response statistics with expandable details.
 
 ---
 
-## 🖼️ Screenshots
-
-### Linux Desktop
-
-![OmniCore Linux Desktop](docs/images/linux-desktop.png)
-
-### Android
-
-![OmniCore Android](docs/images/android-chat.png)
-
-> Historical screenshots from the RC era. The current controls and layout may differ.
-
----
-
 ## 🛠️ Installation
 
 ### 🐧 Linux
