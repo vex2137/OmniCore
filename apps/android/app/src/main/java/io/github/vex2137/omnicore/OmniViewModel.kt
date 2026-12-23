@@ -804,7 +804,13 @@ class OmniViewModel(
     }
 
     fun loadModel(id: String) = action { service ->
-        service.load(id, mutable.value.parameters)
+        val current = mutable.value
+        val ollama = current.models.firstOrNull { it.id == id }?.backend == "ollama"
+        service.load(
+            id,
+            if (ollama) current.parameters.copy(device = "cpu", gpuLayers = 0, gpuOffloadMode = "cpu")
+            else current.parameters,
+        )
         refresh(service)
     }
 

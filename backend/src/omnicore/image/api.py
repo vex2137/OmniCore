@@ -92,6 +92,7 @@ def image_routes(service: ImageService) -> APIRouter:
             info=info,
             executable=str(service.engine.executable) if service.engine.executable else None,
             mode=service.engine.mode,
+            execution_mode="one_shot_cli" if info.available else None,
             cuda_supported=service.engine.cuda_supported,
             candidates=service.engine.candidates,
         )

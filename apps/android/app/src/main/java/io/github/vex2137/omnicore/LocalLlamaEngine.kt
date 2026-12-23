@@ -359,9 +359,12 @@ class LocalLlamaEngine(
         messages: List<Pair<String, String>>,
         parameters: Parameters,
         onState: (String) -> Unit = {},
+        onStart: () -> Unit = {},
         onDelta: (content: String, reasoning: String, tokensPerSecond: Double?) -> Unit,
     ): LocalGenerationResult {
         val version = epoch.get()
+        onStart()
+        checkEpoch(version)
         prepare(
             modelId = modelId,
             modelName = modelName,

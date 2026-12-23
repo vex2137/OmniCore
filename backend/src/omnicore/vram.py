@@ -39,6 +39,7 @@ class VRAMGpuInfo(WireModel):
 
 
 class VRAMStatus(WireModel):
+    waiting_workloads: list[Workload] = Field(default_factory=list)
     owner: Workload = "none"
     state: OrchestratorState = "idle"
     exclusive_mode: bool = True
@@ -87,6 +88,7 @@ class VRAMOrchestrator:
         self._vram_process_fn = vram_process_fn or nvidia.process_memory
 
         self._lock = asyncio.Lock()
+        self._waiting: dict[object, Workload] = {}
         self.owner: Workload = "none"
         self.state: OrchestratorState = "idle"
         self.switching_from: Workload | None = None
@@ -360,7 +362,18 @@ class VRAMOrchestrator:
         idle_unload_seconds: float | None = None,
     ):
         """Acquire exclusive GPU access for a workload, unloading any conflicting engine first."""
-        await self._lock.acquire()
+        # Observe lock order without introducing a second scheduler or retaining prompts.
+        ticket = object()
+        self._waiting[ticket] = workload
+        acquired = False
+        try:
+            if self._lock.locked():
+                self._publish()
+            acquired = await self._lock.acquire()
+        finally:
+            self._waiting.pop(ticket, None)
+            if not acquired:
+                self._publish()
         switched_for_text = False
         try:
             self._cancel_idle_timer()
@@ -710,6 +723,7 @@ class VRAMOrchestrator:
         audio_model = self._audio_model_fn() if self._audio_model_fn else None
         return VRAMStatus(
             owner=self.owner,
+            waiting_workloads=list(self._waiting.values()),
             state=self.state,
             exclusive_mode=True,
             switching_from=self.switching_from,

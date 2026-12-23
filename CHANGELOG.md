@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 — Unreleased audit changes
+
+- Isolate cancellation and recover queue slots when a job stops before startup.
+- Preserve partial conversation settings, artifact revisions and continuation links. Track live token estimates separately from usage reported by the engine.
+- Match audio jobs to backend modes, expose GPU waiters and reject prompts that exceed the estimated context budget.
+- Restore mobile composer space, localize chat controls, reconnect Qt streams and reduce idle transfer polling.
+
 ## 1.2.0
 
 - Promoted the canonical distribution version to `1.2.0` and incremented the Android `versionCode` to `14`.

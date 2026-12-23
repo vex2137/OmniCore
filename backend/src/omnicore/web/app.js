@@ -8,7 +8,15 @@
 import { OmniClient } from "./api.js";
 import { I18n } from "./i18n.js";
 
-const $ = (id) => document.getElementById(id);
+/**
+ * The module loads after the static shell. Dynamic IDs can still be absent.
+ * @template {string} Id
+ * @param {Id} id
+ * @returns {import("./dom").ShellElement<Id>}
+ */
+function $(id) {
+  return /** @type {import("./dom").ShellElement<Id>} */ (document.getElementById(id));
+}
 const i18n = new I18n();
 
 const LOCAL_PREFS_KEY = "omnicore.user_settings";
@@ -185,13 +193,38 @@ function saveRuntimeForModel(modelId, runtime) {
   saveJsonStorage(RUNTIME_STORAGE_KEY, store);
 }
 
+/**
+ * @typedef {{id:string, title:string, created_at:string, updated_at:string, model_id?:string|null, parameters: Record<string, unknown> & {system_prompt?:string}, pinned?:boolean}} Chat
+ * @typedef {{id:string, content:string, role:string, status:string, generation_id?:string|null, statistics?:object}} ChatMessage
+ * @typedef {{id:string, name:string, backend:string, size_bytes:number, location:string, parameters:Record<string, unknown>, metadata:Record<string, unknown>, quantization?:string}} ChatModel
+ * @typedef {{id:string, name:string, location:string, architecture:string, size_bytes:number, vae_path?:string, llm_path?:string, t5xxl_path?:string, clip_l_path?:string, use_diffusion_model:boolean}} ImageModel
+ * @typedef {{id:string, filename:string, content:string, language:string, version:number, versions:{content:string,version:number}[]}} ChatArtifact
+ * @typedef {{id:string, content:string, reasoning_content:string, sequence:number, state:string, input_tokens?:number|null, output_tokens?:number|null, output_tokens_source?:string, finish_reason?:string, error_code?:string, error_detail?:string}} StreamUpdate
+ * @typedef {{id:string, kind:string, name:string, size:number, mime:string, status:string, text:string, images:string[], thumbUrl:string|null, width?:number, height?:number, pages?:number|null, duration?:number, truncated?:boolean, error?:string}} Attachment
+ * @typedef {{promptTokens:number, generatedTokens:number, totalInputTokens?:number, totalOutputTokens?:number, peakContextTokens?:number}} TurnContext
+ * @typedef {{convId: string, modelId: string, sharedParams: object, stopOnSubmit: boolean}} StreamContext
+ * @typedef {{id: string, available: boolean, supported_modes?: string[], active_device?: string, memory_mode?: string}} AudioBackend
+ */
 const state = {
   view: "chat",
+  minimalMode: false,
+  /** @type {ChatArtifact[]} */
+  activeArtifacts: [],
+  /** @type {ChatArtifact | null} */
+  activeArtifactDetail: null,
+  /** @type {string | null} */
+  activeArtifactId: null,
+  /** @type {number | null} */
+  activeArtifactVersion: null,
+  /** @type {{running:boolean, available:boolean, model_id?:string, model_name?:string, max_context_length?:number, context_size?:number, context_length?:number, profile_path?:string} | null} */
+  strataStatus: null,
   preferences: { locale: "en-US", theme: "dark", mode: "simple" },
   localPrefs: loadJsonStorage(LOCAL_PREFS_KEY, DEFAULT_LOCAL_PREFS),
   shortcuts: loadShortcutsStorage(),
+  /** @type {string | null} */
   recordingShortcutId: null,
   dismissedDownloads: loadDismissedDownloads(),
+  /** @type {{repository:string, downloads:number, license?:string, url:string}[]} */
   hfRepos: [],
   hfFilesCache: new Map(),
   chatRuntime: {
@@ -200,16 +233,20 @@ const state = {
     context_size: 4096,
     cache_type_k: "f16",
     cache_type_v: "f16",
+    /** @type {boolean | null} */
     kv_offload: null,
     rope_scaling: "auto",
     flash_attention: true,
+    /** @type {boolean | null} */
     enable_mmproj: null,
     spec_mode: "auto",
     temperature: 0.7,
     top_p: 0.9,
     min_p: 0.05,
     repeat_penalty: 1.05,
+    /** @type {number | null} */
     threads: null,
+    /** @type {number | null} */
     max_tokens: null,
   },
   thinkingEnabled: (() => {
@@ -229,80 +266,118 @@ const state = {
   agentAccessMode: (() => {
     try {
       const saved = localStorage.getItem(AGENT_ACCESS_MODE_KEY);
-      return ["locked", "restricted", "full_access"].includes(saved) ? saved : "restricted";
+      return saved && ["locked", "restricted", "full_access"].includes(saved) ? saved : "restricted";
     } catch {
       return "restricted";
     }
   })(),
+  /** @type {ChatMessage[]} */
   activeMessages: [],
+  /** @type {Attachment[]} */
   pendingAttachments: [],
   regenVersions: new Map(),
   autoScrollPinned: true,
   lastTurnPromptTokens: 0,
   lastTurnGenTokens: 0,
+  lastTurnGeneratedEstimate: false,
   lastTurnProcessedInput: 0,
   lastTurnProcessedOutput: 0,
   lastTurnPeakContext: 0,
+  /** @type {string | null} */
   chatSystemPromptOverride: null,
   folderPickerCurrent: "",
   folderPickerParent: null,
   folderPickerHome: "",
+  /** @type {((path: string) => void) | null} */
   folderPickerOnSelect: null,
+  /** @type {Chat[]} */
   conversations: [],
+  /** @type {string | null} */
   activeConvId: null,
+  /** @type {ChatModel[]} */
   textModels: [],
+  /** @type {ImageModel[]} */
   imageModels: [],
+  /** @type {{directories: string[], default_directory: string, removable: string[]}} */
   imageDirectories: { directories: [], default_directory: "", removable: [] },
   imageEngine: null,
+  /** @type {{id:string, url:string, prompt:string, negative_prompt:string, width:number, height:number, steps:number, cfg_scale:number, seed:number, sampler:string}[]} */
   gallery: [],
+  /** @type {{nvidia_devices?:{total_bytes:number, free_bytes:number, used_bytes:number, name:string, driver_version:string}[], owner:string, state:string, waiting_workloads?:string[], text_loaded_model?:string, image_loaded_model?:string, video_loaded_model?:string, audio_loaded_model?:string, peak_vram_bytes?:number, vram_freed_bytes?:number, vram_verified_released?:boolean, idle_unload_seconds:number, unload_image_on_text:boolean} | null} */
   vram: null,
   diagnostics: null,
   engineStatus: null,
   textEngines: [],
+  /** @type {string | null} */
   activeTextJobId: null,
+  /** @type {string | null} */
   activeAgentRunId: null,
+  /** @type {TurnContext | null} */
   activeAgentContext: null,
   activeAgentPollTimer: 0,
   activeAgentTickTimer: 0,
+  /** @type {((snapshot: object) => void) | null} */
   onActiveAgentSnapshot: null,
+  /** @type {string | null} */
   activeImageJobId: null,
+  /** @type {string | null} */
   lastTerminalImageJobId: null,
+  /** @type {number | null} */
   imgSamplingStartedAt: null,
   imgSamplingStartStep: 0,
+  /** @type {AbortController | null} */
   activeImageStreamAbort: null,
   videoBackendsInfo: null,
   videoGallery: [],
+  /** @type {string | null} */
   activeVideoJobId: null,
+  /** @type {string | null} */
   lastTerminalVideoJobId: null,
+  /** @type {AbortController | null} */
   activeVideoStreamAbort: null,
+  /** @type {{backends: AudioBackend[], default_backend?: string} | null} */
   audioCapabilities: null,
   audioConfig: null,
   audioExtBoxExpanded: false,
   audioDurationUserEdited: false,
+  /** @type {number | null} */
   audioElapsedTimer: null,
   audioLastJobSnapshot: null,
+  /** @type {number | null} */
   audioJobStartedClientAt: null,
   audioJobs: [],
   audioMode: "tts",
+  audioSubmitting: false,
+  /** @type {string | null} */
   activeAudioJobId: null,
+  /** @type {string | null} */
   lastTerminalAudioJobId: null,
+  /** @type {AbortController | null} */
   activeAudioStreamAbort: null,
+  /** @type {string | null} */
   selectedAudioJobId: null,
+  /** @type {number[] | null} */
   audioWaveformPeaks: null,
+  /** @type {AbortController | null} */
   activeTextStreamAbort: null,
+  /** @type {AbortController | null} */
   activeTextSubmitAbort: null,
   textGenerationInFlight: false,
   lightboxImage: null,
+  /** @type {{close(): void} | null} */
   wsHandle: null,
   // rAF streaming buffer for active assistant message
+  /** @type {HTMLElement | null} */
   streamNode: null,
+  /** @type {{content: string, reasoning_content?: string} | null} */
   streamMsgObj: null,
+  /** @type {StreamUpdate | null} */
   streamPending: null,
+  /** @type {StreamUpdate | null} */
   streamLastSnapshot: null,
-  streamPrefixContent: "",
-  streamPrefixReasoning: "",
-  streamPrefixOutputTokens: 0,
+  /** @type {StreamContext | null} */
   activeStreamContext: null,
+  /** @type {(StreamContext & {jobId: string, node: HTMLElement}) | null} */
   pausedGeneration: null,
   pausingGeneration: false,
   streamRaf: 0,
@@ -319,6 +394,7 @@ const api = new OmniClient({
 
 /* ---------- Utilities ---------- */
 
+/** @param {number | null | undefined} bytes */
 function formatBytes(bytes) {
   if (bytes == null || Number.isNaN(bytes)) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -331,13 +407,20 @@ function formatBytes(bytes) {
   return `${val.toFixed(idx >= 2 ? 2 : 0)} ${units[idx]}`;
 }
 
+/**
+ * @template {keyof HTMLElementTagNameMap} Tag
+ * @param {Tag} tag
+ * @param {Record<string, unknown>} [attrs]
+ * @param {Array<Node | string | null | undefined>} [children]
+ * @returns {HTMLElementTagNameMap[Tag]}
+ */
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v == null) continue;
-    if (k === "class") node.className = v;
-    else if (k === "text") node.textContent = v;
-    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+    if (k === "class") node.className = String(v);
+    else if (k === "text") node.textContent = String(v);
+    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), (event) => v.call(node, event));
     else node.setAttribute(k, String(v));
   }
   for (const child of children) {
@@ -347,6 +430,7 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+/** @param {string} message @param {string} [kind] */
 function toast(message, kind = "info") {
   const box = $("toast-container");
   const item = el("div", { class: `toast toast-${kind}`, text: message });
@@ -628,7 +712,7 @@ function parseQuantization(filename) {
 
 function detectedGpuVramBytes() {
   const primary = state.vram?.nvidia_devices?.[0];
-  if (primary?.total_bytes > 0) return Number(primary.total_bytes);
+  if (primary && primary.total_bytes > 0) return Number(primary.total_bytes);
   const diagGpu = state.diagnostics?.hardware?.gpus?.[0];
   if (diagGpu?.vram_total_bytes > 0) return Number(diagGpu.vram_total_bytes);
   if (diagGpu?.total_bytes > 0) return Number(diagGpu.total_bytes);
@@ -1080,20 +1164,21 @@ function setupViewportAndKeyboard() {
   // Start Advanced Parameters collapsed by default so the full form fits cleanly without scrolling
   for (const id of ["img-advanced-details", "video-advanced-details", "audio-advanced-details"]) {
     const details = $(id);
-    if (details) {
+    if (details instanceof HTMLDetailsElement) {
       details.open = false;
     }
   }
 
   // Android virtual keyboard handling via visualViewport
-  if (window.visualViewport) {
+  const viewport = window.visualViewport;
+  if (viewport) {
     const baseHeight = window.innerHeight;
     const onResize = () => {
-      const ratio = window.visualViewport.height / Math.max(1, baseHeight);
+      const ratio = viewport.height / Math.max(1, baseHeight);
       const keyboardOpen = window.innerWidth < 768 && ratio < 0.78;
       $("app").classList.toggle("keyboard-open", keyboardOpen);
     };
-    window.visualViewport.addEventListener("resize", onResize, { passive: true });
+    viewport.addEventListener("resize", onResize, { passive: true });
   }
 }
 
@@ -1419,7 +1504,7 @@ function renderVramPill(vram) {
     shortLabel = label;
     badgeClass = "badge badge-switching";
     badgeText = i18n.t("vram.badge_unloading");
-  } else if (vram.owner === "image") {
+  } else if (vram.owner === "image" && (vram.state === "active" || vram.image_loaded_model)) {
     dotClass = "dot dot-image";
     label = vram.state === "active" ? i18n.t("vram.gpu_image_active") : i18n.t("vram.gpu_image_warm");
     shortLabel = "IMG";
@@ -1467,7 +1552,8 @@ function renderVramPill(vram) {
   text.textContent = compactText;
   if (pill) {
     const modelNote = vram.active_model ? ` (${vram.active_model})` : "";
-    pill.title = `${label}${modelNote}`;
+    const waiting = vram.waiting_workloads?.join(" → ");
+    pill.title = label + modelNote + (waiting ? " · " + i18n.t("chat.gpu_queue") + " " + waiting : "");
   }
   if (badge) {
     badge.className = badgeClass;
@@ -1897,7 +1983,7 @@ function buildArtifactRefCard({ id, filename, version, lines, added, removed }) 
     if (!state.activeConvId) return;
     try {
       let text = null;
-      if (state.activeArtifactDetail?.id === id) {
+      if (state.activeArtifactDetail && state.activeArtifactDetail.id === id) {
         const verObj = (state.activeArtifactDetail.versions || []).find(
           (v) => v.version === Number(version)
         );
@@ -2349,7 +2435,13 @@ function estimateAgentContextTokens(snap, finalStats = null) {
   };
 }
 
+/**
+ * @param {{promptTokens?: number|null, generatedTokens?: number|null, contextLimit?: number|null,
+ * totalInputTokens?: number|null, totalOutputTokens?: number|null, peakContextTokens?: number|null,
+ * estimated?: boolean}} [values]
+ */
 function updateContextRing({
+  estimated = false,
   promptTokens = null,
   generatedTokens = null,
   contextLimit = null,
@@ -2379,9 +2471,9 @@ function updateContextRing({
   if (promptTok == null && genTok == null && state.activeAgentRunId && state.activeAgentContext) {
     promptTok = state.activeAgentContext.promptTokens;
     genTok = state.activeAgentContext.generatedTokens;
-    totIn = state.activeAgentContext.totalInputTokens;
-    totOut = state.activeAgentContext.totalOutputTokens;
-    peakTok = state.activeAgentContext.peakContextTokens;
+    totIn = state.activeAgentContext.totalInputTokens ?? null;
+    totOut = state.activeAgentContext.totalOutputTokens ?? null;
+    peakTok = state.activeAgentContext.peakContextTokens ?? null;
   }
   if (promptTok == null) {
     const sysTok = estimateTokensApprox(getEffectiveSystemPrompt());
@@ -2389,14 +2481,17 @@ function updateContextRing({
     const draftTok =
       estimateTokensApprox($("chat-input")?.value || "") +
       state.pendingAttachments.reduce((acc, a) => acc + estimateTokensApprox(a.text || ""), 0);
-    promptTok = state.lastTurnPromptTokens || sysTok + histTok + draftTok;
+    estimated = true;
+    promptTok = draftTok > 0 ? sysTok + histTok + draftTok : state.lastTurnPromptTokens || sysTok + histTok;
   } else {
     state.lastTurnPromptTokens = promptTok;
   }
   if (genTok == null) {
     genTok = state.lastTurnGenTokens || 0;
+    estimated ||= genTok > 0 && state.lastTurnGeneratedEstimate;
   } else {
     state.lastTurnGenTokens = genTok;
+    state.lastTurnGeneratedEstimate = estimated;
   }
   if (totIn == null) {
     totIn = state.lastTurnProcessedInput || 0;
@@ -2419,21 +2514,22 @@ function updateContextRing({
   const rem = Math.max(0, maxCtx - used);
   const circ = 56.55;
   arc.setAttribute("stroke-dashoffset", String((circ * (1 - pct / 100)).toFixed(2)));
-  label.textContent = `${pct}%`;
+  const prefix = estimated ? "~" : "";
+  label.textContent = prefix + String(pct) + "%";
   const ringBtn = $("ctx-ring-btn");
   if (ringBtn) {
     const modelPrefix = activeModel ? `${activeModel.name} · ` : "";
     const processedSuffix =
       totIn > promptTok ? ` · Total processed: ${formatKTokens(totIn)} in` : "";
-    ringBtn.title = `${modelPrefix}Context: ${used} / ${maxCtx} tok (${pct}%) — Prompt ${promptTok}, Generated ${genTok}${processedSuffix}`;
+    ringBtn.title = `${modelPrefix}Context: ${prefix}${used} / ${maxCtx} tok (${prefix}${pct}%) — Prompt ${prefix}${promptTok}, Generated ${prefix}${genTok}${processedSuffix}`;
   }
-  if ($("ctx-pop-title")) $("ctx-pop-title").textContent = `Context · ${formatKTokens(used)} / ${formatKTokens(maxCtx)}`;
-  if ($("ctx-pop-pct")) $("ctx-pop-pct").textContent = `${pct}% used`;
-  if ($("ctx-pop-bar-fill")) $("ctx-pop-bar-fill").style.width = `${pct}%`;
-  if ($("ctx-pop-rem")) $("ctx-pop-rem").textContent = `${formatKTokens(rem)} remaining`;
-  if ($("ctx-pop-prompt")) $("ctx-pop-prompt").textContent = `${promptTok} tok`;
-  if ($("ctx-pop-gen")) $("ctx-pop-gen").textContent = `${genTok} tok`;
-  if ($("ctx-pop-total")) $("ctx-pop-total").textContent = `${used} tok`;
+  if ($("ctx-pop-title")) $("ctx-pop-title").textContent = prefix + `Context · ${formatKTokens(used)} / ${formatKTokens(maxCtx)}`;
+  if ($("ctx-pop-pct")) $("ctx-pop-pct").textContent = `${prefix}${pct}% used`;
+  if ($("ctx-pop-bar-fill")) $("ctx-pop-bar-fill").style.width = `${prefix}${pct}%`;
+  if ($("ctx-pop-rem")) $("ctx-pop-rem").textContent = `${prefix}${formatKTokens(rem)} remaining`;
+  if ($("ctx-pop-prompt")) $("ctx-pop-prompt").textContent = `${prefix}${promptTok} tok`;
+  if ($("ctx-pop-gen")) $("ctx-pop-gen").textContent = `${prefix}${genTok} tok`;
+  if ($("ctx-pop-total")) $("ctx-pop-total").textContent = `${prefix}${used} tok`;
 
   const peakRow = $("ctx-pop-peak-row");
   const peakEl = $("ctx-pop-peak");
@@ -2517,7 +2613,7 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
   const meta = el("div", { class: "message-meta" });
   if (msg.role === "user") {
     const tok = estimateTokensApprox(msg.content);
-    meta.append(makeMetricPill("tokens", `${tok} tokens`));
+    meta.append(makeMetricPill("tokens", `~${tok} tokens`));
   } else {
     updateMessageMeta(meta, msg.statistics || msg, "");
   }
@@ -2589,7 +2685,8 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
             renderMarkdownInto(bubble, next.content || "");
             updateMessageMeta(meta, next.statistics || next, "");
             curIdx = (curIdx - 1 + versions.length) % versions.length;
-            switcher.querySelector(".ver-label").textContent = `${curIdx + 1} / ${versions.length}`;
+            const versionLabel = switcher.querySelector(".ver-label");
+            if (versionLabel) versionLabel.textContent = `${curIdx + 1} / ${versions.length}`;
           },
         }),
         el("span", { class: "ver-label", text: `${curIdx + 1} / ${versions.length}` }),
@@ -2602,7 +2699,8 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
             renderMarkdownInto(bubble, next.content || "");
             updateMessageMeta(meta, next.statistics || next, "");
             curIdx = (curIdx + 1) % versions.length;
-            switcher.querySelector(".ver-label").textContent = `${curIdx + 1} / ${versions.length}`;
+            const versionLabel = switcher.querySelector(".ver-label");
+            if (versionLabel) versionLabel.textContent = `${curIdx + 1} / ${versions.length}`;
           },
         }),
       ]);
@@ -2619,6 +2717,7 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
   }
 
   if (msg.id && state.activeConvId) {
+    const conversationId = state.activeConvId;
     actions.append(
       makeActionBtn(
         "Branch",
@@ -2626,7 +2725,7 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
         ["M6 3v12", "M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M18 9a9 9 0 0 1-9 9"],
         async () => {
           try {
-            const forked = await api.branchConversation(state.activeConvId, { up_to_message_id: msg.id });
+            const forked = await api.branchConversation(conversationId, { up_to_message_id: msg.id });
             state.conversations.unshift(forked);
             await selectConversation(forked.id);
             toast("Branched conversation", "success");
@@ -2643,7 +2742,8 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
           const blob = new Blob([msg.content || ""], { type: "text/markdown" });
           const a = el("a", { href: URL.createObjectURL(blob), download: `message-${msg.id.slice(0, 8)}.md` });
           a.click();
-          toast("Wyeksportowano wiadomość", "success");
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          toast(i18n.t("chat.message_exported"), "success");
         }
       ),
       makeActionBtn(
@@ -2652,9 +2752,10 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
         ["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6"],
         async () => {
           try {
-            await api.deleteMessage(state.activeConvId, msg.id, false);
-            await selectConversation(state.activeConvId);
-            toast("Usunięto wiadomość");
+            if (state.activeConvId !== conversationId) return;
+            await api.deleteMessage(conversationId, msg.id, false);
+            if (state.activeConvId === conversationId) await selectConversation(conversationId);
+            toast(i18n.t("chat.message_deleted"));
           } catch (err) {
             toast(err.message, "error");
           }
@@ -2671,7 +2772,7 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
       el("button", {
         type: "button",
         class: "btn btn-xs btn-primary btn-continue-gen",
-        text: "Kontynuuj generowanie",
+        text: i18n.t("chat.continue_segment"),
         onclick: () => continueCutOffGeneration(),
       })
     );
@@ -2682,6 +2783,7 @@ function buildMessageElement(msg, index = -1, allMessages = []) {
 }
 
 function openInlineMessageEdit(wrapEl, msg) {
+  const conversationId = state.activeConvId;
   const bubble = wrapEl.querySelector(".message-bubble");
   if (!bubble || wrapEl.querySelector(".msg-edit-box")) return;
   const orig = msg.content || "";
@@ -2708,8 +2810,10 @@ function openInlineMessageEdit(wrapEl, msg) {
           const nextText = ta.value.trim();
           if (!nextText) return;
           try {
-            await api.deleteMessage(state.activeConvId, msg.id, true);
-            await selectConversation(state.activeConvId);
+            if (!conversationId || state.activeConvId !== conversationId) return;
+            await api.deleteMessage(conversationId, msg.id, true);
+            if (state.activeConvId !== conversationId) return;
+            await selectConversation(conversationId);
             $("chat-input").value = nextText;
             $("chat-form").requestSubmit();
           } catch (err) {
@@ -2745,7 +2849,7 @@ async function regenerateAssistantMessage(assistantMsg, prevUserMsg) {
 }
 
 function continueCutOffGeneration() {
-  $("chat-input").value = "Kontynuuj dokładnie od miejsca, w którym poprzednia odpowiedź została przerwana, bez powtarzania wcześniejszego tekstu.";
+  $("chat-input").value = i18n.t("chat.continuation_instruction");
   $("chat-form").requestSubmit();
 }
 
@@ -2797,7 +2901,10 @@ function updateMessageMeta(metaNode, stats, modelName) {
     frag.append(makeMetricPill("latency", `TTFT ${Number(stats.ttft_seconds).toFixed(2)}s`));
   }
   if (stats?.output_tokens != null) {
-    frag.append(makeMetricPill("tokens", `${stats.output_tokens} tok`));
+    const prefix = stats.output_tokens_source === "estimate" ? "~" : "";
+    const pill = makeMetricPill("tokens", prefix + stats.output_tokens + " tok");
+    if (prefix) pill.title = i18n.t("chat.token_estimate");
+    frag.append(pill);
   }
   if (stats?.execution_device) {
     frag.append(makeMetricPill("device", stats.execution_device));
@@ -3105,6 +3212,7 @@ function updateModelPill() {
   }
 }
 
+/** @param {boolean} [persist] @param {{ctxOverride?: number, fromSlider?: boolean, preserveInput?: boolean}} [opts] */
 function updateRuntimeVramEstimate(persist = true, opts = {}) {
   const modelId = $("chat-model-select")?.value || "";
   const activeModel = state.textModels.find((m) => m.id === modelId) || null;
@@ -3195,8 +3303,12 @@ function updateRuntimeVramEstimate(persist = true, opts = {}) {
   };
 
   // Update numeric badges & active preset pills
-  $("rt-gpu-layers-val").textContent =
-    rawLayers === 0
+  const runnerManaged = activeModel?.backend === "ollama";
+  $("rt-gpu-mode").disabled = runnerManaged;
+  layersSlider.disabled = runnerManaged;
+  $("rt-gpu-layers-val").textContent = runnerManaged
+    ? "Ollama"
+    : rawLayers === 0
       ? i18n.t("chat.runtime_gpu_cpu")
       : rawLayers >= maxLayers
         ? i18n.t("chat.runtime_gpu_all", { max: maxLayers })
@@ -3235,7 +3347,10 @@ function updateRuntimeVramEstimate(persist = true, opts = {}) {
       kv: formatBytes(est.kvCacheBytes),
     });
 
-    if (mode === "cpu" || est.offloadLayers === 0) {
+    if (activeModel?.backend === "ollama") {
+      badge.className = "badge vram-est-badge";
+      badge.title = badge.textContent = i18n.t("chat.ollama_device");
+    } else if (mode === "cpu" || est.offloadLayers === 0) {
       const ramGb = (est.sizeBytes / 1024 ** 3).toFixed(2);
       badge.className = "badge vram-est-badge vram-est-ok";
       badge.textContent = i18n.t("chat.runtime_vram_est_cpu", { est: ramGb });
@@ -3406,6 +3521,12 @@ function renderDrawerModelList() {
   }
 }
 
+function offloadSettings(model, mode, layers) {
+  // Ollama schedules its own device. Do not send llama.cpp GPU overrides.
+  if (model?.backend === "ollama") return { device: "cpu", gpu_offload_mode: "cpu", gpu_layers: 0 };
+  return { device: mode === "cpu" ? "cpu" : "auto", gpu_offload_mode: mode, gpu_layers: layers };
+}
+
 function getEffectiveSystemPrompt() {
   const activeConv = state.conversations.find((c) => c.id === state.activeConvId);
   if (state.chatSystemPromptOverride !== null) return state.chatSystemPromptOverride;
@@ -3453,7 +3574,7 @@ async function persistInstructionsNow(showToast = false) {
     state.chatSystemPromptOverride = text;
     if (state.activeConvId) {
       const conv = state.conversations.find((c) => c.id === state.activeConvId);
-      const nextParams = { ...(conv?.parameters || {}), system_prompt: text };
+      const nextParams = { system_prompt: text };
       try {
         const updated = await api.updateConversation(state.activeConvId, { parameters: nextParams });
         if (conv) conv.parameters = updated.parameters;
@@ -3505,6 +3626,7 @@ async function loadFolderPicker(path = "") {
   }
 }
 
+/** @param {{onSelect?:(path: string)=>void, initialPath?:string}|Event} [options] */
 function openFolderPicker(options = {}) {
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
   state.folderPickerOnSelect = typeof opts.onSelect === "function" ? opts.onSelect : null;
@@ -3519,19 +3641,6 @@ function openFolderPicker(options = {}) {
 function closeFolderPicker() {
   $("folder-picker-modal").hidden = true;
   state.folderPickerOnSelect = null;
-}
-
-function mergeContinuedText(prefix, continuation) {
-  if (!prefix) return continuation || "";
-  if (!continuation) return prefix;
-  // Deduplicate accidental short boundary overlap if the model repeats the tail of the prefix
-  const maxCheck = Math.min(120, prefix.length, continuation.length);
-  for (let len = maxCheck; len >= 12; len -= 1) {
-    if (prefix.endsWith(continuation.slice(0, len))) {
-      return prefix + continuation.slice(len);
-    }
-  }
-  return prefix + continuation;
 }
 
 function splitInlineThinkTags(content, existingReasoning = "") {
@@ -3568,14 +3677,7 @@ function flushStreamFrame(forceMeta = false) {
   const box = $("chat-messages");
   const isTerminal = ["completed", "failed", "cancelled", "interrupted"].includes(pending.state);
   const isActive = pending.state === "running" || pending.state === "queued";
-  const rawCombinedContent = state.streamPrefixContent
-    ? mergeContinuedText(state.streamPrefixContent, pending.content || "")
-    : pending.content || "";
-  const rawCombinedReasoning =
-    state.streamPrefixReasoning && pending.reasoning_content
-      ? `${state.streamPrefixReasoning}\n\n${pending.reasoning_content}`
-      : pending.reasoning_content || state.streamPrefixReasoning || "";
-  const parsed = splitInlineThinkTags(rawCombinedContent, rawCombinedReasoning);
+  const parsed = splitInlineThinkTags(pending.content, pending.reasoning_content);
   const combinedContent = parsed.content;
   const combinedReasoning = parsed.reasoning;
   const hasContent = Boolean(combinedContent.trim());
@@ -3598,10 +3700,11 @@ function flushStreamFrame(forceMeta = false) {
   }
 
   const rBlock = node.querySelector(".reasoning-block");
-  if (rBlock) {
+  if (rBlock instanceof HTMLDetailsElement) {
     if (hasReasoning) {
       rBlock.hidden = false;
-      rBlock.querySelector(".reasoning-content").textContent = combinedReasoning;
+      const reasoning = rBlock.querySelector(".reasoning-content");
+      if (reasoning) reasoning.textContent = combinedReasoning;
       if (!hasContent && !isTerminal) {
         rBlock.open = true;
         rBlock.classList.add("reasoning-streaming");
@@ -3631,17 +3734,13 @@ function flushStreamFrame(forceMeta = false) {
 
   const now = performance.now();
   if (forceMeta || isTerminal || now - state.streamLastMetaAt >= 150) {
-    const segOutTok =
-      pending.output_tokens ?? estimateTokensApprox((pending.content || "") + (pending.reasoning_content || ""));
-    const mergedOutTok = (state.streamPrefixOutputTokens || 0) + segOutTok;
-    const mergedMeta = state.streamPrefixOutputTokens
-      ? { ...pending, output_tokens: mergedOutTok }
-      : pending;
+    const mergedOutTok = pending.output_tokens ?? estimateTokensApprox(combinedContent + combinedReasoning);
     const meta = node.querySelector(".message-meta");
-    if (meta) updateMessageMeta(meta, mergedMeta, "");
+    if (meta) updateMessageMeta(meta, pending, "");
     updateContextRing({
       promptTokens: pending.input_tokens ?? null,
       generatedTokens: mergedOutTok,
+      estimated: pending.output_tokens_source === "estimate" || pending.output_tokens == null || pending.input_tokens == null,
       totalInputTokens: pending.input_tokens ?? 0,
       totalOutputTokens: mergedOutTok,
       peakContextTokens: 0,
@@ -3656,7 +3755,7 @@ function flushStreamFrame(forceMeta = false) {
         el("button", {
           type: "button",
           class: "btn btn-xs btn-primary btn-continue-gen",
-          text: "Kontynuuj generowanie",
+          text: i18n.t("chat.continue_segment"),
           onclick: () => continueCutOffGeneration(),
         })
       );
@@ -3669,7 +3768,7 @@ function flushStreamFrame(forceMeta = false) {
 }
 
 function scheduleStreamUpdate(record) {
-  if (!record || !state.streamNode) return;
+  if (!record || !state.streamNode || record.id !== state.activeTextJobId) return;
   if (
     state.streamLastSnapshot &&
     record.sequence != null &&
@@ -3679,6 +3778,7 @@ function scheduleStreamUpdate(record) {
     return;
   }
   const prev = state.streamLastSnapshot;
+  if (state.streamPending && state.streamPending.sequence > record.sequence) return;
   state.streamPending = record;
   const firstVisibleDelta =
     !prev ||
@@ -3727,6 +3827,7 @@ function buildAgentStepRows(runId, steps, allowApprovalButtons) {
       el("span", { class: "agent-step-title" }, titleChildren),
       el("span", { class: "mono-tag", text: `${step.state}${dur}${err}` }),
     ]);
+    /** @type {HTMLElement[]} */
     const rowChildren = [topRow];
 
     if (step.result_preview) {
@@ -3929,6 +4030,7 @@ function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null, ag
             ? "STREAMING"
             : snap.state.toUpperCase();
 
+    /** @type {HTMLElement[]} */
     const panelChildren = [
       el("div", { class: "agent-progress-header" }, [
         el("span", { text: headerText }),
@@ -3942,7 +4044,7 @@ function trackAgentRunInline(convId, runId, assistantEl, sharedParams = null, ag
     if (liveTurn?.reasoning_content) {
       const thinkDetails = el("details", { class: "reasoning-block reasoning-streaming" }, [
         el("summary", {
-          text: `Myślenie (Tura ${liveTurn.turn || 1})${
+          text: `${i18n.t("chat.thinking_label")} (${i18n.t("chat.turn")} ${liveTurn.turn || 1})${
             liveTurn.output_tokens ? ` · ${liveTurn.output_tokens} tok` : ""
           }${liveTurn.tokens_per_second ? ` · ${liveTurn.tokens_per_second} tok/s` : ""}`,
         }),
@@ -4176,9 +4278,10 @@ async function selectConversation(convId) {
   box.textContent = "";
   try {
     const [conv, messages] = await Promise.all([
-      api.listConversations().then((list) => list.find((c) => c.id === convId)),
+      api.request("/api/v1/text/conversations/" + encodeURIComponent(convId)),
       api.listMessages(convId),
     ]);
+    if (state.activeConvId !== convId) return;
     if (conv) {
       const idx = state.conversations.findIndex((c) => c.id === convId);
       if (idx >= 0) state.conversations[idx] = conv;
@@ -4212,6 +4315,7 @@ async function selectConversation(convId) {
       const occ = extractMessageContextOccupancy(lastAst?.statistics);
       state.lastTurnPromptTokens = occ.promptTokens;
       state.lastTurnGenTokens = occ.generatedTokens;
+      state.lastTurnGeneratedEstimate = lastAst?.statistics?.output_tokens_source === "estimate";
       state.lastTurnProcessedInput = occ.totalInputTokens;
       state.lastTurnProcessedOutput = occ.totalOutputTokens;
       state.lastTurnPeakContext = occ.peakContextTokens;
@@ -4247,8 +4351,9 @@ function syncComposerActionButtons() {
     if (cancelBtn) cancelBtn.hidden = false;
     if (pauseBtn) {
       pauseBtn.hidden = false;
+      pauseBtn.disabled = !state.activeTextJobId || state.pausingGeneration;
       pauseBtn.dataset.mode = "pause";
-      pauseBtn.textContent = "Wstrzymaj";
+      pauseBtn.textContent = i18n.t(state.pausingGeneration ? "chat.stopping" : "chat.stop_continue");
       pauseBtn.classList.remove("is-resume");
     }
     return;
@@ -4277,12 +4382,13 @@ function syncComposerActionButtons() {
     if (isPaused) {
       pauseBtn.hidden = false;
       pauseBtn.dataset.mode = "resume";
-      pauseBtn.textContent = "Wznów";
+      pauseBtn.disabled = false;
+      pauseBtn.textContent = i18n.t("chat.continue_segment");
       pauseBtn.classList.add("is-resume");
     } else {
       pauseBtn.hidden = true;
       pauseBtn.dataset.mode = "pause";
-      pauseBtn.textContent = "Wstrzymaj";
+      pauseBtn.textContent = i18n.t(state.pausingGeneration ? "chat.stopping" : "chat.stop_continue");
       pauseBtn.classList.remove("is-resume");
     }
   }
@@ -4306,25 +4412,20 @@ async function streamTextGeneration({
   assistantEl,
   streamMsgObj,
   images = [],
-  isResume = false,
-  prefixContent = "",
-  prefixReasoning = "",
-  prefixOutputTokens = 0,
+  continueGenerationId = "",
 }) {
   state.streamNode = assistantEl;
   state.streamMsgObj = streamMsgObj;
   state.streamLastSnapshot = null;
-  state.streamPrefixContent = prefixContent;
-  state.streamPrefixReasoning = prefixReasoning;
-  state.streamPrefixOutputTokens = prefixOutputTokens;
-  state.activeStreamContext = { convId, modelId, sharedParams, userPrompt: content };
+  const streamContext = { convId, modelId, sharedParams, stopOnSubmit: false };
+  state.activeStreamContext = streamContext;
   state.streamLastMetaAt = 0;
   state.streamStartedAt = performance.now();
   state.textGenerationInFlight = true;
   state.pausingGeneration = false;
 
   const initMeta = assistantEl.querySelector(".message-meta");
-  if (initMeta && !isResume) updateMessageMeta(initMeta, { state: "running" }, "");
+  if (initMeta) updateMessageMeta(initMeta, { state: "running" }, "");
 
   syncComposerActionButtons();
 
@@ -4337,15 +4438,24 @@ async function streamTextGeneration({
       model_id: modelId,
       request_key: makeRequestKey(),
       parameters: sharedParams,
+      ...(continueGenerationId ? { continue_generation_id: continueGenerationId } : {}),
       ...(Array.isArray(images) && images.length ? { images } : {}),
     };
     const job = await api.submitGeneration(convId, submitPayload, submitController.signal);
-    state.activeTextSubmitAbort = null;
-    if (!state.textGenerationInFlight) {
+    if (state.activeTextSubmitAbort === submitController) state.activeTextSubmitAbort = null;
+    if (!state.textGenerationInFlight || submitController.signal.aborted) {
       api.cancelGeneration(job.id).catch(() => {});
       return;
     }
     state.activeTextJobId = job.id;
+    if (streamContext.stopOnSubmit) {
+      const stopped = await api.cancelGeneration(job.id);
+      scheduleStreamUpdate(stopped);
+      flushStreamFrame(true);
+      toast(i18n.t("chat.cancelled"));
+      return;
+    }
+    syncComposerActionButtons();
     scheduleStreamUpdate(job);
 
     const controller = new AbortController();
@@ -4353,16 +4463,18 @@ async function streamTextGeneration({
     await api.streamSSE(
       `/api/v1/text/generations/${encodeURIComponent(job.id)}/stream?cancel_on_disconnect=false`,
       (snap) => {
+        if (state.activeStreamContext !== streamContext) return;
         scheduleStreamUpdate(snap);
         if (["completed", "failed", "cancelled", "interrupted"].includes(snap.state)) {
           flushStreamFrame(true);
+          rememberStoppedSegment(snap);
           if (snap.state === "completed") {
             notifyUser({
-              title: "OmniCore — Odpowiedź gotowa",
+              title: "OmniCore — " + i18n.t("chat.ready_notice"),
               body: (snap.content || "").replace(/\s+/g, " ").trim().slice(0, 140),
               kind: "complete",
             });
-            if (!isResume && state.activeConvId) {
+            if (state.activeConvId === convId) {
               selectConversation(state.activeConvId).catch(() => {});
             } else if (state.activeConvId) {
               refreshConversationArtifacts(state.activeConvId);
@@ -4374,7 +4486,7 @@ async function streamTextGeneration({
                 : `Generation failed: ${snap.error_code}${snap.error_detail ? ` (${snap.error_detail})` : ""}`;
             toast(friendly, "error");
             notifyUser({
-              title: "OmniCore — Błąd generowania",
+              title: "OmniCore — " + i18n.t("chat.failure_notice"),
               body: friendly,
               kind: "error",
             });
@@ -4386,10 +4498,10 @@ async function streamTextGeneration({
   } catch (err) {
     if (err.name !== "AbortError") toast(err.message, "error");
   } finally {
+    if (state.activeStreamContext !== streamContext) return;
     if (state.streamPending && state.streamNode) {
       flushStreamFrame(true);
     }
-    const wasPaused = state.pausingGeneration;
     state.pausingGeneration = false;
     state.textGenerationInFlight = false;
     state.activeTextJobId = null;
@@ -4397,113 +4509,62 @@ async function streamTextGeneration({
     state.activeTextSubmitAbort = null;
     state.streamNode = null;
     state.streamMsgObj = null;
-    state.streamPrefixContent = "";
-    state.streamPrefixReasoning = "";
-    state.streamPrefixOutputTokens = 0;
     state.activeStreamContext = null;
     syncComposerActionButtons();
-    if (!wasPaused) {
-      refreshVramStatus();
-      refreshEngineDiagnostics();
-    }
+    refreshVramStatus();
+    refreshEngineDiagnostics();
   }
 }
 
 async function pauseActiveGeneration() {
-  if (!state.textGenerationInFlight || !state.streamNode) return;
-  if (state.streamRaf) {
-    cancelAnimationFrame(state.streamRaf);
-    flushStreamFrame(true);
-  }
-
   const jobId = state.activeTextJobId;
-  const node = state.streamNode;
-  const streamMsgObj = state.streamMsgObj;
-  const snap = state.streamLastSnapshot || {};
-  const ctx = state.activeStreamContext || {};
-  const partialContent = state.streamPrefixContent
-    ? mergeContinuedText(state.streamPrefixContent, snap.content || "")
-    : snap.content || streamMsgObj?.content || "";
-  const cleanContent = partialContent === "…" ? "" : partialContent;
-  const partialReasoning =
-    state.streamPrefixReasoning && snap.reasoning_content
-      ? `${state.streamPrefixReasoning}\n\n${snap.reasoning_content}`
-      : snap.reasoning_content || state.streamPrefixReasoning || streamMsgObj?.reasoning_content || "";
-  const segOutTok =
-    snap.output_tokens ?? estimateTokensApprox((snap.content || "") + (snap.reasoning_content || ""));
-  const totalOutTok = (state.streamPrefixOutputTokens || 0) + segOutTok;
-
-  // Mark paused cleanly while keeping the model hot in VRAM/RAM
+  const controller = state.activeTextStreamAbort;
+  if (!jobId || !controller || state.pausingGeneration) return;
   state.pausingGeneration = true;
-  state.textGenerationInFlight = false;
-  if (state.activeTextSubmitAbort) {
-    state.activeTextSubmitAbort.abort();
-    state.activeTextSubmitAbort = null;
+  syncComposerActionButtons();
+  try {
+    const final = await api.cancelGeneration(jobId);
+    if (state.activeTextJobId !== jobId) return;
+    scheduleStreamUpdate(final);
+    flushStreamFrame(true);
+    rememberStoppedSegment(final);
+    controller.abort();
+  } catch (err) {
+    if (state.activeTextJobId === jobId) {
+      state.pausingGeneration = false;
+      syncComposerActionButtons();
+      toast(err.message, "error");
+    }
   }
-  if (state.activeTextStreamAbort) {
-    state.activeTextStreamAbort.abort();
-    state.activeTextStreamAbort = null;
-  }
-  state.activeTextJobId = null;
-  state.streamPending = null;
+}
 
+function rememberStoppedSegment(final) {
+  const ctx = state.activeStreamContext;
+  const node = state.streamNode;
+  if (!state.pausingGeneration || !node?.isConnected || ctx?.convId !== state.activeConvId ||
+      final.state !== "cancelled" || !final.content?.trim()) return;
+  state.pausedGeneration = { ...ctx, jobId: final.id, node };
   node.dataset.paused = "true";
-  const rBlock = node.querySelector(".reasoning-block");
-  if (rBlock) rBlock.classList.remove("reasoning-streaming");
   const meta = node.querySelector(".message-meta");
   if (meta && !meta.querySelector(".metric-pill-paused")) {
-    meta.append(el("span", { class: "metric-pill metric-pill-paused", text: "Wstrzymano" }));
-  }
-
-  state.pausedGeneration = {
-    convId: ctx.convId || state.activeConvId,
-    modelId: ctx.modelId || $("chat-model-select")?.value,
-    sharedParams: ctx.sharedParams || {},
-    userPrompt: ctx.userPrompt || "",
-    node,
-    streamMsgObj,
-    content: cleanContent,
-    reasoning: partialReasoning,
-    outputTokens: totalOutTok,
-    inputTokens: snap.input_tokens ?? state.lastTurnPromptTokens ?? 0,
-  };
-
-  syncComposerActionButtons();
-
-  // Cancel only the active generation job on the backend without unloading the model
-  if (jobId) {
-    api.cancelGeneration(jobId).catch(() => {});
+    meta.append(el("span", { class: "metric-pill metric-pill-paused", text: i18n.t("chat.stopped") }));
   }
 }
 
 async function resumePausedGeneration() {
   const paused = state.pausedGeneration;
   if (!paused || state.textGenerationInFlight) return;
-  if (!paused.convId || paused.convId !== state.activeConvId || !paused.node?.isConnected) {
-    clearPausedGeneration();
-    return;
-  }
+  clearPausedGeneration();
+  if (paused.convId !== state.activeConvId || !paused.node.isConnected) return;
 
-  state.pausedGeneration = null;
-  delete paused.node.dataset.paused;
-  paused.node.querySelector(".metric-pill-paused")?.remove();
-
-  const tailSnippet = paused.content ? paused.content.slice(-320) : "";
-  const resumePrompt = tailSnippet
-    ? `Kontynuuj dokładnie od miejsca, w którym przerwałeś, bez powtarzania wcześniejszego tekstu i bez wprowadzeń. Ostatni wygenerowany fragment:\n${tailSnippet}`
-    : "Kontynuuj dokładnie od miejsca, w którym przerwałeś i dokończ odpowiedź.";
-
+  // Render exactly the turns persisted by the backend, including the continuation request.
+  const content = i18n.t("chat.continuation_instruction");
+  const streamMsgObj = { role: "assistant", content: "…" };
+  const assistantEl = buildMessageElement(streamMsgObj);
+  $("chat-messages").append(buildMessageElement({ role: "user", content }), assistantEl);
   await streamTextGeneration({
-    convId: paused.convId,
-    modelId: paused.modelId,
-    content: resumePrompt,
-    sharedParams: paused.sharedParams,
-    assistantEl: paused.node,
-    streamMsgObj: paused.streamMsgObj,
-    isResume: true,
-    prefixContent: paused.content,
-    prefixReasoning: paused.reasoning,
-    prefixOutputTokens: paused.outputTokens,
+    convId: paused.convId, modelId: paused.modelId, sharedParams: paused.sharedParams,
+    content, assistantEl, streamMsgObj, continueGenerationId: paused.jobId,
   });
 }
 
@@ -4545,6 +4606,7 @@ function compressImageFile(file, maxSide = MAX_IMAGE_SIDE) {
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error(i18n.t("chat.canvas_error"));
         ctx.drawImage(img, 0, 0, w, h);
         const keepPng = file.type === "image/png" && file.size < 250_000;
         const dataUrl = keepPng ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", 0.85);
@@ -4578,14 +4640,22 @@ function extractVideoKeyframes(file, frameCount = VIDEO_KEYFRAME_COUNT) {
       URL.revokeObjectURL(url);
     };
 
+    /** @param {number} t @returns {Promise<void>} */
     const seekTo = (t) =>
       new Promise((res, rej) => {
+        if (video.readyState >= 2 && video.currentTime === t) {
+          res();
+          return;
+        }
+        const timeout = setTimeout(() => onErr(), 10000);
         const onSeeked = () => {
+          clearTimeout(timeout);
           video.removeEventListener("seeked", onSeeked);
           video.removeEventListener("error", onErr);
           res();
         };
         const onErr = () => {
+          clearTimeout(timeout);
           video.removeEventListener("seeked", onSeeked);
           video.removeEventListener("error", onErr);
           rej(new Error("Nie udało się odczytać klatki wideo"));
@@ -4609,6 +4679,7 @@ function extractVideoKeyframes(file, frameCount = VIDEO_KEYFRAME_COUNT) {
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error(i18n.t("chat.canvas_error"));
 
           const ratios =
             duration > 0.2
@@ -4720,6 +4791,7 @@ async function processAttachedFiles(fileList) {
       break;
     }
     const kind = classifyAttachmentFile(file);
+    /** @type {Attachment} */
     const entry = {
       id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       kind,
@@ -4835,9 +4907,6 @@ async function handleChatSubmit(e) {
   }
 
   const { content, images, promptText } = composeAttachmentSubmission(rawPrompt, readyAttachments);
-  state.pendingAttachments = [];
-  renderAttachmentsStrip();
-
   clearPausedGeneration();
   const titleSeed = rawPrompt || readyAttachments[0]?.name || promptText;
   const autoTitle = state.localPrefs.autoTitle ? generateAutoTitle(titleSeed) : "";
@@ -4859,6 +4928,10 @@ async function handleChatSubmit(e) {
     }
   }
 
+  const conversationId = state.activeConvId;
+  if (!conversationId) return;
+  state.pendingAttachments = [];
+  renderAttachmentsStrip();
   const mode = $("chat-mode-select").value;
   input.value = "";
   input.style.height = "auto";
@@ -4894,10 +4967,8 @@ async function handleChatSubmit(e) {
   const sharedParams = {
     ...(activeModel?.parameters || {}),
     ...(activeConv?.parameters || {}),
-    gpu_offload_mode: rt.gpu_offload_mode,
-    gpu_layers: effectiveLayers,
+    ...offloadSettings(activeModel, rt.gpu_offload_mode, effectiveLayers),
     threads: effectiveThreads,
-    device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
     context_size: Number(rt.context_size) || 4096,
     cache_type_k: rt.cache_type_k || "f16",
     cache_type_v: rt.cache_type_v || "f16",
@@ -4928,14 +4999,14 @@ async function handleChatSubmit(e) {
 
   if (mode === "agent") {
     try {
-      await api.saveAgentSettings(state.activeConvId, {
+      await api.saveAgentSettings(conversationId, {
         mode: "agent",
         access_mode: state.agentAccessMode || "restricted",
         max_steps: Number($("agent-max-steps")?.value) || null,
         protocol: $("agent-protocol").value || "auto",
         web_access: Boolean(state.internetEnabled),
       });
-      const run = await api.submitAgentRun(state.activeConvId, {
+      const run = await api.submitAgentRun(conversationId, {
         content,
         model_id: modelId,
         parameters: sharedParams,
@@ -4950,7 +5021,7 @@ async function handleChatSubmit(e) {
       const assistantEl = buildMessageElement(agentMsgObj);
       box.append(assistantEl);
       box.scrollTop = box.scrollHeight;
-      trackAgentRunInline(state.activeConvId, run.id, assistantEl, sharedParams, agentMsgObj);
+      trackAgentRunInline(conversationId, run.id, assistantEl, sharedParams, agentMsgObj);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -5029,23 +5100,30 @@ async function handleChatSubmit(e) {
     }
   }
 
+  if (conversationId !== state.activeConvId) return;
   await streamTextGeneration({
-    convId: state.activeConvId,
+    convId: conversationId,
     modelId,
     content,
     sharedParams,
     assistantEl,
     streamMsgObj,
     images,
-    isResume: false,
   });
 }
 
-async function forceStopAndResetGeneration({ notify = true } = {}) {
+async function forceStopAndResetGeneration({ notify = true, allWhenIdle = false } = {}) {
   const jobId = state.activeTextJobId;
   const agentRunId = state.activeAgentRunId;
 
-  // Immediately abort client-side requests & unlock UI so controls never hang
+  if (!jobId && state.activeTextSubmitAbort && state.activeStreamContext) {
+    // The POST may already be committed. Wait for its ID to cancel just that job.
+    state.activeStreamContext.stopOnSubmit = true;
+    return;
+  }
+  if (!jobId && !agentRunId && !allWhenIdle) return;
+
+  // Immediately abort client-side streams and release the controls.
   state.pausingGeneration = false;
   state.textGenerationInFlight = false;
   if (state.activeTextSubmitAbort) {
@@ -5064,9 +5142,6 @@ async function forceStopAndResetGeneration({ notify = true } = {}) {
   state.streamPending = null;
   state.streamNode = null;
   state.streamMsgObj = null;
-  state.streamPrefixContent = "";
-  state.streamPrefixReasoning = "";
-  state.streamPrefixOutputTokens = 0;
   state.activeStreamContext = null;
   clearPausedGeneration();
   syncComposerActionButtons();
@@ -5086,15 +5161,12 @@ async function forceStopAndResetGeneration({ notify = true } = {}) {
   try {
     if (jobId) {
       await api.cancelGeneration(jobId);
-    } else {
+    } else if (allWhenIdle) {
       await api.cancelActiveGenerations();
     }
-  } catch {
-    try {
-      await api.cancelActiveGenerations();
-    } catch {
-      // Best-effort backend cancel
-    }
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), "error");
+    return;
   }
   if (notify) toast(i18n.t("chat.cancelled"));
   refreshVramStatus();
@@ -6045,10 +6117,36 @@ function updateAudioReadout() {
   }
 }
 
+function syncAudioModes() {
+  const info = state.audioCapabilities;
+  if (!info) return;
+  const select = $("audio-backend-select");
+  const eligible = info.backends.filter((b) =>
+    b.available && (!b.supported_modes || b.supported_modes.includes(state.audioMode))
+  );
+  const auto = eligible.find((b) => b.id === info.default_backend) || eligible[0];
+  const selected = select.value ? eligible.find((b) => b.id === select.value) : auto;
+  for (const option of select.options) {
+    option.disabled = option.value ? !eligible.some((b) => b.id === option.value) : !auto;
+    if (!option.value && auto) option.textContent = i18n.t("audio.backend_auto", { name: auto.id });
+  }
+  // An explicit choice stays selected. Never switch to a remote service on a mode change.
+  const button = $("btn-audio-generate");
+  button.disabled = Boolean(state.activeAudioJobId || state.audioSubmitting || !selected);
+  button.title = selected ? "" : i18n.t("chat.audio_unsupported");
+  if (info.backends.some((b) => b.available)) {
+    $("audio-engine-subtitle").textContent = selected
+      ? i18n.t("audio.backend_ready", { count: eligible.length, name: selected.id })
+      : i18n.t("chat.audio_unsupported");
+  }
+  return selected;
+}
+
 function setAudioMode(mode) {
   const normalized = ["tts", "sfx", "music"].includes(mode) ? mode : "tts";
   const prevMode = state.audioMode;
   state.audioMode = normalized;
+  syncAudioExtPanelVisibility();
   if ($("audio-mode-select")) $("audio-mode-select").value = normalized;
   for (const btn of document.querySelectorAll("#audio-mode-switcher .mode-seg-btn")) {
     const active = btn.dataset.audioMode === normalized;
@@ -6327,7 +6425,7 @@ function renderAudioProgress(job) {
   });
 
   $("btn-audio-cancel").hidden = terminal;
-  $("btn-audio-generate").disabled = !terminal;
+  if (!terminal) $("btn-audio-generate").disabled = true;
 
   if (!terminal) {
     if (!state.audioJobStartedClientAt) state.audioJobStartedClientAt = Date.now();
@@ -6338,6 +6436,7 @@ function renderAudioProgress(job) {
     stopAudioElapsedTicker();
     state.audioJobStartedClientAt = null;
     state.activeAudioJobId = null;
+    syncAudioModes();
     if (job.state === "completed") {
       playCompletionChime();
       toast(
@@ -6407,11 +6506,13 @@ async function handleAudioSubmit(e) {
   if (backendId) payload.backend_id = backendId;
   if (modelId) payload.model_id = modelId;
 
+  state.audioSubmitting = true;
   $("btn-audio-generate").disabled = true;
   try {
     state.audioJobStartedClientAt = Date.now();
     const job = await api.submitAudioJob(payload);
     state.lastTerminalAudioJobId = null;
+    state.audioSubmitting = false;
     state.activeAudioJobId = job.id;
     renderAudioProgress(job);
 
@@ -6424,12 +6525,13 @@ async function handleAudioSubmit(e) {
       controller.signal
     );
   } catch (err) {
+    state.audioSubmitting = false;
     if (err.name !== "AbortError") {
       stopAudioElapsedTicker();
       state.activeAudioJobId = null;
       state.audioJobStartedClientAt = null;
       toast(err.message, "error");
-      $("btn-audio-generate").disabled = false;
+      syncAudioModes();
     }
   }
 }
@@ -6473,6 +6575,7 @@ async function loadAudioHistory() {
           ? i18n.t("audio.state_failed", { code: job.error_code || "error" })
           : i18n.t(`audio.state_${job.state}`);
 
+      /** @type {HTMLElement[]} */
       const children = [
         el("div", { class: "audio-job-top" }, [
           el("div", { class: "audio-job-prompt", text: job.parameters?.prompt || job.id }),
@@ -6673,6 +6776,7 @@ function syncAudioConfigUI(cfg) {
 }
 
 function syncAudioExtPanelVisibility() {
+  const selected = syncAudioModes();
   const box = $("audio-external-config-box");
   if (!box) return;
   const selVal = $("audio-backend-select")?.value || "";
@@ -6680,7 +6784,7 @@ function syncAudioExtPanelVisibility() {
   const extBackend = (state.audioCapabilities?.backends || []).find((b) => b.id === "external-http");
   const isExternalSelected =
     selVal === "external-http" ||
-    (selVal === "" && state.audioCapabilities?.default_backend === "external-http");
+    (selVal === "" && selected?.id === "external-http");
   const shouldShow =
     state.audioExtBoxExpanded || selVal === "external-http" || available.length === 0;
   box.hidden = !shouldShow;
@@ -6712,7 +6816,7 @@ async function refreshAudioConfig() {
   }
 }
 
-async function saveExternalAudioConfigFrom({ url, apiStyle, allowPrivate, resetToEnv = false }) {
+async function saveExternalAudioConfigFrom({ url = "", apiStyle = "auto", allowPrivate = false, resetToEnv = false }) {
   try {
     const body = resetToEnv
       ? { reset_to_env: true }
@@ -6871,6 +6975,7 @@ async function refreshModelsView() {
           el("option", { value: "cpu", text: i18n.t("models.gpu_cpu") }),
         ]);
         modeSelect.value = m.parameters?.gpu_offload_mode || "auto";
+        modeSelect.hidden = m.backend === "ollama";
         modeSelect.addEventListener("change", async () => {
           try {
             await api.setModelGpu(m.id, {
@@ -6892,11 +6997,12 @@ async function refreshModelsView() {
           m.backend === "strata" &&
           Boolean(state.strataStatus?.running) &&
           (state.strataStatus?.model_id === m.id || state.strataStatus?.model_name === m.location);
+        const loadedName = state.vram?.text_loaded_model;
         const loadedViaVram =
-          Boolean(state.vram?.text_loaded_model) &&
-          (state.vram.text_loaded_model === m.name ||
-            (m.location && m.location.endsWith(`/${state.vram.text_loaded_model}`)) ||
-            state.vram.text_loaded_model === m.location);
+          loadedName &&
+          (loadedName === m.name ||
+            (m.location && m.location.endsWith(`/${loadedName}`)) ||
+            loadedName === m.location);
         const isLoaded = loadedViaMeta || loadedViaStrata || loadedViaVram;
 
         const titleChildren = [el("span", { class: "list-row-title", text: m.name })];
@@ -6925,11 +7031,9 @@ async function refreshModelsView() {
                 text: i18n.t("models.load"),
                 onclick: async () => {
                   try {
-                    await api.loadTextModel(m.id, {
-                      device: modeSelect.value === "cpu" ? "cpu" : "auto",
-                      gpu_offload_mode: modeSelect.value,
-                      gpu_layers: modeSelect.value === "cpu" ? 0 : 99,
-                    });
+                    await api.loadTextModel(m.id, offloadSettings(
+                      m, modeSelect.value, modeSelect.value === "cpu" ? 0 : 99
+                    ));
                     toast(`${m.name}`, "success");
                     await Promise.all([refreshVramStatus(), refreshStrataStatus()]);
                     await refreshModelsView();
@@ -7246,6 +7350,7 @@ function renderHardwareVramDetail() {
             `Image: ${vram.image_loaded_model || "unloaded"}`,
             vram.video_loaded_model ? `Video: ${vram.video_loaded_model}` : null,
             vram.audio_loaded_model ? `Audio: ${vram.audio_loaded_model}` : null,
+            vram.waiting_workloads?.length ? i18n.t("chat.gpu_queue") + " " + vram.waiting_workloads.join(" → ") : null,
             vram.peak_vram_bytes ? `Peak VRAM: ${formatBytes(vram.peak_vram_bytes)}` : null,
             vram.vram_freed_bytes != null
               ? `Last Switch Freed: ${formatBytes(vram.vram_freed_bytes)} (${vram.vram_verified_released ? "verified" : "unverified"})`
@@ -7422,7 +7527,7 @@ function connectRealtimeEvents() {
           : status === "connecting"
             ? i18n.t("ws.connecting")
             : i18n.t("ws.offline");
-      dot.className = `dot ${status === "connected" ? "dot-image" : status === "connecting" ? "dot-switching" : "dot-error"}`;
+      if (dot) dot.className = `dot ${status === "connected" ? "dot-image" : status === "connecting" ? "dot-switching" : "dot-error"}`;
     },
     onMessage(ev) {
       if (ev.type === "settings.updated" && ev.settings) {
@@ -7468,6 +7573,7 @@ function connectRealtimeEvents() {
             updateContextRing({
               promptTokens: afterTok,
               generatedTokens: 0,
+              estimated: true,
               contextLimit: Number.isFinite(ctxLim) && ctxLim >= 512 ? ctxLim : null,
             });
           }
@@ -7648,6 +7754,10 @@ function bindEvents() {
   }
   $("rt-kv-k").addEventListener("change", () => updateRuntimeVramEstimate(true));
   $("rt-kv-v").addEventListener("change", () => updateRuntimeVramEstimate(true));
+  $("btn-shortcuts-help").addEventListener("click", openShortcutsModal);
+  for (const id of ["rt-top-p", "rt-min-p"]) {
+    $(id)?.addEventListener("change", () => updateRuntimeVramEstimate(true));
+  }
   $("rt-temp").addEventListener("input", () => updateRuntimeVramEstimate(true));
   for (const btn of document.querySelectorAll("#rt-temp-presets [data-temp-preset]")) {
     btn.addEventListener("click", () => {
@@ -7679,9 +7789,7 @@ function bindEvents() {
       : null;
 
     const loadParams = {
-      device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
-      gpu_offload_mode: rt.gpu_offload_mode,
-      gpu_layers: effectiveLayers,
+      ...offloadSettings(activeModel, rt.gpu_offload_mode, effectiveLayers),
       threads: effectiveThreads,
       context_size: Number(rt.context_size) || 4096,
       cache_type_k: rt.cache_type_k || "f16",
@@ -7853,7 +7961,19 @@ function bindEvents() {
   // Chat
   $("btn-new-chat").addEventListener("click", createNewConversation);
   $("conv-search").addEventListener("input", renderConversationList);
-  $("chat-form").addEventListener("submit", handleChatSubmit);
+  let preparingTurn = false;
+  $("chat-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (preparingTurn || state.textGenerationInFlight || state.activeAgentRunId) return;
+    preparingTurn = true;
+    try {
+      await handleChatSubmit(event);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      preparingTurn = false;
+    }
+  });
   $("chat-input").addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -7862,9 +7982,11 @@ function bindEvents() {
     }
   });
   $("chat-input").addEventListener("input", (e) => {
-    e.target.style.height = "auto";
+    clearContextPreview();
+    const field = $("chat-input");
+    field.style.height = "auto";
     const maxPx = Math.max(160, Math.round(window.innerHeight * 0.48));
-    e.target.style.height = `${Math.min(maxPx, e.target.scrollHeight)}px`;
+    field.style.height = Math.min(maxPx, field.scrollHeight) + "px";
     updateContextRing();
   });
 
@@ -7873,9 +7995,10 @@ function bindEvents() {
     $("chat-file-input")?.click();
   });
   $("chat-file-input")?.addEventListener("change", (e) => {
-    if (e.target.files?.length) {
-      processAttachedFiles(e.target.files);
-      e.target.value = "";
+    const field = $("chat-file-input");
+    if (field.files?.length) {
+      processAttachedFiles(field.files);
+      field.value = "";
     }
   });
   $("chat-input")?.addEventListener("paste", (e) => {
@@ -7950,9 +8073,7 @@ function bindEvents() {
           : null;
       const specFields = resolveSpecRequestFields(rt.spec_mode || "auto", activeModel);
       await api.loadTextModel(modelId, {
-        device: rt.gpu_offload_mode === "cpu" ? "cpu" : "auto",
-        gpu_offload_mode: rt.gpu_offload_mode,
-        gpu_layers: effectiveLayers,
+        ...offloadSettings(activeModel, rt.gpu_offload_mode, effectiveLayers),
         threads: effectiveThreads,
         context_size: Number(rt.context_size) || 16384,
         cache_type_k: rt.cache_type_k || "q8_0",
@@ -8100,7 +8221,7 @@ function bindEvents() {
       // Ignore storage failures
     }
     syncThinkingBtn();
-    toast(state.thinkingEnabled ? "Tryb myślenia: WŁ" : "Tryb myślenia: WYŁ");
+    toast(i18n.t(state.thinkingEnabled ? "chat.thinking_on" : "chat.thinking_off"));
   });
 
   // Opt-in Internet toggle persisted in localStorage & synced with Agent web_access
@@ -8163,15 +8284,80 @@ function bindEvents() {
     if (!pop) return;
     pop.hidden = !open;
     $("ctx-ring-btn")?.setAttribute("aria-expanded", String(open));
-    if (open) updateContextRing();
+    if (open) {
+      previewButton.hidden = !state.activeConvId || $("chat-mode-select").value === "agent";
+      updateContextRing();
+    } else clearContextPreview();
   };
+  const previewButton = $("ctx-preview");
+  const previewOutput = $("ctx-preview-output");
+  const previewExport = $("ctx-preview-export");
+  let previewEpoch = 0;
+  function clearContextPreview() {
+    previewEpoch++;
+    previewOutput.textContent = "";
+    previewExport.hidden = true;
+    previewExport.onclick = null;
+  }
+  previewButton.addEventListener("click", async () => {
+    clearContextPreview();
+    const epoch = previewEpoch;
+    const id = state.activeConvId;
+    if (!id) return;
+    previewButton.disabled = true;
+    try {
+      const result = await api.request("/api/v1/text/conversations/" + encodeURIComponent(id) + "/context-preview", {
+        method: "POST",
+        body: {
+          content: $("chat-input").value, system_prompt: getEffectiveSystemPrompt().trim(),
+          context_size: Number(state.chatRuntime.context_size) || 4096,
+        },
+      });
+      if (epoch !== previewEpoch || id !== state.activeConvId) return;
+      previewOutput.textContent = [
+        i18n.t("chat.preview_result", {
+          used: result.estimated_tokens, limit: result.context_size, system: result.system_tokens,
+          draft: result.draft_tokens, messages: result.included_messages.length,
+          artifacts: Object.keys(result.artifact_versions).length,
+        }),
+        result.compacted || result.summary_through ? i18n.t("chat.preview_compacted") : "",
+        result.estimated_tokens >= result.context_size ? i18n.t("chat.preview_long") : "",
+      ].filter(Boolean).join(" ");
+      previewExport.hidden = false;
+      previewExport.onclick = () => {
+        if (state.activeConvId !== id) return;
+        const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], {type: "application/json"}));
+        el("a", { href: url, download: "context.json" }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+    } catch (err) {
+      if (epoch === previewEpoch) toast(err.message, "error");
+    } finally {
+      previewButton.disabled = false;
+    }
+  });
   $("ctx-ring-btn")?.addEventListener("click", (e) => {
     e.stopPropagation();
     const pop = $("ctx-ring-popover");
-    setCtxPop(Boolean(pop && pop.hidden));
+    setCtxPop(Boolean(pop && (pop.hidden || e.detail > 0 && window.matchMedia("(hover: hover)").matches)));
   });
-  ctxAnchor?.addEventListener("mouseenter", () => setCtxPop(true));
-  ctxAnchor?.addEventListener("mouseleave", () => setCtxPop(false));
+  // Click and keyboard users must be able to reach the buttons across the popover gap.
+  let closePreviewTimer = 0;
+  ctxAnchor?.addEventListener("mouseenter", () => {
+    clearTimeout(closePreviewTimer);
+    setCtxPop(true);
+  });
+  ctxAnchor?.addEventListener("mouseleave", () => {
+    closePreviewTimer = setTimeout(() => {
+      if (!ctxAnchor?.contains(document.activeElement)) setCtxPop(false);
+    }, 350);
+  });
+  ctxAnchor?.addEventListener("keydown", (event) => {
+    if (event instanceof KeyboardEvent && event.key === "Escape") {
+      setCtxPop(false);
+      $("ctx-ring-btn").focus();
+    }
+  });
 
   // Smart auto-scroll pause + floating scroll-to-bottom button
   $("chat-messages")?.addEventListener("scroll", () => {
@@ -8498,14 +8684,17 @@ function bindEvents() {
   $("btn-chat-pause")?.addEventListener("click", () => {
     if (state.textGenerationInFlight) {
       pauseActiveGeneration();
-      toast("Wstrzymano generowanie");
     } else if (state.pausedGeneration) {
-      toast("Wznawianie generowania…");
       resumePausedGeneration();
     }
   });
   $("btn-chat-cancel").addEventListener("click", () => {
-    forceStopAndResetGeneration({ notify: true });
+    if (state.activeTextJobId && state.activeTextStreamAbort) {
+      // Keep the terminal partial response available for continuation.
+      pauseActiveGeneration();
+    } else {
+      forceStopAndResetGeneration({ notify: true });
+    }
   });
   $("btn-diag-refresh")?.addEventListener("click", async () => {
     const btn = $("btn-diag-refresh");
@@ -8534,7 +8723,7 @@ function bindEvents() {
     toast(ok ? "Skopiowano logi diagnostyczne" : "Nie udało się skopiować logów", ok ? "success" : "error");
   });
   $("btn-diag-force-stop")?.addEventListener("click", () => {
-    forceStopAndResetGeneration({ notify: true });
+    forceStopAndResetGeneration({ notify: true, allWhenIdle: true });
   });
   document.addEventListener("click", (e) => {
     const ctxPop = $("ctx-ring-popover");
@@ -8739,7 +8928,7 @@ function bindEvents() {
       $("video-cfg-val").textContent = Number($("video-cfg").value).toFixed(1);
     });
     for (const id of ["video-width", "video-height", "video-fps", "video-frames"]) {
-      $(id).addEventListener("input", updateVideoReadout);
+      $(id)?.addEventListener("input", updateVideoReadout);
     }
     $("btn-video-rand-seed").addEventListener("click", () => {
       $("video-seed").value = String(Math.floor(Math.random() * 2147483647) + 1);
@@ -8780,8 +8969,8 @@ function bindEvents() {
       $("audio-guidance-val").textContent = Number($("audio-guidance").value).toFixed(1);
     });
     for (const id of ["audio-format", "audio-bpm"]) {
-      if ($(id)) $(id).addEventListener("input", updateAudioReadout);
-      if ($(id)) $(id).addEventListener("change", updateAudioReadout);
+      $(id)?.addEventListener("input", updateAudioReadout);
+      $(id)?.addEventListener("change", updateAudioReadout);
     }
     const audioPromptEl = $("audio-prompt");
     if (audioPromptEl) {

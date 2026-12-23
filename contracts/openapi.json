@@ -131,8 +131,11 @@
             "type": "string"
           },
           "schema_version": {
-            "const": 1,
             "default": 1,
+            "enum": [
+              1,
+              2
+            ],
             "title": "Schema Version",
             "type": "integer"
           }
@@ -163,6 +166,43 @@
           "approved"
         ],
         "title": "Approval",
+        "type": "object"
+      },
+      "ArchivedArtifact": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Filename",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "language": {
+            "maxLength": 64,
+            "title": "Language",
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactVersionRecord"
+            },
+            "minItems": 1,
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "filename",
+          "language",
+          "versions"
+        ],
+        "title": "ArchivedArtifact",
         "type": "object"
       },
       "ArtifactCreateRequest": {
@@ -732,6 +772,23 @@
               }
             ],
             "title": "Memory Mode"
+          },
+          "modes_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runner",
+                  "configuration",
+                  "health",
+                  "protocol"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modes Source"
           },
           "process_rss_gb": {
             "anyOf": [
@@ -2116,6 +2173,96 @@
         "title": "CompatibilityTest",
         "type": "object"
       },
+      "ContextPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_versions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Artifact Versions",
+            "type": "object"
+          },
+          "compacted": {
+            "title": "Compacted",
+            "type": "boolean"
+          },
+          "context_size": {
+            "title": "Context Size",
+            "type": "integer"
+          },
+          "draft_tokens": {
+            "title": "Draft Tokens",
+            "type": "integer"
+          },
+          "estimated_tokens": {
+            "title": "Estimated Tokens",
+            "type": "integer"
+          },
+          "included_messages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Messages",
+            "type": "array"
+          },
+          "summary_through": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Through"
+          },
+          "system_tokens": {
+            "title": "System Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "estimated_tokens",
+          "context_size",
+          "system_tokens",
+          "draft_tokens",
+          "compacted",
+          "summary_through",
+          "included_messages",
+          "artifact_versions"
+        ],
+        "title": "ContextPreview",
+        "type": "object"
+      },
+      "ContextPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "default": "",
+            "maxLength": 250000,
+            "title": "Content",
+            "type": "string"
+          },
+          "context_size": {
+            "maximum": 1048576.0,
+            "minimum": 128.0,
+            "title": "Context Size",
+            "type": "integer"
+          },
+          "system_prompt": {
+            "default": "",
+            "maxLength": 16384,
+            "title": "System Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_size"
+        ],
+        "title": "ContextPreviewRequest",
+        "type": "object"
+      },
       "Conversation": {
         "additionalProperties": false,
         "properties": {
@@ -2244,6 +2391,14 @@
       "ConversationExport": {
         "additionalProperties": false,
         "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArchivedArtifact"
+            },
+            "maxItems": 64,
+            "title": "Artifacts",
+            "type": "array"
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/MessageRecord"
@@ -2267,8 +2422,11 @@
             "$ref": "#/components/schemas/GenerationParameters"
           },
           "schema_version": {
-            "const": 1,
             "default": 1,
+            "enum": [
+              1,
+              2
+            ],
             "title": "Schema Version",
             "type": "integer"
           },
@@ -3446,6 +3604,21 @@
             ],
             "title": "Output Tokens"
           },
+          "output_tokens_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "engine",
+                  "estimate"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens Source"
+          },
           "parameters": {
             "$ref": "#/components/schemas/GenerationParameters"
           },
@@ -3484,6 +3657,18 @@
               }
             ],
             "title": "Prompt Tokens Per Second"
+          },
+          "queue_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Seconds"
           },
           "reasoning_content": {
             "default": "",
@@ -3605,6 +3790,18 @@
             "minLength": 1,
             "title": "Content",
             "type": "string"
+          },
+          "continue_generation_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continue Generation Id"
           },
           "images": {
             "items": {
@@ -3882,6 +4079,21 @@
             ],
             "title": "Output Tokens"
           },
+          "output_tokens_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "engine",
+                  "estimate"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens Source"
+          },
           "peak_context_used_tokens": {
             "anyOf": [
               {
@@ -3917,6 +4129,18 @@
               }
             ],
             "title": "Prompt Tokens Per Second"
+          },
+          "queue_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Seconds"
           },
           "tokens_per_second": {
             "anyOf": [
@@ -4201,6 +4425,18 @@
             ],
             "title": "Executable"
           },
+          "execution_mode": {
+            "anyOf": [
+              {
+                "const": "one_shot_cli",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Mode"
+          },
           "info": {
             "$ref": "#/components/schemas/BackendInfo"
           },
@@ -4218,6 +4454,11 @@
               }
             ],
             "title": "Mode"
+          },
+          "persistent_server_ready": {
+            "default": false,
+            "title": "Persistent Server Ready",
+            "type": "boolean"
           },
           "presets": {
             "items": {
@@ -5603,6 +5844,18 @@
             "title": "Content",
             "type": "string"
           },
+          "continuation_of": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continuation Of"
+          },
           "conversation_id": {
             "title": "Conversation Id",
             "type": "string"
@@ -6935,6 +7188,20 @@
               }
             ],
             "title": "Vram Verified Released"
+          },
+          "waiting_workloads": {
+            "items": {
+              "enum": [
+                "none",
+                "text",
+                "image",
+                "video",
+                "audio"
+              ],
+              "type": "string"
+            },
+            "title": "Waiting Workloads",
+            "type": "array"
           }
         },
         "title": "VRAMStatus",
@@ -17134,6 +17401,35 @@
               "title": "Query",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 1000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
           }
         ],
         "responses": {
@@ -17430,6 +17726,18 @@
     "/api/v1/text/conversations/export-all": {
       "get": {
         "operationId": "export_all_conversations_api_v1_text_conversations_export_all_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_artifacts",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Artifacts",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -18354,6 +18662,168 @@
         ]
       }
     },
+    "/api/v1/text/conversations/{conversation_id}/context-preview": {
+      "post": {
+        "operationId": "preview_context_api_v1_text_conversations__conversation_id__context_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "summary": "Preview Context",
+        "tags": [
+          "Text AI"
+        ]
+      }
+    },
     "/api/v1/text/conversations/{conversation_id}/export": {
       "get": {
         "operationId": "export_conversation_api_v1_text_conversations__conversation_id__export_get",
@@ -18365,6 +18835,16 @@
             "schema": {
               "title": "Conversation Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_artifacts",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Artifacts",
+              "type": "boolean"
             }
           }
         ],

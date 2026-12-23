@@ -1,5 +1,91 @@
 {
   "$defs": {
+    "ArchivedArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "filename": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Filename",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "language": {
+          "maxLength": 64,
+          "title": "Language",
+          "type": "string"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/ArtifactVersionRecord"
+          },
+          "minItems": 1,
+          "title": "Versions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "filename",
+        "language",
+        "versions"
+      ],
+      "title": "ArchivedArtifact",
+      "type": "object"
+    },
+    "ArtifactVersionRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "added_lines": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Added Lines",
+          "type": "integer"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "line_count": {
+          "minimum": 0,
+          "title": "Line Count",
+          "type": "integer"
+        },
+        "removed_lines": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Removed Lines",
+          "type": "integer"
+        },
+        "summary": {
+          "default": "",
+          "maxLength": 256,
+          "title": "Summary",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "content",
+        "line_count",
+        "created_at"
+      ],
+      "title": "ArtifactVersionRecord",
+      "type": "object"
+    },
     "GenerationParameters": {
       "additionalProperties": false,
       "properties": {
@@ -663,6 +749,22 @@
           "default": null,
           "title": "Output Tokens"
         },
+        "output_tokens_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "engine",
+                "estimate"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tokens Source"
+        },
         "peak_context_used_tokens": {
           "anyOf": [
             {
@@ -701,6 +803,19 @@
           ],
           "default": null,
           "title": "Prompt Tokens Per Second"
+        },
+        "queue_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue Seconds"
         },
         "tokens_per_second": {
           "anyOf": [
@@ -792,6 +907,19 @@
           "maxLength": 1000000,
           "title": "Content",
           "type": "string"
+        },
+        "continuation_of": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continuation Of"
         },
         "conversation_id": {
           "title": "Conversation Id",
@@ -926,6 +1054,14 @@
   },
   "additionalProperties": false,
   "properties": {
+    "artifacts": {
+      "items": {
+        "$ref": "#/$defs/ArchivedArtifact"
+      },
+      "maxItems": 64,
+      "title": "Artifacts",
+      "type": "array"
+    },
     "messages": {
       "items": {
         "$ref": "#/$defs/MessageRecord"
@@ -950,8 +1086,11 @@
       "$ref": "#/$defs/GenerationParameters"
     },
     "schema_version": {
-      "const": 1,
       "default": 1,
+      "enum": [
+        1,
+        2
+      ],
       "title": "Schema Version",
       "type": "integer"
     },

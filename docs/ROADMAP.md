@@ -1,7 +1,16 @@
 # OmniCore — ROADMAP
 
-Plan rozwoju lokalnej platformy AI. Wersja rozwojowa: **0.1.0 Alpha**.
-Ostatnia aktualizacja: **2026-10-29**.
+## Bramka 1.4.0
+
+- Zweryfikować Android na ARM64, w tym dłuższą sesję, anulowanie, powrót z tła i przełączenie Vulkan/CPU. Sprawdzić stan zadań i zachowanie historii po rotacji cache.
+- Potwierdzić na dostępnych silnikach rzeczywistą inferencję, wykorzystanie GPU, zgodność urządzeń i surowe metryki tokenów. Diagnostyka obrazu opisuje jednorazowe CLI. Trwały transport serwerowy pozostaje osobną integracją.
+- Rozszerzenie podglądu kontekstu o natywny tokenizer, pomiary kosztu przełączenia GPU i macierz zgodności kolejnych serwerów zależą od dostępnego sprzętu i modeli. Rejestr użycia usług zewnętrznych wymaga osobnej decyzji o zakresie, zgodzie i retencji.
+
+Bieżące elementy implementacji opisuje [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Archiwum planu 0.1.0 Alpha
+
+Historyczny plan i status z 29 października 2026.
 
 ## Status i sposób realizacji
 

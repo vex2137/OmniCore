@@ -452,6 +452,22 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 if (repo.generation(job.id).content.contains("Partial")) break
                 delay(50)
             }
+            val other = repo.create("Queued", model.id, Parameters(device = "cpu"))
+            val queued = (1..18).map { index ->
+                val waiting = repo.generate(
+                    other.id,
+                    GenerationRequest("Waiting", "queued-$index", model.id),
+                )
+                assertEquals("cancelled", repo.cancel(waiting.id).state)
+                waiting.id
+            }
+            assertEquals("cancelled", repo.cancel(queued.last()).state)
+            assertFalse(repo.generation(job.id).terminal)
+            val retained = repo.diagnostics().jobs.map { it.id }
+            assertEquals(17, retained.size)
+            assertFalse(queued.first() in retained)
+            assertTrue(job.id in retained)
+
             val cancelled = repo.cancel(job.id)
             assertEquals("cancelled", cancelled.state)
             assertEquals("cancelled", cancelled.finishReason)

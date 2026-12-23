@@ -119,6 +119,7 @@ data class GenerationStatistics(
     @SerialName("context_limit_tokens") val contextLimitTokens: Int? = null,
     @SerialName("finish_reason") val finishReason: String? = null,
     @SerialName("tokens_per_second") val tokensPerSecond: Double? = null,
+    @SerialName("output_tokens_source") val outputTokensSource: String? = null,
 )
 
 @Serializable
@@ -144,6 +145,7 @@ data class Generation(
     @SerialName("context_used_tokens") val contextUsedTokens: Int? = null,
     @SerialName("context_limit_tokens") val contextLimitTokens: Int? = null,
     @SerialName("finish_reason") val finishReason: String? = null,
+    @SerialName("output_tokens_source") val outputTokensSource: String? = null,
 ) {
     fun statistics() =
         GenerationStatistics(
@@ -160,6 +162,7 @@ data class Generation(
             contextLimitTokens,
             finishReason,
             tokensPerSecond,
+            outputTokensSource,
         )
 
     val terminal: Boolean
@@ -253,7 +256,7 @@ data class AudioBackendStatusDto(
     val kind: String = "external",
     @SerialName("uses_local_gpu") val usesLocalGpu: Boolean = false,
     val available: Boolean = false,
-    @SerialName("supported_modes") val supportedModes: List<String> = emptyList(),
+    @SerialName("supported_modes") val supportedModes: List<String>? = null,
     val version: String? = null,
     val endpoint: String? = null,
     @SerialName("api_style") val apiStyle: String? = null,

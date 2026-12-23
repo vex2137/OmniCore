@@ -616,6 +616,34 @@ const EN = {
   "notifications.enabled_toast": "Notifications enabled",
   "notifications.disabled_toast": "Notifications muted",
   "notifications.test_toast": "Notification sound tested",
+  "chat.preview": "Estimate draft on backend",
+  "chat.preview_export": "Export context IDs",
+  "chat.preview_result": "~{used}/{limit} tok · system ~{system} · draft ~{draft} · {messages} messages · {artifacts} artifact references. Text only, before tools.",
+  "chat.preview_compacted": "History compressed.",
+  "chat.preview_long": "Split the message or increase context.",
+  "chat.ollama_device": "Device managed by Ollama",
+  "chat.canvas_error": "Media processing is unavailable in this browser.",
+  "chat.gpu_queue": "Waiting for GPU",
+  "chat.thinking_label": "Thinking",
+  "chat.thinking_on": "Thinking on",
+  "chat.thinking_off": "Thinking off",
+  "chat.turn": "Turn",
+  "chat.stop_continue": "Stop & continue",
+  "chat.continue_segment": "Continue",
+  "chat.stopped": "Stopped",
+  "chat.continuation_instruction": "Continue the previous answer from where it stopped, without repeating it.",
+  "chat.ready_notice": "Answer ready",
+  "chat.failure_notice": "Generation failed",
+  "chat.message_exported": "Message exported",
+  "chat.message_deleted": "Message deleted",
+  "chat.token_estimate": "Estimated output tokens",
+  "chat.search_title": "Search the web (DuckDuckGo and page retrieval)",
+  "chat.files_label": "Attachments",
+  "chat.input_label": "Chat message",
+  "chat.attach_label": "Attach file",
+  "chat.attach_hint": "Attach text, code, PDF, image or video. Drop or paste with Ctrl+V.",
+  "chat.audio_unsupported": "No available audio backend supports this mode.",
+  "chat.stopping": "Stopping…",
   "chat.internet_toggle": "Internet",
   "chat.internet_on": "Internet access: ON",
   "chat.internet_off": "Internet access: OFF",
@@ -1286,6 +1314,34 @@ const PL = {
   "notifications.enabled_toast": "Powiadomienia włączone",
   "notifications.disabled_toast": "Powiadomienia wyciszone",
   "notifications.test_toast": "Przetestowano dźwięk powiadomienia",
+  "chat.preview": "Oszacuj szkic na serwerze",
+  "chat.preview_export": "Eksportuj ID kontekstu",
+  "chat.preview_result": "~{used}/{limit} tok · system ~{system} · szkic ~{draft} · wiadomości {messages} · odwołania do artefaktów {artifacts}. Tylko tekst, przed użyciem narzędzi.",
+  "chat.preview_compacted": "Historia skompaktowana.",
+  "chat.preview_long": "Podziel wiadomość lub zwiększ kontekst.",
+  "chat.ollama_device": "Urządzeniem zarządza Ollama",
+  "chat.canvas_error": "Przetwarzanie multimediów jest niedostępne w tej przeglądarce.",
+  "chat.gpu_queue": "W kolejce do GPU",
+  "chat.thinking_label": "Myślenie",
+  "chat.thinking_on": "Włączono myślenie",
+  "chat.thinking_off": "Wyłączono myślenie",
+  "chat.turn": "Tura",
+  "chat.stop_continue": "Zatrzymaj z opcją kontynuacji",
+  "chat.continue_segment": "Kontynuuj",
+  "chat.stopped": "Zatrzymano",
+  "chat.continuation_instruction": "Kontynuuj poprzednią odpowiedź od miejsca przerwania, bez powtarzania treści.",
+  "chat.ready_notice": "Odpowiedź gotowa",
+  "chat.failure_notice": "Błąd generowania",
+  "chat.message_exported": "Wyeksportowano wiadomość",
+  "chat.message_deleted": "Usunięto wiadomość",
+  "chat.token_estimate": "Szacowana liczba tokenów wyjściowych",
+  "chat.search_title": "Wyszukiwanie w internecie (DuckDuckGo i pobieranie stron)",
+  "chat.files_label": "Załączone pliki",
+  "chat.input_label": "Wiadomość czatu",
+  "chat.attach_label": "Załącz plik",
+  "chat.attach_hint": "Załącz tekst, kod, PDF, obraz lub wideo. Przeciągnij albo wklej przez Ctrl+V.",
+  "chat.audio_unsupported": "Żaden dostępny silnik audio nie obsługuje tego trybu.",
+  "chat.stopping": "Zatrzymywanie…",
   "chat.internet_toggle": "Internet",
   "chat.internet_on": "Dostęp do internetu: WŁ",
   "chat.internet_off": "Dostęp do internetu: WYŁ",
@@ -1345,9 +1401,11 @@ const PL = {
 export class I18n {
   constructor() {
     this.locale = "en-US";
+    /** @type {Record<string, string>} */
     this.messages = { ...EN };
   }
 
+  /** @param {string} locale @param {Record<string, string>} [catalog] */
   apply(locale, catalog = {}) {
     this.locale = locale || "en-US";
     const base = this.locale.startsWith("pl") ? PL : EN;
@@ -1366,6 +1424,10 @@ export class I18n {
         el.setAttribute("placeholder", this.messages[key]);
       }
     }
+    for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+      const key = el.getAttribute("data-i18n-aria");
+      if (key) el.setAttribute("aria-label", this.t(key));
+    }
     for (const el of document.querySelectorAll("[data-i18n-title]")) {
       const key = el.getAttribute("data-i18n-title");
       if (key && this.messages[key]) {
@@ -1374,8 +1436,9 @@ export class I18n {
     }
   }
 
+  /** @param {string} key @param {Record<string, unknown> | null} [vars] */
   t(key, vars = null) {
-    let text = this.messages[key] || EN[key] || key;
+    let text = this.messages[key] || key;
     if (vars && typeof vars === "object") {
       for (const [k, v] of Object.entries(vars)) {
         text = text.replaceAll(`{${k}}`, String(v));

@@ -41,10 +41,26 @@ class LocalOmniRepository(
             CopyOnWriteArrayList(),
         val seq: AtomicLong = AtomicLong(0),
         val done: CompletableFuture<Generation> = CompletableFuture(),
+        @Volatile var cancelRequested: Boolean = false,
     )
 
     private val executor = Executors.newSingleThreadExecutor()
     private val jobs = ConcurrentHashMap<String, ActiveJob>()
+    private val jobLock = Any()
+    private var running: ActiveJob? = null
+    private val recent = ArrayDeque<String>()
+
+    private fun finish(active: ActiveJob, result: Generation) {
+        val terminal = publish(active, result)
+        synchronized(jobLock) {
+            if (running === active) running = null
+            active.done.complete(terminal)
+            active.listeners.clear()
+            recent.addLast(terminal.id)
+            while (recent.size > 16) jobs.remove(recent.removeFirst())
+        }
+    }
+
     private val verifiedModels = ConcurrentHashMap.newKeySet<String>()
     private val unsupportedModels = ConcurrentHashMap.newKeySet<String>()
     private val mutableImportProgress = MutableStateFlow<Pair<Float, String>?>(null)
@@ -157,8 +173,8 @@ class LocalOmniRepository(
             if (!modelFile.isFile) throw ApiFailure("model_not_found")
             if (!model.hasTokenizer) throw ApiFailure("missing_tokenizer")
 
-            val historyBefore = conversationsStore.messages(id)
-            val last = historyBefore.lastOrNull()
+            val history = conversationsStore.messages(id).toMutableList()
+            val last = history.lastOrNull()
             // Do not duplicate an identical pending/failed user message on retry.
             if (last == null || last.role != "user" || last.content != payload.content) {
                 val userMsg =
@@ -169,6 +185,7 @@ class LocalOmniRepository(
                         status = "completed",
                     )
                 conversationsStore.appendMessage(id, userMsg)
+                history.add(userMsg)
             }
 
             val params = payload.parameters ?: conversationsStore.get(id)?.parameters ?: Parameters()
@@ -176,7 +193,6 @@ class LocalOmniRepository(
                 model.contextLength?.let { modelMax ->
                     if (params.context > modelMax) params.copy(context = modelMax) else params
                 } ?: params
-            val history = conversationsStore.messages(id)
             val promptMessages = buildList {
                 if (clampedParams.systemPrompt.isNotBlank()) {
                     add("system" to clampedParams.systemPrompt.trim())
@@ -200,6 +216,10 @@ class LocalOmniRepository(
             jobs[jobId] = active
 
             executor.execute {
+                synchronized(jobLock) {
+                    if (active.done.isDone) return@execute
+                    running = active
+                }
                 try {
                     val result =
                         engine.streamChat(
@@ -208,6 +228,9 @@ class LocalOmniRepository(
                             modelFile = modelFile,
                             messages = promptMessages,
                             parameters = clampedParams,
+                            onStart = {
+                                if (active.cancelRequested) throw ApiFailure("cancelled")
+                            },
                             onState = { nextState ->
                                 publish(active, active.generation.copy(state = nextState))
                             },
@@ -256,8 +279,7 @@ class LocalOmniRepository(
                             generationId = jobId,
                         ),
                     )
-                    val terminal = publish(active, completed)
-                    active.done.complete(terminal)
+                    finish(active, completed)
                 } catch (e: Exception) {
                     val code = (e as? ApiFailure)?.code ?: "model_load_failed"
                     if (code in setOf("unsupported_architecture", "unsupported_quantization", "missing_tokenizer")) {
@@ -303,23 +325,27 @@ class LocalOmniRepository(
                                 errorCode = code,
                             )
                         }
-                    if (state == "cancelled" && (partial.isNotBlank() || partialReasoning.isNotBlank())) {
-                        conversationsStore.appendMessage(
-                            id,
-                            Message(
-                                id = UUID.randomUUID().toString().replace("-", ""),
-                                role = "assistant",
-                                content = partial,
-                                modelName = model.name,
-                                reasoningContent = partialReasoning,
-                                statistics = terminalBase.statistics(),
-                                status = "cancelled",
-                                generationId = jobId,
-                            ),
-                        )
+                    try {
+                        if (state == "cancelled" && (partial.isNotBlank() || partialReasoning.isNotBlank())) {
+                            conversationsStore.appendMessage(
+                                id,
+                                Message(
+                                    id = UUID.randomUUID().toString().replace("-", ""),
+                                    role = "assistant",
+                                    content = partial,
+                                    modelName = model.name,
+                                    reasoningContent = partialReasoning,
+                                    statistics = terminalBase.statistics(),
+                                    status = "cancelled",
+                                    generationId = jobId,
+                                ),
+                            )
+                        }
+                    } catch (_: Exception) {
+                        finish(active, terminalBase.copy(state = "failed", errorCode = "history_save_failed"))
+                        return@execute
                     }
-                    val terminal = publish(active, terminalBase)
-                    active.done.complete(terminal)
+                    finish(active, terminalBase)
                 }
             }
             initial
@@ -331,15 +357,17 @@ class LocalOmniRepository(
     override suspend fun cancel(id: String): Generation =
         withContext(io) {
             val active = jobs[id] ?: throw ApiFailure("not_found")
-            engine.cancelGeneration()
-            runCatching { active.done.get(2, TimeUnit.SECONDS) }.getOrElse {
-                val cancelled = publish(
-                    active,
-                    active.generation.copy(state = "cancelled", finishReason = "cancelled"),
-                )
-                active.done.complete(cancelled)
-                cancelled
+            synchronized(jobLock) {
+                if (active.done.isDone || active.generation.terminal) return@withContext active.generation
+                if (running !== active) {
+                    finish(active, active.generation.copy(state = "cancelled", finishReason = "cancelled"))
+                    return@withContext active.generation
+                }
+                active.cancelRequested = true
+                engine.cancelGeneration()
             }
+            // Only the worker can confirm that inference and the history write are finished.
+            runCatching { active.done.get(2, TimeUnit.SECONDS) }.getOrElse { active.generation }
         }
 
     override suspend fun load(id: String, parameters: Parameters): Unit =
@@ -437,7 +465,9 @@ class LocalOmniRepository(
             return StreamHandle {}
         }
         val pair = snapshot to failure
-        active.listeners.add(pair)
+        synchronized(jobLock) {
+            if (!active.done.isDone) active.listeners.add(pair)
+        }
         snapshot(active.generation)
         return StreamHandle { active.listeners.remove(pair) }
     }
@@ -449,12 +479,13 @@ class LocalOmniRepository(
     override fun close() {
         engine.close()
         executor.shutdownNow()
+        jobs.clear()
     }
 
     private fun publish(active: ActiveJob, next: Generation): Generation {
         val numbered = next.copy(sequence = active.seq.incrementAndGet())
         active.generation = numbered
-        active.listeners.forEach { (cb, _) -> cb(numbered) }
+        active.listeners.forEach { (cb, _) -> runCatching { cb(numbered) } }
         return numbered
     }
 

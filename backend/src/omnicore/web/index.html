@@ -208,6 +208,7 @@
                   <div id="drawer-instructions-section" class="drawer-instructions-section">
                     <div class="field-row-between drawer-instructions-header">
                       <span class="section-kicker" data-i18n="chat.instructions_btn">Instrukcje niestandardowe</span>
+                      <span id="instructions-active-dot" aria-hidden="true" hidden>●</span>
                       <span id="instructions-token-badge" class="mono-pill" title="Estimated system prompt tokens">~0 tok</span>
                     </div>
                     <div class="drawer-instructions-controls">
@@ -406,6 +407,15 @@
                       </div>
                     </div>
 
+                    <div class="form-grid-2 runtime-tuning-grid">
+                      <label class="runtime-label" for="rt-top-p">Top P
+                        <input id="rt-top-p" class="input input-xs" type="number" min="0.05" max="1" step="0.01" value="0.90" />
+                      </label>
+                      <label class="runtime-label" for="rt-min-p">Min P
+                        <input id="rt-min-p" class="input input-xs" type="number" min="0" max="1" step="0.01" value="0.05" />
+                      </label>
+                    </div>
+
                     <!-- Repeat Penalty & CPU Threads (local llama-server tuning) -->
                     <div class="form-grid-2 runtime-tuning-grid">
                       <div class="runtime-slider-group">
@@ -454,7 +464,7 @@
                   <button type="button" class="agent-access-pill" data-access-mode="full_access" aria-pressed="false" title="Autonomiczny zapis i nadpisywanie wewnątrz udostępnionych katalogów (katalogi systemowe zawsze chronione)" data-i18n="agents.access_full">Pełny dostęp</button>
                 </div>
               </div>
-              <div id="chat-attachments-strip" class="composer-attachments-strip" hidden role="list" aria-label="Załączone pliki"></div>
+              <div id="chat-attachments-strip" class="composer-attachments-strip" hidden role="list" data-i18n-aria="chat.files_label" aria-label="Attachments"></div>
               <div class="chat-composer-inner">
                 <input
                   id="chat-file-input"
@@ -467,16 +477,16 @@
                   id="btn-attach-file"
                   class="composer-pill composer-inline-pill composer-attach-btn"
                   type="button"
-                  title="Załącz plik (tekst, kod, PDF, obraz lub wideo) — przeciągnij lub wklej Ctrl+V"
-                  aria-label="Załącz plik"
+                  data-i18n-title="chat.attach_hint" title="Attach file"
+                  data-i18n-aria="chat.attach_label" aria-label="Attach file"
                 >
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                 </button>
-                <button id="btn-thinking-toggle" class="composer-pill composer-inline-pill" type="button" aria-pressed="false" title="Toggle model reasoning / thinking mode">
+                <button id="btn-thinking-toggle" class="composer-pill composer-inline-pill" type="button" aria-pressed="false" data-i18n-title="chat.thinking_label" title="Thinking">
                   <span class="composer-pill-dot"></span>
-                  <span>Myślenie</span>
+                  <span data-i18n="chat.thinking_label">Thinking</span>
                 </button>
-                <button id="btn-internet-toggle" class="composer-pill composer-inline-pill composer-internet-pill" type="button" aria-pressed="false" title="Włącz wyszukiwanie w internecie (DuckDuckGo + pobieranie stron)">
+                <button id="btn-internet-toggle" class="composer-pill composer-inline-pill composer-internet-pill" type="button" aria-pressed="false" data-i18n-title="chat.search_title" title="Search the web">
                   <svg class="composer-pill-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
                   <span data-i18n="chat.internet_toggle">Internet</span>
                 </button>
@@ -486,7 +496,7 @@
                   rows="1"
                   data-i18n-placeholder="chat.placeholder"
                   placeholder="Message OmniCore… (Enter to send, Shift+Enter for newline)"
-                  aria-label="Chat message"
+                  data-i18n-aria="chat.input_label" aria-label="Chat message"
                 ></textarea>
                 <div class="ctx-ring-anchor">
                   <button id="ctx-ring-btn" class="ctx-ring-btn ctx-ring-btn-compact" type="button" aria-expanded="false" aria-controls="ctx-ring-popover" title="Context window usage">
@@ -503,6 +513,9 @@
                     </div>
                     <div class="ctx-pop-bar"><div id="ctx-pop-bar-fill" class="ctx-pop-bar-fill"></div></div>
                     <div id="ctx-pop-rem" class="ctx-pop-rem">8.19K remaining</div>
+                    <button id="ctx-preview" type="button" class="btn btn-xs btn-ghost" data-i18n="chat.preview">Preview draft</button>
+                    <output id="ctx-preview-output" aria-live="polite"></output>
+                    <button id="ctx-preview-export" type="button" class="btn btn-xs btn-ghost" data-i18n="chat.preview_export" hidden>Export IDs</button>
                     <div class="ctx-pop-section">THIS TURN · KV CACHE</div>
                     <div class="ctx-pop-rows">
                       <div class="ctx-pop-row"><span>Prompt</span><span id="ctx-pop-prompt" class="mono-tag">0 tok</span></div>
@@ -514,7 +527,7 @@
                   </div>
                 </div>
                 <div class="composer-actions">
-                  <button id="btn-chat-pause" class="btn composer-pause-btn" type="button" hidden data-mode="pause">Wstrzymaj</button>
+                  <button id="btn-chat-pause" class="btn composer-pause-btn" type="button" hidden data-mode="pause">Stop &amp; continue</button>
                   <button id="btn-chat-cancel" class="btn btn-danger composer-send-btn" type="button" hidden data-i18n="chat.stop">Stop</button>
                   <button id="btn-chat-send" class="btn btn-primary composer-send-btn" type="submit" data-i18n="chat.send">Send</button>
                 </div>
@@ -1428,6 +1441,7 @@
                   <h2 data-i18n="settings.shortcuts_title">Keyboard Shortcuts (Customizable)</h2>
                   <p class="muted-text" data-i18n="settings.shortcuts_desc">Click any key binding to record a new shortcut (Ctrl/Alt/Shift + key or F1–F12). Press Esc to cancel. Typing inside inputs and AltGr diacritics are never hijacked.</p>
                 </div>
+                <button id="btn-shortcuts-help" class="btn btn-sm btn-ghost" type="button" data-i18n="settings.shortcut_open_help">Open shortcuts</button>
                 <button id="btn-shortcuts-reset" class="btn btn-sm btn-ghost" type="button" data-i18n="settings.shortcuts_reset">Reset to Defaults</button>
               </div>
               <div id="shortcuts-editor-list" class="shortcuts-list shortcuts-grid-2"></div>

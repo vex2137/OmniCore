@@ -1,5 +1,22 @@
 # OmniCore — PROGRESS
 
+## Weryfikacja sprzętowa 1.4.0 — 2026-12-20
+
+Sprawdzono lokalny Gemma-4-E4B-It z pliku UD-Q4_K_XL przez API OmniCore i
+systemowy llama-server 1.2.0-dev, commit silnika 7b923e6. Host miał RTX 4060
+8188 MiB VRAM. Konfiguracja obejmowała CUDA0, 20 żądanych warstw GPU,
+kontekst 2048 i limity odpowiedzi 48, 128 oraz 48 tokenów.
+
+- Pierwsza generacja zakończyła się po 99,243 s. Otrzymano 18 różnych stanów treści przez SSE. Silnik zgłosił 81 tokenów wejścia i 48 wyjścia, 25,91 tok/s, TTFT 45,322 s i ładowanie 52,062 s.
+- Kolejną odpowiedź przerwano po otrzymaniu 25 znaków. Potwierdzenie anulowania trwało 0,027 s. Statystyki tokenów pozostały puste przy braku końcowego usage.
+- Kontynuacja zakończyła się po 3,858 s. Silnik zgłosił 184 tokeny wejścia i 48 wyjścia, 22,41 tok/s oraz TTFT 1,431 s. Historia zachowała powiązanie continuation_of i końcową liczbę tokenów.
+- Liczniki ukończonych zadań porównano z rzeczywistymi danymi usage adaptera. Próbkowanie co 250 ms dało maksymalnie 1850 MiB VRAM procesu i 5378,5 MiB jego RSS. Cały GPU osiągnął 4223 MiB i 100% aktywności, przy równolegle działającym pulpicie. Po unload potwierdzono zakończenie silnika, a GPU raportował 2325 MiB.
+
+Próba korzystała z osobnej tymczasowej bazy i istniejących wag. Wyniki dotyczą
+jednej konfiguracji Linux/CUDA. Inferencja CPU-only, Android/Vulkan, pozostałe
+modele i modalności pozostają poza tą weryfikacją. Zakres zmian ograniczono
+do zapisu wyników.
+
 ## Alpha.3 — stabilizacja w toku
 
 Audyt: czysty lokalny i zdalny main `b1c9a520441c2a785daad32e8b8a4591c3f28bce`,

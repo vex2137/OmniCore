@@ -448,6 +448,7 @@ class CompactionResult:
     summary_upto_message_id: str | None = None
     summary_message_count: int = 0
     summary_updated: bool = False
+    included_ids: tuple[str, ...] = ()
 
 
 def estimate_prompt_tokens(messages: list) -> int:
@@ -800,7 +801,7 @@ def auto_compact_conversation_messages(
         ``<= COMPACTION_TARGET_RATIO`` (35%) and returns ``summary_updated=True`` so callers
         persist ``summary_upto_message_id``.
       * Hard ceiling: progressively compacts older tail turns down to the last 2 messages so
-        generation never hits a context overflow error.
+        the caller can check the final estimate without truncating the latest user request.
     """
     effective_limit = max(512, int(context_limit or 8192))
     effective_output_reserve = (
@@ -866,6 +867,7 @@ def auto_compact_conversation_messages(
         after_pct = round((after_tokens / effective_limit) * 100)
         return CompactionResult(
             messages=final_messages,
+            included_ids=tuple(key for key, _ in working_entries),
             compacted=False,
             stage=0,
             before_tokens=before_tokens,
@@ -897,6 +899,7 @@ def auto_compact_conversation_messages(
         after_pct = round(stage1_ratio * 100)
         return CompactionResult(
             messages=stage1_messages,
+            included_ids=tuple(key for key, _ in stage1_entries),
             compacted=stage1_tokens < before_tokens,
             stage=1 if stage1_tokens < before_tokens else 0,
             before_tokens=before_tokens,
@@ -1017,6 +1020,7 @@ def auto_compact_conversation_messages(
     did_compact = candidate_tokens < before_tokens or summary_updated
     return CompactionResult(
         messages=candidate_messages,
+        included_ids=tuple(key for key, _ in tail_entries),
         compacted=did_compact,
         stage=2 if did_compact else 0,
         before_tokens=before_tokens,

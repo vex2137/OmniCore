@@ -207,6 +207,12 @@ class StableDiffusionEngine:
                 continue
             try:
                 help_text = await self._run_help(path)
+                # A server-only binary cannot handle the one-shot argv contract.
+                if mode == "server" and not (
+                    "--steps" in help_text
+                    and re.search(r"(?<!\S)(?:-o|--output)(?=[\s,=]|$)", help_text)
+                ):
+                    raise ImageError("image_cli_unsupported", 422)
                 ver_match = _VERSION_RE.search(help_text)
                 version = ver_match.group(1) if ver_match else "stable-diffusion.cpp"
                 # Heuristic for CUDA build: binary path mentions cuda or NVIDIA driver present
@@ -343,7 +349,6 @@ class StableDiffusionEngine:
             stop_monitor = asyncio.Event()
             monitor_task: asyncio.Task | None = None
 
-            self.loaded_model = model.name
             process = await asyncio.create_subprocess_exec(
                 *self._guarded_command(self.executable, *args),
                 stdout=asyncio.subprocess.PIPE,
@@ -352,6 +357,7 @@ class StableDiffusionEngine:
                 start_new_session=True,
             )
             self.process = process
+            self.loaded_model = model.name
 
             async def _monitor_vram() -> None:
                 nonlocal peak_vram
@@ -465,6 +471,7 @@ class StableDiffusionEngine:
                     await asyncio.gather(monitor_task, return_exceptions=True)
                 if self.process is process:
                     self.process = None
+                    self.loaded_model = None
 
     async def _terminate_process(self, process: asyncio.subprocess.Process | None) -> None:
         if process is None or process.returncode is not None:

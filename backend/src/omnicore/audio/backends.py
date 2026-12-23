@@ -333,7 +333,7 @@ def collect_work_dir_audio(work_dir: Path, preferred: Path | None = None) -> Pat
 
 
 def _modes_for_runner(runner: AudioRunnerKind) -> tuple[AudioMode, ...]:
-    if runner in {"piper", "kokoro"}:
+    if runner in {"piper", "kokoro", "bark"}:
         return ("tts",)
     if runner == "musicgen":
         return ("music", "sfx")
@@ -500,6 +500,7 @@ class LocalSubprocessAudioBackend:
         modes: tuple[AudioMode, ...] = (
             ("tts", "sfx", "music") if self.command_template else _modes_for_runner(detected_runner)
         )
+        self.detected_runner = detected_runner
         self.supported_modes = modes
         self.uses_local_gpu = detected_runner != "piper"
 
@@ -519,6 +520,9 @@ class LocalSubprocessAudioBackend:
             uses_local_gpu=self.uses_local_gpu,
             available=True,
             supported_modes=list(modes),
+            modes_source="configuration"
+            if self.command_template or self.runner != "auto"
+            else "runner",
             version=version,
             runner=detected_runner,
             executable=str(exe),
@@ -749,7 +753,11 @@ class LocalSubprocessAudioBackend:
 
         effective_runner = ctx.runner or self.runner
         if effective_runner == "auto":
-            effective_runner = detect_audio_runner(exe)
+            effective_runner = getattr(self, "detected_runner", None) or detect_audio_runner(exe)
+        if not self.command_template and ctx.parameters.mode not in _modes_for_runner(
+            effective_runner
+        ):
+            raise AudioError("audio_mode_unsupported", 422)
 
         model_arg = self._validate_model_path(ctx.model_id)
         args, target_output, stdin_payload = self.build_cli_args(
@@ -1109,6 +1117,7 @@ class ExternalHttpAudioBackend:
         error_code: str | None = None
         error_detail: str | None = None
         last_status: int | None = None
+        advertised_modes: list[str] | None = None
         try:
             await asyncio.to_thread(
                 validate_external_audio_url,
@@ -1125,6 +1134,9 @@ class ExternalHttpAudioBackend:
                         with suppress(ValueError):
                             payload = resp.json()
                             if isinstance(payload, dict):
+                                declared = payload.get("supported_modes")
+                                if isinstance(declared, list):
+                                    advertised_modes = [m for m in declared if isinstance(m, str)]
                                 if payload.get("version"):
                                     version = str(payload["version"])
                                 dev = payload.get("active_device") or payload.get("device")
@@ -1177,7 +1189,12 @@ class ExternalHttpAudioBackend:
             error_code = "audio_engine_unavailable"
             error_detail = f"HTTP error contacting {self.endpoint_url}: {exc.__class__.__name__}"
 
-        modes: list[AudioMode] = ["tts"] if self.api_style == "openai" else ["tts", "sfx", "music"]
+        speech_only = self.api_style == "openai" or (
+            self.api_style == "auto" and self.endpoint_url.endswith("/audio/speech")
+        )
+        modes: list[AudioMode] = ["tts"] if speech_only else ["tts", "sfx", "music"]
+        if advertised_modes is not None:
+            modes = [m for m in modes if m in advertised_modes]
         info = BackendInfo(
             id=self.id,
             version=version,
@@ -1190,6 +1207,7 @@ class ExternalHttpAudioBackend:
             uses_local_gpu=False,
             available=available,
             supported_modes=modes,
+            modes_source="health" if advertised_modes is not None else "protocol",
             version=version,
             endpoint=self.endpoint_url,
             api_style=self.api_style,
@@ -1269,6 +1287,11 @@ class ExternalHttpAudioBackend:
         started = time.monotonic()
         params = ctx.parameters
         openai_mode = self._use_openai_style(params.mode)
+        if params.mode != "tts" and (
+            openai_mode
+            or (self.api_style == "auto" and self.endpoint_url.endswith("/audio/speech"))
+        ):
+            raise AudioError("audio_mode_unsupported", 422)
 
         effective_style = params.style or params.style_tags
         if openai_mode:
@@ -1590,6 +1613,8 @@ class AudioBackendRegistry:
                     503,
                     detail=status.error_detail,
                 )
+            if mode is not None and mode not in status.supported_modes:
+                raise AudioError("audio_mode_unsupported", 422)
             return backend
         first_available: AudioBackend | None = None
         for backend in self._backends.values():
@@ -1601,7 +1626,7 @@ class AudioBackendRegistry:
             if mode is None or mode in status.supported_modes:
                 return backend
         if first_available is not None:
-            return first_available
+            raise AudioError("audio_mode_unsupported", 422)
         raise AudioError("audio_engine_unavailable", 503)
 
     async def unload_local(self) -> list[int]:

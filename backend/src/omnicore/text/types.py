@@ -76,6 +76,7 @@ class TextMessage(WireModel):
 
 
 class GenerationStatistics(WireModel):
+    queue_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     execution_provider: str | None = None
     execution_model: str | None = None
     gpu_offloaded_layers: int | None = Field(default=None, ge=0)
@@ -86,6 +87,7 @@ class GenerationStatistics(WireModel):
     fallback_reason: str | None = Field(default=None, max_length=80, pattern=r"^[a-zA-Z0-9_.-]+$")
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
+    output_tokens_source: Literal["engine", "estimate"] | None = None
     total_tokens: int | None = Field(default=None, ge=0)
     last_turn_input_tokens: int | None = Field(default=None, ge=0)
     last_turn_output_tokens: int | None = Field(default=None, ge=0)

@@ -21,8 +21,20 @@ jobs:
       - run: uv sync --frozen
       - run: uv run --frozen ruff check .
       - run: uv run --frozen ruff format --check .
-      - run: node --check backend/src/omnicore/web/app.js backend/src/omnicore/web/api.js backend/src/omnicore/web/i18n.js
-      - run: bash -n scripts/*.sh
+      - name: Validate every browser and shell script
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in backend/src/omnicore/web/*.js; do
+            echo "Checking $file"
+            node --check "$file"
+          done
+          for file in scripts/*.sh packaging/linux/*.sh; do
+            echo "Checking $file"
+            bash -n "$file"
+          done
+          sh -n packaging/linux/AppRun
+          sh -n apps/android/gradlew
       - run: uv run --frozen python scripts/export_contracts.py --check
       - run: uv run --frozen pytest
       - run: uv build

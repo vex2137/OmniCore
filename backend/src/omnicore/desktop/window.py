@@ -245,6 +245,13 @@ class MainWindow(QMainWindow):
         session.failed.connect(self.show_error)
         session.log.connect(self.log_event)
         session.stopped.connect(self._stopped)
+        self._stream_retry = QTimer(self)
+        self._stream_retry.setSingleShot(True)
+        self._stream_retry.timeout.connect(self._recover_stream)
+        self._stream_retry_job = None
+        self._retry_delay = 350
+        self._downloads_pending = False
+        self._download_locale = None
         self._poll = QTimer(self)
         self._poll.setInterval(1500)
         self._poll.timeout.connect(self.refresh_downloads)
@@ -2409,6 +2416,7 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         self.is_connected = True
+        self._downloads_pending = False
         self._connection_key = "connected"
         self.welcome_import.setEnabled(True)
         self.pages.setEnabled(True)
@@ -3702,6 +3710,8 @@ class MainWindow(QMainWindow):
             and record["sequence"] < self.last_job["sequence"]
         ):
             return
+        if not self.last_job or record["sequence"] > self.last_job.get("sequence", -1):
+            self._retry_delay = 350
         self.last_job = record
         state = record["state"]
         speed = record.get("tokens_per_second")
@@ -3754,6 +3764,8 @@ class MainWindow(QMainWindow):
                 self.show_error(err_code, component="chat_generation", target=err_target)
 
     def _generation_idle(self):
+        self._stream_retry.stop()
+        self._retry_delay = 350
         self.send_button.setEnabled(True)
         if not getattr(getattr(self, "agent_panel", None), "active", None):
             self.stop_button.setEnabled(False)
@@ -3765,20 +3777,34 @@ class MainWindow(QMainWindow):
         self._render_model_context()
 
     def stream_closed(self):
-        if self.active_job:
-            job = self.active_job
-            self.api.request("GET", TEXT + f"/generations/{job}", success=self.generation_snapshot)
-            # Disconnect cancellation is durable but may finish just after the last GET.
-            QTimer.singleShot(
-                350,
-                lambda: (
-                    self.api.request(
-                        "GET", TEXT + f"/generations/{job}", success=self.generation_snapshot
-                    )
-                    if self.active_job == job
-                    else None
-                ),
-            )
+        if self.active_job and not self._closing:
+            self._stream_retry_job = self.active_job
+            self._stream_retry.start(self._retry_delay)
+            self._retry_delay = min(8000, self._retry_delay * 2)
+
+    def _recover_stream(self):
+        job = self._stream_retry_job
+        if not job or self._closing or self.active_job != job:
+            return
+
+        def received(record):
+            if self._closing or self.active_job != job:
+                return
+            self.generation_snapshot(record)
+            if self.active_job == job:
+                self.api.watch(job)
+
+        def failed(code):
+            if self._closing or self.active_job != job:
+                return
+            if code in {"not_found", "generation_not_found", "unauthorized"}:
+                self.active_job = None
+                self._generation_idle()
+                self.show_error(code)
+            else:
+                self.stream_closed()
+
+        self.api.request("GET", TEXT + f"/generations/{job}", success=received, failure=failed)
 
     def stop_generation(self):
         if self.agent_panel.active:
@@ -4074,9 +4100,25 @@ class MainWindow(QMainWindow):
                 self.refresh_conversations()
                 self.send_message()
 
-            self.api.request(
-                "POST", TEXT + "/conversations/import", document, success=imported, failure=failed
-            )
+            if document.get("artifacts") and last_user:
+                # The backend applies the same revision cutoff as a manual branch.
+                self.api.request(
+                    "POST",
+                    TEXT + f"/conversations/{source}/branch",
+                    {"up_to_message_id": messages[last_user - 1]["id"], "title": document["title"]},
+                    success=imported,
+                    failure=failed,
+                )
+            else:
+                if not last_user:
+                    document.pop("artifacts", None)
+                self.api.request(
+                    "POST",
+                    TEXT + "/conversations/import",
+                    document,
+                    success=imported,
+                    failure=failed,
+                )
 
         self.api.request(
             "GET", TEXT + f"/conversations/{source}/export", success=exported, failure=failed
@@ -4676,10 +4718,22 @@ class MainWindow(QMainWindow):
             self.download_list.setCurrentIndex(row)
 
     def refresh_downloads(self):
-        if not self.is_connected or self._closing:
+        if not self.is_connected or self._closing or self._downloads_pending:
             return
+        self._downloads_pending = True
+
+        def failed(code):
+            self._downloads_pending = False
+            self._poll.setInterval(15000)
+            self.show_error(code)
 
         def received(records):
+            self._downloads_pending = False
+            active = any(item["state"] in {"queued", "running"} for item in records)
+            self._poll.setInterval(1500 if active else 15000)
+            if records == self.downloads and self._download_locale == self.config.locale:
+                return
+            self._download_locale = self.config.locale
             current = self.download_list.currentData()
             self.downloads = records
             self.download_list.blockSignals(True)
@@ -4708,7 +4762,7 @@ class MainWindow(QMainWindow):
                 self.transfers_queue.blockSignals(False)
             self._show_download_progress()
 
-        self.api.request("GET", TEXT + "/downloads", success=received)
+        self.api.request("GET", TEXT + "/downloads", success=received, failure=failed)
 
     def _show_download_progress(self, *_):
         record = self.selected_download()
@@ -5107,6 +5161,7 @@ class MainWindow(QMainWindow):
             return
         self._closing = True
         self._poll.stop()
+        self._stream_retry.stop()
         self.agent_panel.timer.stop()
         self.pages.setEnabled(False)
         self._connection_key = "closing"

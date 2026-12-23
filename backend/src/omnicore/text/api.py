@@ -45,6 +45,8 @@ from omnicore.text.engines import LlamaEngine, LlamaServerEngine, OllamaEngine, 
 from omnicore.text.files import FilePolicy
 from omnicore.text.generation import (
     TERMINAL,
+    ContextPreview,
+    ContextPreviewRequest,
     GenerationManager,
     GenerationRecord,
     GenerationRequest,
@@ -1218,12 +1220,16 @@ def routes(service: TextService):
         return service.history.create(body.title, body.model_id, parameters)
 
     @router.get("/conversations", response_model=list[Conversation])
-    def conversations(query: str = Query(default="", max_length=256)):
-        return service.history.list(query)
+    def conversations(
+        query: str = Query(default="", max_length=256),
+        offset: int = Query(default=0, ge=0),
+        limit: int | None = Query(default=None, ge=1, le=1000),
+    ):
+        return service.history.list(query, offset=offset, limit=limit)
 
     @router.get("/conversations/export-all", response_model=AllConversationsExport)
-    def export_all_conversations():
-        return service.history.export_all()
+    def export_all_conversations(include_artifacts: bool = True):
+        return service.history.export_all(include_artifacts=include_artifacts)
 
     @router.get("/conversations/{conversation_id}", response_model=Conversation)
     def conversation(conversation_id: str):
@@ -1325,8 +1331,12 @@ def routes(service: TextService):
         )
 
     @router.get("/conversations/{conversation_id}/export", response_model=ConversationExport)
-    def export_conversation(conversation_id: str):
-        return service.history.export(conversation_id)
+    def export_conversation(conversation_id: str, include_artifacts: bool = True):
+        return service.history.export(conversation_id, include_artifacts=include_artifacts)
+
+    @router.post("/conversations/{conversation_id}/context-preview", response_model=ContextPreview)
+    def preview_context(conversation_id: str, body: ContextPreviewRequest):
+        return service.generations.preview(conversation_id, body)
 
     @router.post(
         "/conversations/{conversation_id}/generations",
@@ -1346,7 +1356,7 @@ def routes(service: TextService):
 
     @router.get("/generations/{job_id}", response_model=GenerationRecord)
     def generation(job_id: str):
-        return service.generations.record(job_id)
+        return service.generations.record(job_id).for_display()
 
     @router.post("/generations/{job_id}/cancel", response_model=GenerationRecord)
     async def cancel(job_id: str):
@@ -1369,7 +1379,9 @@ def routes(service: TextService):
                         previous = record.sequence
                         yield (
                             "data: "
-                            + json.dumps(record.model_dump(mode="json"), ensure_ascii=False)
+                            + json.dumps(
+                                record.for_display().model_dump(mode="json"), ensure_ascii=False
+                            )
                             + "\n\n"
                         )
                     if record.state in TERMINAL:

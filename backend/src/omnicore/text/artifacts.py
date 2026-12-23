@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from omnicore.database import Database
 from omnicore.schemas import WireModel
@@ -310,6 +310,32 @@ class ArtifactVersionRecord(WireModel):
     removed_lines: int = Field(default=0, ge=0)
     summary: str = Field(default="", max_length=256)
     created_at: str
+
+
+class ArchivedArtifact(WireModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+    filename: str = Field(min_length=1, max_length=200)
+    language: str = Field(max_length=64)
+    versions: list[ArtifactVersionRecord] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_history(self):
+        if sanitize_artifact_filename(self.filename) != self.filename:
+            raise ValueError("Invalid archive filename")
+        for index, item in enumerate(self.versions, 1):
+            if item.version != index or len(item.content) > MAX_ARTIFACT_CONTENT_CHARS:
+                raise ValueError("Invalid artifact revision")
+            if datetime.fromisoformat(item.created_at).tzinfo is None:
+                raise ValueError("Missing timezone")
+        return self
+
+
+def remap_artifact_markers(content: str, identifiers: dict[str, str]) -> str:
+    def replace(match):
+        old = match["id"]
+        return match[0].replace(f"artifact:{old}|", f"artifact:{identifiers.get(old, old)}|", 1)
+
+    return _ARTIFACT_MARKER_RE.sub(replace, content) if identifiers else content
 
 
 class ArtifactDetail(ArtifactSummary):
@@ -616,6 +642,83 @@ class ArtifactStore:
                 (conversation_id,),
             ).fetchall()
         return [self._row_to_summary(row, include_content=include_content) for row in rows]
+
+    def archive(
+        self, conversation_id: str, *, boundary=None, messages=()
+    ) -> list[ArchivedArtifact]:
+        referenced = {}
+        for msg in messages:
+            for marker in _ARTIFACT_MARKER_RE.finditer(msg.content):
+                key = marker["id"]
+                referenced[key] = max(referenced.get(key, 0), int(marker["version"]))
+        result = []
+        with self.db.connect() as connection:
+            # Text-only installations can predate the optional artifact tables.
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifacts'"
+            ).fetchone():
+                return []
+            connection.execute("BEGIN")
+            for row in connection.execute(
+                "SELECT id, filename, language FROM artifacts WHERE conversation_id=? ORDER BY id",
+                (conversation_id,),
+            ):
+                versions = self._fetch_versions(connection, row["id"])
+                if boundary:
+                    # An assistant message can be created before its final artifact is saved.
+                    versions = [
+                        v
+                        for v in versions
+                        if v.version <= referenced.get(row["id"], 0)
+                        or datetime.fromisoformat(v.created_at) <= boundary
+                    ]
+                if versions:
+                    result.append(ArchivedArtifact(**dict(row), versions=versions))
+        return result
+
+    @staticmethod
+    def restore(connection, conversation_id, artifacts):
+        identifiers = {}
+        for item in artifacts:
+            new_id = f"art_{uuid.uuid4().hex[:12]}"
+            identifiers[item.id] = new_id
+            head = item.versions[-1]
+            connection.execute(
+                "INSERT INTO artifacts(id,conversation_id,filename,language,content,version,"
+                "line_count,added_lines,removed_lines,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    new_id,
+                    conversation_id,
+                    item.filename,
+                    item.language,
+                    head.content,
+                    head.version,
+                    count_lines(head.content),
+                    head.added_lines,
+                    head.removed_lines,
+                    item.versions[0].created_at,
+                    head.created_at,
+                ),
+            )
+            connection.executemany(
+                "INSERT INTO artifact_versions(artifact_id,version,content,line_count,"
+                "added_lines,removed_lines,summary,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        new_id,
+                        v.version,
+                        v.content,
+                        count_lines(v.content),
+                        v.added_lines,
+                        v.removed_lines,
+                        v.summary,
+                        v.created_at,
+                    )
+                    for v in item.versions
+                ],
+            )
+        return identifiers
 
     def get(self, conversation_id: str, identifier: str) -> ArtifactDetail:
         with self.db.connect() as connection:

@@ -1,4 +1,17 @@
-# OmniCore 0.1.0 Alpha — architektura i plan
+# Architektura OmniCore
+
+## Stan prac nad 1.4.0
+
+- Backend obsługuje trwałe zadania tekstu, obrazu, wideo i audio oraz dostarcza aktualizacje przez SSE i WebSocket. Klientami są Web, Linux/Qt i Android. Zakres lokalnego wykonania zależy od klienta, adaptera i zainstalowanego modelu.
+- Czat i agent używają tego samego przygotowania GGUF. Ollama zarządza własnym urządzeniem, a silnik obrazu uruchamia proces CLI dla pojedynczego zadania. Status kolejki VRAM pokazuje operacje czekające na blokadę.
+- PATCH rozmowy łączy przesłane pola z bieżącymi parametrami. Eksport z artefaktami używa formatu 2. Import przyjmuje również format 1, a parametr `include_artifacts=false` udostępnia eksport bez rewizji. Rozgałęzienie kopiuje wersje należące do wybranego punktu historii. Usuwanie rozmowy czyści zależne zadania i klucze w bieżącej bazie. Kopie zapasowe mają własny cykl życia.
+- Szacowany licznik na żywo jest oznaczony jako `estimate`. Nowe statystyki potwierdzone przez silnik mają źródło `engine`. Podgląd kontekstu opisuje szacowany wariant tekstowy przygotowanego promptu.
+
+Aktualne prace i bramki wydania opisują [PROGRESS.md](PROGRESS.md) oraz [ROADMAP.md](ROADMAP.md).
+
+## Archiwum 0.1.0 Alpha
+
+Poniższe decyzje i wyniki dotyczą historycznego etapu Alpha.
 
 Decyzja projektowa: 2026-10-28. Wersja robocza nazwy: OmniCore.
 Bieżący zakres: zachowany fundament, backend Text AI oraz natywny Linux desktop.

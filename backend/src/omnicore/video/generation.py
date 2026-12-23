@@ -15,6 +15,7 @@ from pathlib import Path
 
 from omnicore.config import RuntimeConfig
 from omnicore.events import EventHub
+from omnicore.jobs import start_job
 from omnicore.schemas import ServerEvent
 from omnicore.text.store import timestamp
 from omnicore.video.backends import (
@@ -178,7 +179,7 @@ class VideoGenerationManager:
                 updated_at=now,
             )
             await self._persist(record)
-            self.tasks[record.id] = asyncio.create_task(self._run(record.id, backend, request))
+            start_job(self.tasks, record.id, self._run(record.id, backend, request))
             return record
 
     async def _run(
@@ -248,7 +249,7 @@ class VideoGenerationManager:
             ctx = VideoGenerationContext(
                 job_id=job_id,
                 parameters=record.parameters,
-                resolved_seed=record.resolved_seed or 42,
+                resolved_seed=record.resolved_seed if record.resolved_seed is not None else 42,
                 model_id=request.model_id,
                 runner=request.runner,
             )
@@ -341,7 +342,7 @@ class VideoGenerationManager:
                 duration_seconds=duration,
                 steps=record.parameters.steps,
                 cfg_scale=record.parameters.cfg_scale,
-                seed=record.resolved_seed or 42,
+                seed=record.resolved_seed if record.resolved_seed is not None else 42,
                 device=artifact.device,
                 offload_to_cpu=record.parameters.offload_to_cpu,
                 clip_on_cpu=record.parameters.clip_on_cpu,

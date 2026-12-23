@@ -418,7 +418,8 @@ def test_ffmpeg_missing_failure_and_path_confinement(tmp_path, monkeypatch):
     assert not list(media_dir.glob(".tmp-*"))
 
 
-def test_video_local_job_e2e_sse_gallery_vram_and_telemetry(tmp_path, caplog):
+@pytest.mark.parametrize("seed", [77, 0])
+def test_video_local_job_e2e_sse_gallery_vram_and_telemetry(tmp_path, caplog, seed):
     if discover_ffmpeg() is None:
         pytest.skip("ffmpeg not available in CI environment")
 
@@ -499,7 +500,7 @@ def test_video_local_job_e2e_sse_gallery_vram_and_telemetry(tmp_path, caplog):
                 "fps": 8,
                 "num_frames": 8,
                 "steps": 4,
-                "seed": 77,
+                "seed": seed,
                 "offload_to_cpu": True,
                 "clip_on_cpu": True,
                 "vae_tiling": True,
@@ -509,7 +510,7 @@ def test_video_local_job_e2e_sse_gallery_vram_and_telemetry(tmp_path, caplog):
         job = submit.json()
         assert job["state"] == "queued"
         assert job["backend_id"] == "local-video"
-        assert job["resolved_seed"] == 77
+        assert job["resolved_seed"] == seed
 
         # Stream SSE snapshots until terminal completed state
         snapshots = []
@@ -553,7 +554,7 @@ def test_video_local_job_e2e_sse_gallery_vram_and_telemetry(tmp_path, caplog):
         gallery = client.get("/api/v1/videos/gallery").json()
         assert len(gallery) == 1
         assert gallery[0]["id"] == final["video_id"]
-        assert gallery[0]["seed"] == 77
+        assert gallery[0]["seed"] == seed
 
         mp4_resp = client.get(final["video_url"])
         assert mp4_resp.status_code == 200

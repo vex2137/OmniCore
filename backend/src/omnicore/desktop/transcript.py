@@ -87,7 +87,8 @@ def _format_stat_rows(stats, tr):
     in_tok = stats.get("input_tokens")
     out_tok = stats.get("output_tokens")
     tot_tok = stats.get("total_tokens")
-    if tot_tok is None and isinstance(in_tok, int) and isinstance(out_tok, int):
+    estimated = stats.get("output_tokens_source") == "estimate"
+    if not estimated and tot_tok is None and isinstance(in_tok, int) and isinstance(out_tok, int):
         tot_tok = in_tok + out_tok
 
     if stats.get("execution_model"):
@@ -98,7 +99,8 @@ def _format_stat_rows(stats, tr):
         ("input_tokens", "input_tokens", ""),
         ("output_tokens", "output_tokens", ""),
     ):
-        rows.append((tr(label), fmt_val(stats.get(key), unit)))
+        prefix = "~" if estimated and key == "output_tokens" else ""
+        rows.append((tr(label), prefix + fmt_val(stats.get(key), unit)))
     if stats.get("prompt_processing_seconds") is not None:
         rows.append((tr("stats_prompt_time"), fmt_val(stats.get("prompt_processing_seconds"), "s")))
     rows.append((tr("stats_total_tokens"), fmt_val(tot_tok)))
@@ -421,6 +423,8 @@ class MessageCard(QFrame):
                 icon_lbl.setToolTip(tr(label_key))
                 number = f"{value:.2f}" if isinstance(value, float) else str(value)
                 number = number.replace(".", tr("decimal_separator"))
+                if key == "output_tokens" and stats.get("output_tokens_source") == "estimate":
+                    number = "~" + number
                 val_lbl = QLabel(f"{number} {suffix}")
                 val_lbl.setToolTip(f"{tr(label_key)}\n{details}")
                 val_lbl.setObjectName("messageStats")

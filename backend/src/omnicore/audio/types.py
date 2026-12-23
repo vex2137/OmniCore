@@ -386,6 +386,7 @@ class AudioGenerationRequest(AudioParameters):
 
 
 class AudioBackendStatus(WireModel):
+    modes_source: Literal["runner", "configuration", "health", "protocol"] | None = None
     id: str
     kind: Literal["local", "external"]
     uses_local_gpu: bool

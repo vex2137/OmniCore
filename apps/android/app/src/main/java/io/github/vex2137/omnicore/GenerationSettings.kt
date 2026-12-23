@@ -52,7 +52,7 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel, onSaved: (() -> Unit)? = n
     val trimmedTokens = tokens.trim()
     val parsedMaxTokens =
         when {
-            trimmedTokens.isEmpty() -> null
+            trimmedTokens.isEmpty() -> -1
             else -> trimmedTokens.toIntOrNull() ?: 0
         }
     val parameters =
@@ -63,12 +63,12 @@ fun GenerationSettings(s: UiState, vm: OmniViewModel, onSaved: (() -> Unit)? = n
             context = context.toIntOrNull() ?: 0,
             systemPrompt = prompt,
             thinking = thinking,
-            device = if (llama) device else s.parameters.device,
+            device = if (llama) device else "cpu",
             gpuLayers =
-                if (!llama) s.parameters.gpuLayers
+                if (!llama) 0
                 else if (device == "cpu") 0 else parsedLayers.takeIf { it > 0 } ?: 99,
             gpuOffloadMode =
-                if (!llama) s.parameters.gpuOffloadMode
+                if (!llama) "cpu"
                 else when (device) {
                     "cpu" -> "cpu"
                     "auto" -> "auto"

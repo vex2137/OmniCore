@@ -363,7 +363,7 @@ private fun errorMessageRes(code: String): Int =
         "model_load_timeout" -> R.string.error_model_load
         "stream_disconnected" -> R.string.error_stream
         "audio_invalid_endpoint" -> R.string.error_audio_invalid_endpoint
-        "audio_engine_unavailable" -> R.string.error_audio_unavailable
+        "audio_mode_unsupported", "audio_engine_unavailable" -> R.string.error_audio_unavailable
         else -> R.string.error_generic
     }
 
@@ -2972,7 +2972,10 @@ private fun AudioStudioBottomSheet(
                     Text(stringResource(R.string.configure))
                 }
             } else {
-                val readyBackend = s.audioCapabilities?.backends?.firstOrNull { it.available }
+                val readyBackend =
+                    s.audioCapabilities?.backends?.firstOrNull {
+                        it.available && (it.supportedModes?.contains(mode) ?: true)
+                    }
                 if (readyBackend != null) {
                     val info =
                         listOfNotNull(

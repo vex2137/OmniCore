@@ -656,6 +656,11 @@ def test_ui_model_reload_and_generation_route_through_managed_llama_server(tmp_p
         assert snap["state"] == "completed"
         assert snap["content"] == "Hello MoE"
         assert snap["reasoning_content"] == "check"
+        assert snap["output_tokens"] == 3
+        assert snap["output_tokens_source"] == "engine"
+        saved = client.get(f"/api/v1/text/conversations/{conv['id']}/messages").json()[-1]
+        assert saved["statistics"]["output_tokens"] == 3
+        assert saved["statistics"]["output_tokens_source"] == "engine"
 
 
 @pytest.mark.parametrize(
@@ -888,6 +893,8 @@ HTTPServer((args.host, args.port), Handler).serve_forever()
             asyncio.run(asyncio.sleep(0.05))
         assert live_snap is not None
         assert live_snap["output_tokens"] >= 3
+        assert live_snap["output_tokens_source"] == "estimate"
+        assert live_snap["tokens_per_second"] is None
         assert live_snap["ttft_seconds"] is not None
 
         # Verify max_tokens=16384 (> 8192) was sent unmodified to llama-server.
@@ -907,6 +914,8 @@ HTTPServer((args.host, args.port), Handler).serve_forever()
         cancelled = client.post(f"/api/v1/text/generations/{job_id}/cancel")
         assert cancelled.status_code == 200
         assert cancelled.json()["state"] == "cancelled"
+        assert cancelled.json()["output_tokens"] is None
+        assert cancelled.json()["output_tokens_source"] is None
         assert app.state.text.llama_server_engine.is_running is True
 
         # Fallback cancel-active endpoint returns cleanly even when idle.

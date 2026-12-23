@@ -2252,3 +2252,40 @@ def test_long_user_message_bubble_width_and_folder_continuation_ui(
         if b.text() == w.tr("agent_continue_task") and not b.isHidden()
     ]
     assert len(cont_btns) == 1
+
+
+def test_stream_recovery_rechecks_job_and_reopens_only_when_live(desktop, monkeypatch):
+    w = desktop
+    watches = []
+    monkeypatch.setattr(w.api, "watch", watches.append)
+    calls = []
+    monkeypatch.setattr(w.api, "request", lambda method, path, **options: calls.append(options))
+    w.active_job = "live"
+    w.stream_closed()
+    assert w._stream_retry.isActive()
+    w._recover_stream()
+    calls[-1]["failure"]("connection_error")
+    assert w._stream_retry.interval() == 700
+    w._recover_stream()
+    calls[-1]["success"]({"id": "live", "sequence": 1, "state": "running", "content": ""})
+    assert watches == ["live"]
+    w.stream_closed()
+    w._recover_stream()
+    calls[-1]["success"]({"id": "live", "sequence": 2, "state": "cancelled", "content": ""})
+    assert not w._stream_retry.isActive() and w.active_job is None
+    assert watches == ["live"]
+
+
+def test_download_poll_coalesces_and_backs_off_when_idle(desktop, monkeypatch):
+    w = desktop
+    w._downloads_pending = False
+    calls = []
+    monkeypatch.setattr(w.api, "request", lambda method, path, **options: calls.append(options))
+    w.refresh_downloads()
+    w.refresh_downloads()
+    assert len(calls) == 1
+    calls[0]["success"]([])
+    assert w._poll.interval() == 15000
+    w.refresh_downloads()
+    calls[1]["success"]([{"id": "job", "state": "queued", "source": {"filename": "fixture.gguf"}}])
+    assert w._poll.interval() == 1500

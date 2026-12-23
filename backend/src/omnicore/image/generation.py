@@ -25,6 +25,7 @@ from omnicore.image.types import (
     ImageRecord,
     ImageStats,
 )
+from omnicore.jobs import start_job
 from omnicore.schemas import ServerEvent
 from omnicore.text.store import timestamp
 from omnicore.vram import VRAMOrchestrator
@@ -113,7 +114,7 @@ class ImageGenerationManager:
                 updated_at=now,
             )
             await self._persist(record)
-            self.tasks[record.id] = asyncio.create_task(self._run(record.id))
+            start_job(self.tasks, record.id, self._run(record.id))
             return record
 
     async def _run(self, job_id: str) -> None:
@@ -177,7 +178,7 @@ class ImageGenerationManager:
                     model,
                     model_path,
                     record.parameters,
-                    record.resolved_seed or 42,
+                    record.resolved_seed if record.resolved_seed is not None else 42,
                     output_path,
                     on_progress=on_progress,
                 )
@@ -200,7 +201,7 @@ class ImageGenerationManager:
                     height=record.parameters.height,
                     steps=record.parameters.steps,
                     cfg_scale=record.parameters.cfg_scale,
-                    seed=record.resolved_seed or 42,
+                    seed=record.resolved_seed if record.resolved_seed is not None else 42,
                     sampler=record.parameters.sampler,
                     device=result.device,
                     generation_seconds=result.generation_seconds,
@@ -247,7 +248,8 @@ class ImageGenerationManager:
             record.error_code = None
             if started is not None:
                 record.elapsed_seconds = round(time.monotonic() - started, 3)
-            await self.engine.unload()
+            if acquired and self._active_job_id == job_id:
+                await self.engine.unload()
             if output_path:
                 output_path.unlink(missing_ok=True)
             if sidecar_path:
@@ -299,9 +301,6 @@ class ImageGenerationManager:
             task = self.tasks.get(job_id)
             if task and not task.done():
                 task.cancel()
-                # Also proactively terminate subprocess if currently running this job
-                if self._active_job_id == job_id:
-                    await self.engine.unload()
                 completion = asyncio.gather(task, return_exceptions=True)
                 try:
                     await asyncio.shield(completion)

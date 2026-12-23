@@ -5,6 +5,7 @@
 const TOKEN_STORAGE_KEY = "omnicore.api_token";
 
 export class ApiError extends Error {
+  /** @param {number} status @param {string} code @param {string} message */
   constructor(status, code, message) {
     super(message || code || `HTTP ${status}`);
     this.status = status;
@@ -13,6 +14,7 @@ export class ApiError extends Error {
 }
 
 export class OmniClient {
+  /** @param {{onUnauthorized?: () => void}} [options] */
   constructor({ onUnauthorized } = {}) {
     this.onUnauthorized = onUnauthorized || (() => {});
     this._blobCache = new Map();
@@ -26,6 +28,7 @@ export class OmniClient {
     }
   }
 
+  /** @param {string} token */
   setToken(token) {
     try {
       if (token && token.trim()) {
@@ -38,6 +41,7 @@ export class OmniClient {
     }
   }
 
+  /** @param {Record<string, string>} [extra] */
   headers(extra = {}) {
     const h = { ...extra };
     const token = this.getToken();
@@ -47,6 +51,10 @@ export class OmniClient {
     return h;
   }
 
+  /**
+   * @param {string} path
+   * @param {{method?: string, body?: unknown, headers?: Record<string, string>, signal?: AbortSignal}} [options]
+   */
   async request(path, { method = "GET", body = undefined, headers = {}, signal = undefined } = {}) {
     const reqHeaders = this.headers(headers);
     if (body !== undefined && !reqHeaders["Content-Type"]) {
@@ -100,12 +108,15 @@ export class OmniClient {
   // Core
   health() { return this.request("/api/v1/health"); }
   getSettings() { return this.request("/api/v1/settings"); }
+  /** @param {object} prefs */
   saveSettings(prefs) { return this.request("/api/v1/settings", { method: "PUT", body: prefs }); }
+  /** @param {string} locale */
   getLocale(locale) { return this.request(`/api/v1/locales/${encodeURIComponent(locale)}`); }
   listBackends() { return this.request("/api/v1/backends"); }
 
   // VRAM Orchestrator
   vramStatus() { return this.request("/api/v1/vram/status"); }
+  /** @param {object} cfg */
   updateVramConfig(cfg) { return this.request("/api/v1/vram/config", { method: "PUT", body: cfg }); }
   unloadVram() { return this.request("/api/v1/vram/unload", { method: "POST" }); }
 
@@ -116,15 +127,19 @@ export class OmniClient {
   listTextModels() { return this.request("/api/v1/text/models"); }
   scanTextModels() { return this.request("/api/v1/text/models/scan", { method: "POST" }); }
   syncOllama() { return this.request("/api/v1/text/models/sync-ollama", { method: "POST" }); }
+  /** @param {string} id @param {object} [params] */
   loadTextModel(id, params = {}) {
     return this.request(`/api/v1/text/models/${encodeURIComponent(id)}/load`, { method: "POST", body: params });
   }
+  /** @param {string} id */
   unloadTextModel(id) {
     return this.request(`/api/v1/text/models/${encodeURIComponent(id)}/unload`, { method: "POST" });
   }
+  /** @param {string} id @param {object} body */
   setModelGpu(id, body) {
     return this.request(`/api/v1/text/models/${encodeURIComponent(id)}/gpu`, { method: "PUT", body });
   }
+  /** @param {string} id @param {boolean} [deleteFile] @param {string | null} [confirmName] */
   deleteTextModel(id, deleteFile = false, confirmName = null) {
     return this.request(`/api/v1/text/models/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -134,6 +149,7 @@ export class OmniClient {
   strataStatus() {
     return this.request("/api/v1/text/strata/status");
   }
+  /** @param {object} [body] */
   strataStart(body = {}) {
     return this.request("/api/v1/text/strata/start", { method: "POST", body });
   }
@@ -145,58 +161,72 @@ export class OmniClient {
   }
 
   // Hugging Face & Downloads
+  /** @param {string} query @param {string} [sort] */
   hfSearch(query, sort = "downloads") {
     return this.request(
       `/api/v1/text/huggingface/search?query=${encodeURIComponent(query)}&sort=${encodeURIComponent(sort)}`
     );
   }
+  /** @param {string} repository */
   hfFiles(repository) {
     return this.request(`/api/v1/text/huggingface/files?repository=${encodeURIComponent(repository)}`);
   }
+  /** @param {object} body */
   startDownload(body) {
     return this.request("/api/v1/text/downloads", { method: "POST", body });
   }
   listDownloads() { return this.request("/api/v1/text/downloads"); }
+  /** @param {string} id */
   cancelDownload(id) { return this.request(`/api/v1/text/downloads/${encodeURIComponent(id)}/cancel`, { method: "POST" }); }
+  /** @param {string} id */
   resumeDownload(id) { return this.request(`/api/v1/text/downloads/${encodeURIComponent(id)}/resume`, { method: "POST" }); }
 
   // Conversations & Text Generations
+  /** @param {string} [query] */
   listConversations(query = "") {
     return this.request(`/api/v1/text/conversations?query=${encodeURIComponent(query)}`);
   }
+  /** @param {object} [body] */
   createConversation(body = {}) {
     return this.request("/api/v1/text/conversations", { method: "POST", body });
   }
+  /** @param {string} id @param {object} body */
   updateConversation(id, body) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}`, { method: "PATCH", body });
   }
+  /** @param {string} id */
   deleteConversation(id) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
   deleteAllConversations() {
     return this.request("/api/v1/text/conversations", { method: "DELETE" });
   }
+  /** @param {string} id */
   exportConversation(id) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}/export`);
   }
   exportAllConversations() {
     return this.request("/api/v1/text/conversations/export-all");
   }
+  /** @param {string} id */
   listMessages(id) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(id)}/messages`);
   }
+  /** @param {string} conversationId */
   clearMessages(conversationId) {
     return this.request(
       `/api/v1/text/conversations/${encodeURIComponent(conversationId)}/messages`,
       { method: "DELETE" }
     );
   }
+  /** @param {string} conversationId @param {string} messageId @param {object} body */
   updateMessage(conversationId, messageId, body) {
     return this.request(
       `/api/v1/text/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
       { method: "PATCH", body }
     );
   }
+  /** @param {string} conversationId @param {string} messageId @param {boolean} [truncateAfter] */
   deleteMessage(conversationId, messageId, truncateAfter = false) {
     const q = truncateAfter ? "?truncate_after=true" : "";
     return this.request(
@@ -204,12 +234,14 @@ export class OmniClient {
       { method: "DELETE" }
     );
   }
+  /** @param {string} conversationId @param {object} [body] */
   branchConversation(conversationId, body = {}) {
     return this.request(
       `/api/v1/text/conversations/${encodeURIComponent(conversationId)}/branch`,
       { method: "POST", body }
     );
   }
+  /** @param {string} conversationId @param {object} body @param {AbortSignal} [signal] */
   submitGeneration(conversationId, body, signal = undefined) {
     return this.request(`/api/v1/text/conversations/${encodeURIComponent(conversationId)}/generations`, {
       method: "POST",
@@ -217,6 +249,7 @@ export class OmniClient {
       signal,
     });
   }
+  /** @param {string} jobId */
   cancelGeneration(jobId) {
     return this.request(`/api/v1/text/generations/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
   }
@@ -225,27 +258,32 @@ export class OmniClient {
   }
 
   // Code Artifacts
+  /** @param {string} conversationId @param {boolean} [includeContent] */
   listArtifacts(conversationId, includeContent = false) {
     const q = includeContent ? "?include_content=true" : "";
     return this.request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts${q}`);
   }
+  /** @param {string} conversationId @param {string} artifactId */
   getArtifact(conversationId, artifactId) {
     return this.request(
       `/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(artifactId)}`
     );
   }
+  /** @param {string} conversationId @param {object} body */
   createArtifact(conversationId, body) {
     return this.request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts`, {
       method: "POST",
       body,
     });
   }
+  /** @param {string} conversationId @param {string} artifactId @param {object} body */
   patchArtifact(conversationId, artifactId, body) {
     return this.request(
       `/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(artifactId)}`,
       { method: "PATCH", body }
     );
   }
+  /** @param {string} conversationId @param {string} artifactId */
   deleteArtifact(conversationId, artifactId) {
     return this.request(
       `/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(artifactId)}`,
@@ -254,51 +292,62 @@ export class OmniClient {
   }
 
   // Agents
+  /** @param {string} convId */
   getAgentSettings(convId) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/settings`);
   }
+  /** @param {string} convId @param {object} body */
   saveAgentSettings(convId, body) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/settings`, {
       method: "PUT",
       body,
     });
   }
+  /** @param {string} convId */
   listAgentFolders(convId) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/folders`);
   }
+  /** @param {string} convId @param {string} path @param {boolean} [allowWrite] */
   grantAgentFolder(convId, path, allowWrite = true) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/folders`, {
       method: "POST",
       body: { path, confirmed: true, allow_write: Boolean(allowWrite), subfolders: true, persistent: true },
     });
   }
+  /** @param {string} convId @param {string} grantId */
   revokeAgentFolder(convId, grantId) {
     return this.request(
       `/api/v1/agents/conversations/${encodeURIComponent(convId)}/folders/${encodeURIComponent(grantId)}`,
       { method: "DELETE" }
     );
   }
+  /** @param {string} convId @param {object} body */
   submitAgentRun(convId, body) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/runs`, {
       method: "POST",
       body,
     });
   }
+  /** @param {string} runId @param {object | null} [parameters] */
   retryAgentRun(runId, parameters = null) {
     return this.request(`/api/v1/agents/runs/${encodeURIComponent(runId)}/retry`, {
       method: "POST",
       body: parameters ? { parameters } : {},
     });
   }
+  /** @param {string} convId */
   listAgentRuns(convId) {
     return this.request(`/api/v1/agents/conversations/${encodeURIComponent(convId)}/runs`);
   }
+  /** @param {string} runId */
   getAgentRun(runId) {
     return this.request(`/api/v1/agents/runs/${encodeURIComponent(runId)}`);
   }
+  /** @param {string} runId */
   cancelAgentRun(runId) {
     return this.request(`/api/v1/agents/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
   }
+  /** @param {string} runId @param {string} stepId @param {string} proposalId @param {boolean} approved */
   approveAgentStep(runId, stepId, proposalId, approved) {
     return this.request(
       `/api/v1/agents/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(stepId)}/approval`,
@@ -326,6 +375,7 @@ export class OmniClient {
   }
 
   // Safe directory browser for Agents folder picker
+  /** @param {string} [path] */
   browseDirectories(path = "") {
     const q = path ? `?path=${encodeURIComponent(path)}` : "";
     return this.request(`/api/v1/files/browse${q}`);
@@ -334,34 +384,43 @@ export class OmniClient {
   // Image Generation
   imageEngines() { return this.request("/api/v1/images/engines"); }
   listImageDirectories() { return this.request("/api/v1/images/directories"); }
+  /** @param {string} path */
   addImageDirectory(path) {
     return this.request("/api/v1/images/directories", { method: "POST", body: { path } });
   }
+  /** @param {string} path */
   removeImageDirectory(path) {
     return this.request(`/api/v1/images/directories?path=${encodeURIComponent(path)}`, { method: "DELETE" });
   }
   listImageModels() { return this.request("/api/v1/images/models"); }
   scanImageModels() { return this.request("/api/v1/images/models/scan", { method: "POST" }); }
+  /** @param {string | object} pathOrPayload */
   importImageModel(pathOrPayload) {
     const body = typeof pathOrPayload === "string" ? { path: pathOrPayload } : pathOrPayload;
     return this.request("/api/v1/images/models/import", { method: "POST", body });
   }
+  /** @param {string} id @param {object} body */
   updateImageModel(id, body) {
     return this.request(`/api/v1/images/models/${encodeURIComponent(id)}`, { method: "PUT", body });
   }
+  /** @param {string} id */
   deleteImageModel(id) {
     return this.request(`/api/v1/images/models/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
+  /** @param {object} body */
   submitImageGeneration(body) {
     return this.request("/api/v1/images/generations", { method: "POST", body });
   }
   listImageGenerations() { return this.request("/api/v1/images/generations"); }
+  /** @param {string} jobId */
   cancelImageGeneration(jobId) {
     return this.request(`/api/v1/images/generations/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
   }
+  /** @param {string} [query] */
   listGallery(query = "") {
     return this.request(`/api/v1/images/gallery?query=${encodeURIComponent(query)}`);
   }
+  /** @param {string} id */
   deleteGalleryImage(id) {
     return this.request(`/api/v1/images/gallery/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
@@ -370,16 +429,20 @@ export class OmniClient {
   // Video Generation
   videoBackends() { return this.request("/api/v1/videos/backends"); }
   videoPresets() { return this.request("/api/v1/videos/presets"); }
+  /** @param {object} body */
   submitVideoGeneration(body) {
     return this.request("/api/v1/videos/generations", { method: "POST", body });
   }
   listVideoGenerations() { return this.request("/api/v1/videos/generations"); }
+  /** @param {string} jobId */
   cancelVideoGeneration(jobId) {
     return this.request(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
   }
+  /** @param {string} [query] */
   listVideoGallery(query = "") {
     return this.request(`/api/v1/videos/gallery?query=${encodeURIComponent(query)}`);
   }
+  /** @param {string} id */
   deleteGalleryVideo(id) {
     return this.request(`/api/v1/videos/gallery/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
@@ -388,9 +451,11 @@ export class OmniClient {
   // Audio Generation (TTS, SFX, Music)
   audioCapabilities() { return this.request("/api/v1/audio/capabilities"); }
   getAudioConfig() { return this.request("/api/v1/audio/config"); }
+  /** @param {object} body */
   saveAudioConfig(body) {
     return this.request("/api/v1/audio/config", { method: "PUT", body });
   }
+  /** @param {object} body */
   submitAudioJob(body) {
     return this.request("/api/v1/audio/jobs", { method: "POST", body });
   }
@@ -402,18 +467,22 @@ export class OmniClient {
     params.set("limit", String(limit));
     return this.request(`/api/v1/audio/jobs?${params.toString()}`);
   }
+  /** @param {string} jobId */
   getAudioJob(jobId) {
     return this.request(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}`);
   }
+  /** @param {string} jobId */
   cancelAudioJob(jobId) {
     return this.request(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
   }
+  /** @param {string} jobId */
   deleteAudioJob(jobId) {
     return this.request(`/api/v1/audio/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
   }
   audioStats() { return this.request("/api/v1/audio/stats"); }
 
   // Authenticated media URL loader (uses bounded blob URL cache when Bearer token is configured)
+  /** @param {string} url */
   async resolveImageSrc(url) {
     if (!this.getToken()) return url;
     if (this._blobCache.has(url)) {
@@ -435,7 +504,9 @@ export class OmniClient {
     }
     return objUrl;
   }
+  /** @param {string} url */
   resolveMediaSrc(url) { return this.resolveImageSrc(url); }
+  /** @param {string} url */
   revokeMediaSrc(url) {
     if (!url || !this._blobCache.has(url)) return;
     const objUrl = this._blobCache.get(url);
@@ -456,14 +527,17 @@ export class OmniClient {
     if (!resp.ok || !resp.body) {
       throw new ApiError(resp.status, "stream_failed", resp.statusText);
     }
+    /** @param {string} block */
     const dispatchBlock = (block) => {
       for (const line of block.split(/\r?\n/)) {
         if (line.startsWith("data: ")) {
+          let snapshot;
           try {
-            onEvent(JSON.parse(line.slice(6)));
+            snapshot = JSON.parse(line.slice(6));
           } catch {
-            // Ignore malformed frames
+            throw new ApiError(resp.status, "invalid_stream", "Invalid generation update");
           }
+          onEvent(snapshot);
         }
       }
     };
@@ -494,9 +568,11 @@ export class OmniClient {
     const url = `${proto}//${location.host}/api/v1/events`;
     const token = this.getToken();
     const protocols = token ? ["omnicore.v1", `bearer.${token}`] : ["omnicore.v1"];
+    /** @type {WebSocket | null} */
     let ws = null;
     let closed = false;
     let retryMs = 1000;
+    /** @type {number | null} */
     let retryTimer = null;
 
     const open = () => {
@@ -509,11 +585,13 @@ export class OmniClient {
         onStatus("connected");
       };
       ws.onmessage = (ev) => {
+        let event;
         try {
-          onMessage(JSON.parse(ev.data));
+          event = JSON.parse(ev.data);
         } catch {
-          // Ignore malformed JSON
+          return;
         }
+        onMessage(event);
       };
       ws.onclose = (ev) => {
         onStatus("disconnected");

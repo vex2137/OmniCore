@@ -6,11 +6,11 @@ Uses its own `image_schema` version marker so the core v1.0.0 `user_version` and
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 from omnicore.database import Database
 from omnicore.image.types import ImageError, ImageGenerationRecord, ImageModelRecord, ImageRecord
+from omnicore.jobs import media_stats
 
 IMAGE_MIGRATIONS = (
     """
@@ -229,49 +229,4 @@ class ImageStore:
     def aggregate_stats(self) -> dict[str, object]:
         with self.db.connect() as connection:
             total_images = connection.execute("SELECT COUNT(*) FROM image_gallery").fetchone()[0]
-            rows = connection.execute(
-                "SELECT record FROM image_jobs ORDER BY created_at DESC"
-            ).fetchall()
-        completed_durations: list[float] = []
-        peak_vram: int | None = None
-        last_peak_vram: int | None = None
-        last_duration: float | None = None
-        completed = cancelled = failed = 0
-        for row in rows:
-            data = json.loads(row[0])
-            state = data.get("state")
-            if state == "completed":
-                completed += 1
-                dur = data.get("generation_seconds")
-                if isinstance(dur, (int, float)) and dur >= 0:
-                    completed_durations.append(float(dur))
-                    if last_duration is None:
-                        last_duration = float(dur)
-            elif state == "cancelled":
-                cancelled += 1
-            elif state == "failed":
-                failed += 1
-            vram = data.get("peak_vram_bytes")
-            if isinstance(vram, int) and vram > 0:
-                if last_peak_vram is None:
-                    last_peak_vram = vram
-                if peak_vram is None or vram > peak_vram:
-                    peak_vram = vram
-        avg_dur = (
-            round(sum(completed_durations) / len(completed_durations), 3)
-            if completed_durations
-            else None
-        )
-        return {
-            "total_images": total_images,
-            "total_jobs": len(rows),
-            "completed_jobs": completed,
-            "cancelled_jobs": cancelled,
-            "failed_jobs": failed,
-            "average_generation_seconds": avg_dur,
-            "last_generation_seconds": round(last_duration, 3)
-            if last_duration is not None
-            else None,
-            "peak_vram_bytes": peak_vram,
-            "last_peak_vram_bytes": last_peak_vram,
-        }
+            return {**media_stats(connection, "image"), "total_images": total_images}

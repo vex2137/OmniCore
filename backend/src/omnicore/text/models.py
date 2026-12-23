@@ -1,4 +1,5 @@
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from omnicore.text.downloads import is_multipart_gguf
@@ -93,6 +94,25 @@ class ModelManager:
             inode=info.st_ino,
             refresh_existing=refresh_existing,
         )
+
+    @contextmanager
+    def open_registered_gguf(self, model_id):
+        """Keep the validated descriptor open while the engine uses the model."""
+        path = self.validated_reference(model_id)
+        model = self.store.model(model_id)
+        with self.policy.open(path, registered=True) as stream:
+            info = os.fstat(stream.fileno())
+            expected_size = model.metadata.get("shard_size_bytes") or model.size_bytes
+            if (
+                (info.st_dev, info.st_ino) != self.store.model_identity(model_id)
+                or info.st_size != expected_size
+                or (
+                    model.metadata.get("file_mtime_ns") is not None
+                    and info.st_mtime_ns != model.metadata["file_mtime_ns"]
+                )
+            ):
+                raise TextError("model_file_changed", 409)
+            yield path, model, stream
 
     def validated_reference(self, model_id):
         record = self.store.model(model_id)
@@ -418,3 +438,19 @@ class ModelManager:
             device, inode = self.store.model_identity(model_id)
             self.policy.remove(Path(record.location), device, inode)
         self.store.delete_model(model_id)
+
+
+async def load_registered_gguf(engines, engine, path, stream, parameters, *, managed, vision):
+    """Apply identical engine handover and projector rules to chat and agent turns."""
+    if vision and parameters.enable_mmproj is not True:
+        parameters = parameters.model_copy(update={"enable_mmproj": True})
+    strata = engines.get("strata")
+    if strata is not None and getattr(strata, "is_running", False):
+        await strata.stop_process()
+    if managed:
+        llama = engines.get("llama.cpp")
+        process = getattr(llama, "process", None)
+        if llama is not engine and process is not None and process.returncode is None:
+            await llama.unload()
+        return await engine.load(path, parameters)
+    return await engine.load(path, parameters, file_descriptor=stream.fileno())

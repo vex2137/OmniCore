@@ -721,6 +721,22 @@
       "default": null,
       "title": "Output Tokens"
     },
+    "output_tokens_source": {
+      "anyOf": [
+        {
+          "enum": [
+            "engine",
+            "estimate"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Tokens Source"
+    },
     "parameters": {
       "$ref": "#/$defs/GenerationParameters"
     },
@@ -762,6 +778,19 @@
       ],
       "default": null,
       "title": "Prompt Tokens Per Second"
+    },
+    "queue_seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Queue Seconds"
     },
     "reasoning_content": {
       "default": "",

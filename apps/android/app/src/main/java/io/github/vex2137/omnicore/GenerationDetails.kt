@@ -92,11 +92,12 @@ internal fun buildCompactMetrics(
     if (ttft != null) {
         items.add(CompactMetric(CompactMetricKind.TTFT, formatShortSeconds(ttft)))
     }
+    val output = s.outputTokens?.let { if (s.outputTokensSource == "estimate") "~$it" else "$it" }
     when {
-        s.inputTokens != null && s.outputTokens != null ->
-            items.add(CompactMetric(CompactMetricKind.TOKENS, "${s.inputTokens}→${s.outputTokens}"))
-        s.outputTokens != null ->
-            items.add(CompactMetric(CompactMetricKind.TOKENS, "${s.outputTokens} tok"))
+        s.inputTokens != null && output != null ->
+            items.add(CompactMetric(CompactMetricKind.TOKENS, "${s.inputTokens}→$output"))
+        output != null ->
+            items.add(CompactMetric(CompactMetricKind.TOKENS, "$output tok"))
         s.inputTokens != null ->
             items.add(CompactMetric(CompactMetricKind.TOKENS, "${s.inputTokens} in"))
     }

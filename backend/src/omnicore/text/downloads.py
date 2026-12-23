@@ -15,6 +15,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import httpx
 from pydantic import Field
 
+from omnicore.jobs import start_job
 from omnicore.schemas import WireModel
 from omnicore.text.files import FilePolicy
 from omnicore.text.gguf import read_gguf
@@ -304,7 +305,7 @@ class DownloadManager:
             raise TextError("queue_full", 429)
         record = DownloadRecord(id=uuid.uuid4().hex, source=source, created_at=timestamp())
         self.save(record)
-        self.tasks[record.id] = asyncio.create_task(self._run(record.id))
+        start_job(self.tasks, record.id, self._run(record.id))
         return record
 
     async def resume(self, job_id):
@@ -317,7 +318,7 @@ class DownloadManager:
         record.state, record.error_code = "queued", None
         record.speed_bytes_per_second, record.eta_seconds = None, None
         self.save(record)
-        self.tasks[job_id] = asyncio.create_task(self._run(job_id))
+        start_job(self.tasks, job_id, self._run(job_id))
         return record
 
     async def _run(self, job_id):

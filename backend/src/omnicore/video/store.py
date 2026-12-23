@@ -6,9 +6,8 @@ and `image_schema` remain completely untouched and backward-compatible.
 
 from __future__ import annotations
 
-import json
-
 from omnicore.database import Database
+from omnicore.jobs import media_stats
 from omnicore.video.types import VideoError, VideoGenerationRecord, VideoRecord
 
 VIDEO_MIGRATIONS = (
@@ -139,57 +138,4 @@ class VideoStore:
     def aggregate_stats(self) -> dict[str, object]:
         with self.db.connect() as connection:
             total_videos = connection.execute("SELECT COUNT(*) FROM video_gallery").fetchone()[0]
-            rows = connection.execute(
-                "SELECT record FROM video_jobs ORDER BY created_at DESC"
-            ).fetchall()
-        completed_durations: list[float] = []
-        peak_vram: int | None = None
-        last_peak_vram: int | None = None
-        peak_ram: int | None = None
-        last_peak_ram: int | None = None
-        last_duration: float | None = None
-        completed = cancelled = failed = 0
-        for row in rows:
-            data = json.loads(row[0])
-            state = data.get("state")
-            if state == "completed":
-                completed += 1
-                dur = data.get("total_seconds")
-                if isinstance(dur, (int, float)) and dur >= 0:
-                    completed_durations.append(float(dur))
-                    if last_duration is None:
-                        last_duration = float(dur)
-            elif state == "cancelled":
-                cancelled += 1
-            elif state == "failed":
-                failed += 1
-            vram = data.get("peak_vram_bytes")
-            if isinstance(vram, int) and vram > 0:
-                if last_peak_vram is None:
-                    last_peak_vram = vram
-                if peak_vram is None or vram > peak_vram:
-                    peak_vram = vram
-            ram = data.get("peak_ram_bytes")
-            if isinstance(ram, int) and ram > 0:
-                if last_peak_ram is None:
-                    last_peak_ram = ram
-                if peak_ram is None or ram > peak_ram:
-                    peak_ram = ram
-        avg_dur = (
-            round(sum(completed_durations) / len(completed_durations), 3)
-            if completed_durations
-            else None
-        )
-        return {
-            "total_videos": total_videos,
-            "total_jobs": len(rows),
-            "completed_jobs": completed,
-            "cancelled_jobs": cancelled,
-            "failed_jobs": failed,
-            "average_total_seconds": avg_dur,
-            "last_total_seconds": round(last_duration, 3) if last_duration is not None else None,
-            "peak_vram_bytes": peak_vram,
-            "peak_ram_bytes": peak_ram,
-            "last_peak_vram_bytes": last_peak_vram,
-            "last_peak_ram_bytes": last_peak_ram,
-        }
+            return {**media_stats(connection, "video"), "total_videos": total_videos}

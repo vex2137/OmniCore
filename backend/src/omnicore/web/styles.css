@@ -2018,7 +2018,9 @@ body {
   position: absolute;
   bottom: calc(100% + 8px);
   right: 0;
-  width: 270px;
+  width: min(270px, 85vw);
+  max-height: 55vh;
+  overflow: auto;
   z-index: 1100;
   padding: 11px 12px;
   border-radius: var(--radius-md);
@@ -4693,3 +4695,29 @@ kbd {
 .art-tok-com { color: #94a3b8; font-style: italic; }
 .art-tok-num { color: #fdba74; }
 .art-tok-tag { color: #7dd3fc; }
+
+/* Let the message occupy its own row before the toolbar crowds it out. */
+@media (max-width: 720px) {
+  .chat-composer-inner {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .chat-composer-inner .composer-input {
+    flex: 1 0 100%;
+    width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .chat-composer-inner .ctx-ring-popover {
+    left: 0;
+    right: auto;
+  }
+
+  .chat-composer-inner .composer-actions {
+    margin-inline-start: auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}

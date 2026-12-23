@@ -421,6 +421,19 @@
       "title": "Content",
       "type": "string"
     },
+    "continue_generation_id": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Continue Generation Id"
+    },
     "images": {
       "items": {
         "type": "string"

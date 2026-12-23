@@ -266,6 +266,8 @@ class ImageEngineCandidate(WireModel):
 
 
 class ImageEngineDiagnostic(WireModel):
+    execution_mode: Literal["one_shot_cli"] | None = None
+    persistent_server_ready: bool = False
     info: BackendInfo
     executable: str | None = None
     mode: Literal["cli", "server"] | None = None

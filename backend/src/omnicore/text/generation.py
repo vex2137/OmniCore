@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import time
 import uuid
 from contextlib import AsyncExitStack, suppress
@@ -12,6 +11,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from omnicore.jobs import start_job
 from omnicore.schemas import ServerEvent, WireModel
 from omnicore.text.artifacts import process_artifact_directives
 from omnicore.text.context import (
@@ -22,7 +22,7 @@ from omnicore.text.context import (
     extract_artifact_mentions,
 )
 from omnicore.text.conversations import Conversations, MessageRecord
-from omnicore.text.models import ModelManager
+from omnicore.text.models import ModelManager, load_registered_gguf
 from omnicore.text.store import TextStore, timestamp
 from omnicore.text.types import GenerationParameters, GenerationStatistics, TextError, TextMessage
 
@@ -42,7 +42,15 @@ def clamp_max_tokens_for_context(
     """Clamp max_tokens so prompt_tokens + max_tokens never exceeds active_n_ctx."""
     ctx_limit = max(128, int(active_n_ctx or parameters.context_size or 2048))
     prompt_tokens = estimate_prompt_tokens(messages)
-    hard_remaining = max(1, ctx_limit - prompt_tokens)
+    hard_remaining = ctx_limit - prompt_tokens
+    if hard_remaining <= 0:
+        system = estimate_prompt_tokens([m for m in messages if m.role == "system"])
+        latest = estimate_prompt_tokens(messages[-1:])
+        raise TextError(
+            "context_limit_exceeded",
+            422,
+            detail=f"estimated={prompt_tokens}, limit={ctx_limit}, system={system}, last={latest}",
+        )
     safe_remaining = ctx_limit - prompt_tokens - safety_margin
     budget = (
         max(MAX_TOKENS_MIN_FLOOR, safe_remaining)
@@ -79,13 +87,42 @@ class GenerationRecord(GenerationStatistics):
     created_at: str
     updated_at: str
 
+    def for_display(self) -> "GenerationRecord":
+        """Provide a live estimate without persisting it in generation statistics."""
+        if self.output_tokens is not None or self.state != "running":
+            return self
+        size = len(self.content.encode()) + len(self.reasoning_content.encode())
+        if not size:
+            return self
+        return self.model_copy(
+            update={"output_tokens": (size + 3) // 4, "output_tokens_source": "estimate"}
+        )
+
 
 class GenerationRequest(WireModel):
+    continue_generation_id: str | None = Field(default=None, max_length=128)
     content: str = Field(min_length=1, max_length=250_000)
     request_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")
     model_id: str | None = None
     parameters: GenerationParameters | None = None
     images: list[str] = Field(default_factory=list, max_length=16)
+
+
+class ContextPreviewRequest(WireModel):
+    content: str = Field(default="", max_length=250_000)
+    system_prompt: str = Field(default="", max_length=16384)
+    context_size: int = Field(ge=128, le=1_048_576)
+
+
+class ContextPreview(WireModel):
+    estimated_tokens: int
+    context_size: int
+    system_tokens: int
+    draft_tokens: int
+    compacted: bool
+    summary_through: str | None
+    included_messages: list[str]
+    artifact_versions: dict[str, int]
 
 
 class GenerationManager:
@@ -181,6 +218,11 @@ class GenerationManager:
                             )["effective_tokens"]
                         }
                     )
+                if model.backend == "ollama":
+                    # Ignore inherited GGUF-only overrides after a model switch.
+                    parameters = parameters.model_copy(
+                        update={"device": "cpu", "gpu_layers": 0, "gpu_offload_mode": "cpu"}
+                    )
             parameter_fingerprint = parameters.model_dump()
             # Preserve idempotency keys created before optional fields existed.
             if not parameters.thinking:
@@ -215,6 +257,8 @@ class GenerationManager:
                 "content": request.content,
                 "parameters": parameter_fingerprint,
             }
+            if request.continue_generation_id is not None:
+                fingerprint_payload["continue_generation_id"] = request.continue_generation_id
             if request.images:
                 fingerprint_payload["images"] = [
                     hashlib.sha256(img.encode()).hexdigest()[:16] for img in request.images
@@ -271,7 +315,18 @@ class GenerationManager:
                         "WHERE conversation_id=? ORDER BY seq DESC LIMIT 2",
                         (conversation_id,),
                     ).fetchall()
-                    if len(tail) == 2:
+                    if request.continue_generation_id is not None:
+                        parent = MessageRecord.model_validate_json(tail[0][1]) if tail else None
+                        if (
+                            not parent
+                            or parent.role != "assistant"
+                            or parent.status != "cancelled"
+                            or parent.generation_id != request.continue_generation_id
+                            or not parent.content.strip()
+                        ):
+                            raise TextError("continuation_unavailable", 409)
+                        user.continuation_of = parent.id
+                    elif len(tail) == 2:
                         last_msg = MessageRecord.model_validate_json(tail[0][1])
                         prev_msg = MessageRecord.model_validate_json(tail[1][1])
                         if (
@@ -296,7 +351,7 @@ class GenerationManager:
                 await asyncio.to_thread(
                     self.history.update, conversation_id, model_id=model_id, parameters=parameters
                 )
-                self.tasks[job_id] = asyncio.create_task(self._run(job_id))
+                start_job(self.tasks, job_id, self._run(job_id, time.monotonic()))
             return self.record(job_id)
 
     async def _persist(self, record):
@@ -351,10 +406,101 @@ class GenerationManager:
             await writer
             raise
         self.hub.publish(
-            ServerEvent(type="generation.updated", task=snapshot.model_dump(mode="json"))
+            ServerEvent(
+                type="generation.updated", task=snapshot.for_display().model_dump(mode="json")
+            )
         )
 
-    async def _run(self, job_id):
+    def _context_inputs(self, conversation_id, system_prompt, draft=""):
+        history = self.history.messages(conversation_id)
+        history_entries: list[tuple[str, TextMessage]] = []
+        for idx, item in enumerate(history):
+            if item.role == "assistant":
+                if item.status == "completed" or (
+                    item.status == "cancelled"
+                    and idx + 1 < len(history)
+                    and history[idx + 1].continuation_of == item.id
+                ):
+                    history_entries.append(
+                        (
+                            item.id,
+                            TextMessage(
+                                role=item.role,
+                                content=item.content,
+                                images=item.images or None,
+                            ),
+                        )
+                    )
+                continue
+            if (
+                item.role == "user"
+                and idx + 1 < len(history)
+                and history[idx + 1].role == "assistant"
+                and history[idx + 1].status in {"failed", "cancelled", "interrupted"}
+                and not history[idx + 1].content.strip()
+            ):
+                continue
+            history_entries.append(
+                (
+                    item.id,
+                    TextMessage(
+                        role=item.role,
+                        content=item.content,
+                        images=item.images or None,
+                    ),
+                )
+            )
+        if draft:
+            history_entries.append(("", TextMessage(role="user", content=draft)))
+        conv_artifacts = self.artifacts.list(conversation_id) if self.artifacts is not None else []
+        referenced_details = []
+        if self.artifacts is not None and history_entries:
+            last_user = next(
+                (m.content for _, m in reversed(history_entries) if m.role == "user"), ""
+            )
+            for target in extract_artifact_mentions(last_user):
+                try:
+                    referenced_details.append(self.artifacts.get(conversation_id, target))
+                except TextError:
+                    continue
+        artifact_prompt = (
+            build_artifacts_system_prompt(
+                conv_artifacts,
+                mode="chat",
+                referenced_details=referenced_details,
+            )
+            if self.artifacts is not None
+            else ""
+        )
+        combined_system = "\n\n".join(part for part in (system_prompt, artifact_prompt) if part)
+        return history_entries, conv_artifacts, combined_system
+
+    def preview(self, conversation_id: str, request: ContextPreviewRequest) -> ContextPreview:
+        """Estimate chat context without loading a model or writing summary checkpoints."""
+        entries, artifacts, system = self._context_inputs(
+            conversation_id, request.system_prompt, request.content
+        )
+        result = auto_compact_conversation_messages(
+            system or None,
+            entries,
+            context_limit=request.context_size,
+            artifacts=artifacts,
+            existing_summary=self.store.get_conversation_summary(conversation_id),
+        )
+        return ContextPreview(
+            estimated_tokens=result.after_tokens,
+            context_size=request.context_size,
+            system_tokens=estimate_prompt_tokens(
+                [m for m in result.messages if m.role == "system"]
+            ),
+            draft_tokens=estimate_prompt_tokens([entries[-1][1]]) if request.content else 0,
+            compacted=result.compacted,
+            summary_through=result.summary_upto_message_id,
+            included_messages=[key for key in result.included_ids if key],
+            artifact_versions={a.id: a.version for a in artifacts},
+        )
+
+    async def _run(self, job_id, queued_at=None):
         record = self.record(job_id)
         engine = None
         unload_name = None
@@ -364,6 +510,8 @@ class GenerationManager:
             await self.semaphore.acquire()
             acquired = True
             started = time.monotonic()
+            if queued_at is not None:
+                record.queue_seconds = started - queued_at
             async with asyncio.timeout(self.timeout):
                 record.state = "running"
                 await self._persist(record)
@@ -394,70 +542,8 @@ class GenerationManager:
                     engine_info = await engine.probe() if engine else None
                     if engine_info is None or not engine_info.available:
                         raise TextError("engine_unavailable", 503)
-                history = await asyncio.to_thread(self.history.messages, record.conversation_id)
-                history_entries: list[tuple[str, TextMessage]] = []
-                for idx, item in enumerate(history):
-                    if item.role == "assistant":
-                        if item.status == "completed":
-                            history_entries.append(
-                                (
-                                    item.id,
-                                    TextMessage(
-                                        role=item.role,
-                                        content=item.content,
-                                        images=item.images or None,
-                                    ),
-                                )
-                            )
-                        continue
-                    if (
-                        item.role == "user"
-                        and idx + 1 < len(history)
-                        and history[idx + 1].role == "assistant"
-                        and history[idx + 1].status in {"failed", "cancelled", "interrupted"}
-                        and not history[idx + 1].content.strip()
-                    ):
-                        continue
-                    history_entries.append(
-                        (
-                            item.id,
-                            TextMessage(
-                                role=item.role,
-                                content=item.content,
-                                images=item.images or None,
-                            ),
-                        )
-                    )
-                conv_artifacts = (
-                    await asyncio.to_thread(self.artifacts.list, record.conversation_id)
-                    if self.artifacts is not None
-                    else []
-                )
-                referenced_details = []
-                if self.artifacts is not None and history_entries:
-                    last_user = next(
-                        (m.content for _, m in reversed(history_entries) if m.role == "user"), ""
-                    )
-                    for target in extract_artifact_mentions(last_user):
-                        try:
-                            referenced_details.append(
-                                await asyncio.to_thread(
-                                    self.artifacts.get, record.conversation_id, target
-                                )
-                            )
-                        except TextError:
-                            continue
-                artifact_prompt = (
-                    build_artifacts_system_prompt(
-                        conv_artifacts,
-                        mode="chat",
-                        referenced_details=referenced_details,
-                    )
-                    if self.artifacts is not None
-                    else ""
-                )
-                combined_system = "\n\n".join(
-                    part for part in (record.parameters.system_prompt, artifact_prompt) if part
+                history_entries, conv_artifacts, combined_system = await asyncio.to_thread(
+                    self._context_inputs, record.conversation_id, record.parameters.system_prompt
                 )
                 effective_ctx_limit = record.parameters.context_size
                 if model.backend == "strata":
@@ -515,51 +601,20 @@ class GenerationManager:
                             self.orchestrator.use("text", model_name=model.name)
                         )
                     if model.backend == "llama.cpp":
-                        # The child inherits the validated descriptor so pathname swaps cannot
-                        # substitute a different model between validation and llama-server open.
-                        path = self.models.validated_reference(model.id)
-                        model = await asyncio.to_thread(self.store.model, model.id)
-                        with self.models.policy.open(path, registered=True) as stream:
-                            info = os.fstat(stream.fileno())
-                            expected_file_size = (
-                                model.metadata.get("shard_size_bytes") or model.size_bytes
-                            )
-                            if (
-                                (info.st_dev, info.st_ino) != self.store.model_identity(model.id)
-                                or info.st_size != expected_file_size
-                                or (
-                                    model.metadata.get("file_mtime_ns") is not None
-                                    and info.st_mtime_ns != model.metadata["file_mtime_ns"]
-                                )
-                            ):
-                                raise TextError("model_file_changed", 409)
+                        with self.models.open_registered_gguf(model.id) as (path, model, stream):
                             loading = time.monotonic()
-                            load_params = record.parameters
-                            if (
-                                any(bool(msg.images) for msg in messages)
-                                and load_params.enable_mmproj is not True
-                            ):
-                                load_params = load_params.model_copy(update={"enable_mmproj": True})
                             try:
-                                strata_eng = self.engines.get("strata")
-                                if strata_eng is not None and getattr(
-                                    strata_eng, "is_running", False
-                                ):
-                                    await strata_eng.stop_process()
+                                loaded = await load_registered_gguf(
+                                    self.engines,
+                                    engine,
+                                    path,
+                                    stream,
+                                    record.parameters,
+                                    managed=use_managed_llama_server,
+                                    vision=any(msg.images for msg in messages),
+                                )
                                 if use_managed_llama_server:
-                                    llama_cpp = self.engines.get("llama.cpp")
-                                    if (
-                                        llama_cpp is not None
-                                        and llama_cpp is not engine
-                                        and getattr(llama_cpp, "process", None) is not None
-                                        and getattr(llama_cpp.process, "returncode", None) is None
-                                    ):
-                                        await llama_cpp.unload()
-                                    engine_info = await engine.load(path, load_params)
-                                else:
-                                    await engine.load(
-                                        path, load_params, file_descriptor=stream.fileno()
-                                    )
+                                    engine_info = loaded
                             finally:
                                 record.model_load_seconds = time.monotonic() - loading
                             record.gpu_offloaded_layers = getattr(engine, "offloaded_layers", None)
@@ -662,7 +717,8 @@ class GenerationManager:
                             engine, model.location, messages, record, inference_started, started
                         )
                     else:
-                        record.execution_device = "cpu"
+                        # Ollama owns device selection. CPU is only a neutral request setting.
+                        record.execution_device = None
                         await self._consume(
                             engine, model.location, messages, record, started, started
                         )
@@ -772,7 +828,6 @@ class GenerationManager:
 
     async def _consume(self, engine, model, messages, record, started, task_started=None):
         base_task = task_started if task_started is not None else started
-        streamed_tokens = 0
         first_token_at: float | None = None
         last_persist = 0.0
         dirty = False
@@ -796,7 +851,6 @@ class GenerationManager:
             elapsed = now - started
             is_first_token = False
             if chunk.content or chunk.reasoning_content:
-                streamed_tokens += 1
                 if first_token_at is None:
                     first_token_at = now
                     is_first_token = True
@@ -822,8 +876,8 @@ class GenerationManager:
                 value = getattr(chunk, field)
                 if value is not None:
                     setattr(record, field, value)
-            if chunk.output_tokens is None and streamed_tokens > 0:
-                record.output_tokens = streamed_tokens
+            if chunk.output_tokens is not None:
+                record.output_tokens_source = "engine"
             if record.gpu_offloaded_layers is not None:
                 if record.gpu_offloaded_layers <= 0:
                     record.execution_device = "cpu"
@@ -834,7 +888,9 @@ class GenerationManager:
             if record.output_tokens is not None:
                 record.last_turn_output_tokens = record.output_tokens
             if record.input_tokens is not None and record.output_tokens is not None:
-                if record.total_tokens is None:
+                if chunk.total_tokens is None and (
+                    chunk.input_tokens is not None or chunk.output_tokens is not None
+                ):
                     record.total_tokens = record.input_tokens + record.output_tokens
                 record.context_used_tokens = record.input_tokens + record.output_tokens
                 record.peak_context_used_tokens = record.context_used_tokens

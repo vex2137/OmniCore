@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import re
 import time
 from contextlib import AsyncExitStack
@@ -12,6 +11,7 @@ from pathlib import Path
 from omnicore.agents.capabilities import capability, native_declared
 from omnicore.agents.protocol import PlanUpdate
 from omnicore.agents.tools import schemas
+from omnicore.text.models import load_registered_gguf
 from omnicore.text.types import TextError, TextMessage
 
 _STREAM_JSON_TOOL_RE = re.compile(r'"(?:name|tool)"\s*:\s*"([a-zA-Z0-9_-]{1,64})"')
@@ -99,37 +99,21 @@ class AgentModel:
             location = model.location
             load_seconds = None
             if model.backend == "llama.cpp":
-                path = service.models.validated_reference(model.id)
-                model = service.store.model(model.id)
-                with service.models.policy.open(path, registered=True) as file:
-                    info = os.fstat(file.fileno())
-                    expected_file_size = model.metadata.get("shard_size_bytes") or model.size_bytes
-                    if (
-                        (info.st_dev, info.st_ino) != service.store.model_identity(model.id)
-                        or info.st_size != expected_file_size
-                        or (
-                            model.metadata.get("file_mtime_ns") is not None
-                            and info.st_mtime_ns != model.metadata["file_mtime_ns"]
-                        )
-                    ):
-                        raise TextError("model_file_changed", 409)
+                with service.models.open_registered_gguf(model.id) as (path, model, file):
                     loading = time.monotonic()
                     try:
-                        if use_managed_llama_server:
-                            llama_cpp = service.engines.get("llama.cpp")
-                            if (
-                                llama_cpp is not None
-                                and llama_cpp is not engine
-                                and getattr(llama_cpp, "process", None) is not None
-                                and getattr(llama_cpp.process, "returncode", None) is None
-                            ):
-                                await llama_cpp.unload()
-                            engine_info = await engine.load(path, parameters)
-                            if getattr(engine_info, "version", None):
-                                version = engine_info.version
-                                self.backend_version.set(version)
-                        else:
-                            await engine.load(path, parameters, file_descriptor=file.fileno())
+                        engine_info = await load_registered_gguf(
+                            service.engines,
+                            engine,
+                            path,
+                            file,
+                            parameters,
+                            managed=use_managed_llama_server,
+                            vision=any(msg.get("images") for msg in messages),
+                        )
+                        if managed_version := getattr(engine_info, "version", None):
+                            version = managed_version
+                            self.backend_version.set(version)
                     finally:
                         load_seconds = round(time.monotonic() - loading, 3)
                 location = str(path)
@@ -157,7 +141,6 @@ class AgentModel:
             reported_output = None
             reported_prompt_sec = None
             reported_prompt_tps = None
-            streamed_chunks = 0
             last_emit_at = 0.0
             last_hint: tuple[str | None, str | None] = (None, None)
 
@@ -196,18 +179,16 @@ class AgentModel:
                     for tc in tool_calls_by_idx.values()
                 )
                 total_bytes = len(content.encode("utf-8")) + native_bytes
-                est_tokens = reported_output or max(
-                    streamed_chunks,
-                    (len(vis_content) + len(vis_reasoning) + native_bytes) // 4,
-                )
                 decode_elapsed = (
                     max(0.05, now - (started + first_token_at))
                     if first_token_at is not None
                     else elapsed
                 )
                 live_tps = (
-                    round(est_tokens / decode_elapsed, 1)
-                    if est_tokens >= 2 and decode_elapsed >= 0.05
+                    round(reported_output / decode_elapsed, 1)
+                    if reported_output is not None
+                    and reported_output >= 2
+                    and decode_elapsed >= 0.05
                     else None
                 )
                 if hint[0]:
@@ -226,7 +207,7 @@ class AgentModel:
                         "tool_name": hint[0],
                         "tool_target": hint[1],
                         "bytes": total_bytes,
-                        "output_tokens": est_tokens,
+                        "output_tokens": reported_output,
                         "tokens_per_second": live_tps,
                         "elapsed_ms": round(elapsed * 1000),
                     }
@@ -247,10 +228,8 @@ class AgentModel:
                         first_token_at = time.monotonic() - started
                     if chunk.content:
                         content += chunk.content
-                        streamed_chunks += 1
                     if chunk.reasoning_content:
                         reasoning += chunk.reasoning_content
-                        streamed_chunks += 1
                     for tc in tc_deltas:
                         idx = tc.get("index", 0)
                         idx = idx if isinstance(idx, int) and idx >= 0 else len(tool_calls_by_idx)
@@ -273,7 +252,6 @@ class AgentModel:
                             entry["function"]["arguments"] = json.dumps(
                                 fn["arguments"], ensure_ascii=False
                             )
-                        streamed_chunks += 1
                     finish = chunk.finish_reason or finish
                     if isinstance(chunk.input_tokens, int):
                         reported_input = max(reported_input or 0, chunk.input_tokens)
@@ -324,7 +302,7 @@ class AgentModel:
                     "context_used_tokens": used_ctx,
                     "execution_device": getattr(engine, "execution_device", None)
                     if model.backend == "llama.cpp"
-                    else "cpu",
+                    else None,
                     "gpu_offloaded_layers": getattr(engine, "offloaded_layers", None)
                     if model.backend == "llama.cpp"
                     else None,
@@ -336,7 +314,7 @@ class AgentModel:
                         or getattr(parameters, "gpu_offload_mode", None)
                     )
                     if model.backend == "llama.cpp"
-                    else "cpu",
+                    else None,
                     "gpu_offload_reason": getattr(engine, "offload_reason", None)
                     if model.backend == "llama.cpp"
                     else None,
@@ -412,7 +390,7 @@ class AgentModel:
                 "output_tokens": turn_out,
                 "context_limit_tokens": parameters.context_size,
                 "context_used_tokens": used_ctx,
-                "execution_device": "cpu",
+                "execution_device": None,
                 "gpu_offloaded_layers": None,
                 "gpu_total_layers": None,
                 "model_name": model,
